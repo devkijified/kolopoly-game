@@ -151,6 +151,21 @@ function createPlayCredit(opts) {
     const row = doc.accounts[String(accountId || '')];
     return row ? row.balanceKobo : 0;
   }
+  // Total granted under one grant id prefix, across every account.
+  // The sign-up credit offer reads its pot from here: every claim is
+  // a grant whose id starts with the offer prefix, so the book itself
+  // is the pot's record and no second ledger can disagree with it.
+  function grantedTotal(prefix) {
+    refresh();
+    const p = String(prefix || '');
+    let total = 0;
+    for (const row of Object.values(doc.accounts)) {
+      for (const e of row.entries || []) {
+        if (e && typeof e.id === 'string' && e.id.startsWith(p) && Number(e.kobo) > 0) total += Number(e.kobo);
+      }
+    }
+    return total;
+  }
   function view(accountId) {
     if (accountId) {
       const row = doc.accounts[String(accountId)];
@@ -159,7 +174,7 @@ function createPlayCredit(opts) {
     const accounts = Object.keys(doc.accounts).map((id) => ({ accountId: id, balanceKobo: doc.accounts[id].balanceKobo }));
     return { ok: true, accounts };
   }
-  return { grant, spend, balance, view };
+  return { grant, spend, balance, view, grantedTotal };
 }
 
 module.exports = { createPlayCredit };

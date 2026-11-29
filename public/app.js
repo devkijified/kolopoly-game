@@ -1650,10 +1650,23 @@ let paidTableData = null;
 function authToken() { try { return localStorage.getItem('kolopolyAuthToken') || ''; } catch (e) { return ''; } }
 function authEmail() { try { return localStorage.getItem('kolopolyAuthEmail') || ''; } catch (e) { return ''; } }
 function setAuth(token, email) {
+  const before = authToken();
   try {
     if (token) { localStorage.setItem('kolopolyAuthToken', token); localStorage.setItem('kolopolyAuthEmail', email || ''); }
     else { localStorage.removeItem('kolopolyAuthToken'); localStorage.removeItem('kolopolyAuthEmail'); }
   } catch (e) {}
+  if (token && before !== token) nudgeSignupCredit();
+}
+// A fresh sign-in hears about the sign-up credit once: free ₦200 of
+// play credit waiting in the profile wallet, one claim per account.
+async function nudgeSignupCredit() {
+  try {
+    const res = await fetch('/api/credit', { headers: { Authorization: 'Bearer ' + authToken() } });
+    const data = await res.json().catch(() => null);
+    if (data && data.ok && !data.claimed && data.open) {
+      toast('Welcome. You get free ₦200 play credit to claim. Open My profile and tap Claim.', 6000);
+    }
+  } catch (e) { /* the profile still carries the claim */ }
 }
 let pendingAuthEmail = '';
 function renderPaidAuth() {
@@ -3801,10 +3814,16 @@ function paintProfile(data) {
   const recent = (stats.recent || []).map((g) => '<div class="prof-row"><b>' + (g.won ? 'Win' : 'Loss') + ' · ' + esc(g.roomCode || '') + '</b><span>' + (g.opponents || []).map(esc).join(', ') + '</span></div>').join('') || '<p class="caption">No finished games on this account yet.</p>';
   const spent = credit.filter((e) => (e.kobo || 0) < 0).map((e) => '<div class="prof-row"><b>Entry · ' + profileMoney(-e.kobo) + '</b><span>' + esc(e.roomCode || '') + '</span></div>').join('');
   const feeRows = fees.map((f) => '<div class="prof-row"><b>Entry · ' + fmtN(f.amount || 0) + '</b><span>' + esc(f.status || '') + ' · ' + esc(f.roomCode || '') + '</span></div>').join('');
+  const sc = data && data.signupCredit;
+  const claimHtml = sc && !sc.claimed && sc.open && !(data && data.signedOut)
+    ? '<button type="button" class="btn gold block" id="claimSignupCredit">Claim your free ₦200</button>' +
+      '<p class="caption">Free play credit for new accounts, from a ₦20,000 pot. It pays your Lagos seat like money. The credit itself no fit commot as cash; win with it and the prize is real money.</p>'
+    : '';
   sheet.hidden = false;
   sheet.innerHTML = '<div class="train-card prof-card"><p class="coach-kicker">My profile</p><h3>' + esc((data && data.email) || 'Your record') + '</h3>' +
     (data && data.signedOut ? '<p>Sign in to see your wallet. Stats stay with the email you play on.</p>' : '') +
     '<h4>Wallet</h4><p class="prof-balance">Play credit ' + profileMoney(data && data.creditKobo) + '</p>' +
+    claimHtml +
     rows + spent + feeRows +
     '<h4>Stats</h4><p class="prof-balance">' + stats.played + ' played · ' + stats.wins + ' wins · ' + stats.losses + ' losses · ' + stats.rate + '%</p>' +
     '<p class="caption">Biggest win ' + fmtN(stats.biggest || 0) + '</p>' +
@@ -3815,6 +3834,26 @@ function paintProfile(data) {
   sheet.querySelectorAll('[data-collect]').forEach((b) => b.addEventListener('click', () => {
     collectPrize({ code: b.dataset.collect, prize: { gameKey: b.dataset.key } }, b);
   }));
+  const claimBtn = sheet.querySelector('#claimSignupCredit');
+  if (claimBtn) claimBtn.addEventListener('click', async () => {
+    claimBtn.disabled = true;
+    claimBtn.textContent = 'Claiming…';
+    try {
+      const res = await fetch('/api/credit/claim', { method: 'POST', headers: { Authorization: 'Bearer ' + authToken() } });
+      const data = await res.json().catch(() => null);
+      if (data && data.ok) {
+        toast('Your free ₦200 play credit don land. E go pay your Lagos seat.');
+        openProfile();
+      } else {
+        toast(esc((data && data.message) || 'The claim no go through. Try again.'));
+        openProfile();
+      }
+    } catch (e) {
+      toast('The claim no go through. Try again.');
+      claimBtn.disabled = false;
+      claimBtn.textContent = 'Claim your free ₦200';
+    }
+  });
 }
 async function openProfile() {
   if (!authToken()) {

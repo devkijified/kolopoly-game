@@ -214,6 +214,33 @@ const mailer = createMailer({});
 if (mailer.testMode) console.log('Mail runs on the test transport: sign-in codes are logged, not sent. Set RESEND_API_KEY to send real mail.');
 const auth = createAuth({});
 const playCredit = createPlayCredit({ file: process.env.KP_PLAY_CREDIT_FILE || path.join(DATA_DIR, 'play-credits.json') });
+// The sign-up credit: a free ₦200 of play credit for a new account,
+// claimed once per account from a ₦20,000 pot. The claim is a grant
+// in the play-credit book (id signup:<accountId>), so the book's own
+// id rule makes a second claim impossible and the pot is read from
+// the book itself. The credit pays a Lagos seat through the normal
+// Pay button, a seat whose game never starts returns as credit, and
+// only a win turns it into real money in the prize ledger. The
+// credit itself is never a withdrawal.
+const SIGNUP_AMOUNT_KOBO = (Number(process.env.KP_SIGNUP_AMOUNT_NAIRA) || 200) * 100;
+const SIGNUP_POOL_KOBO = (Number(process.env.KP_SIGNUP_POOL_NAIRA) || 20000) * 100;
+function signupCreditState(accountId) {
+  const view = playCredit.view(accountId);
+  const claimed = (view.entries || []).some((e) => e.id === 'signup:' + accountId);
+  const remainingKobo = Math.max(0, SIGNUP_POOL_KOBO - playCredit.grantedTotal('signup:'));
+  return {
+    amount: SIGNUP_AMOUNT_KOBO / 100,
+    claimed,
+    balanceKobo: view.balanceKobo || 0,
+    poolTotal: SIGNUP_POOL_KOBO / 100,
+    poolRemaining: remainingKobo / 100,
+    open: remainingKobo >= SIGNUP_AMOUNT_KOBO
+  };
+}
+{
+  const potLeft = Math.max(0, SIGNUP_POOL_KOBO - playCredit.grantedTotal('signup:')) / 100;
+  console.log('Sign-up credit: ₦' + (SIGNUP_AMOUNT_KOBO / 100) + ' per new account, ₦' + potLeft.toLocaleString('en-NG') + ' of ₦' + (SIGNUP_POOL_KOBO / 100).toLocaleString('en-NG') + ' still in the pot.');
+}
 if (auth.ephemeral) console.log('Email sign-in uses a boot secret: sessions reset when the server restarts. Set KP_AUTH_SECRET to keep them.');
 // The shelf is created after auth on purpose: with accounts wired
 // in, the shelf lives under the account, and a device shelf is
@@ -598,6 +625,30 @@ const server = http.createServer((req, res) => {
     sendJson(res, 200, { ok: true, accountId: acct.accountId, email: acct.email, installed: retention.accountInstalled(acct.accountId) });
     return;
   }
+  // The sign-up credit: the caller's own claim state, and the claim
+  // itself. One grant per account, ever, from the one pot; the grant
+  // lands in the play-credit book, and from there the credit behaves
+  // exactly like any other play credit at a paid seat.
+  if (cleanUrl === '/api/credit' && req.method === 'GET') {
+    const acct = auth.verifyToken(bearerOf(req));
+    if (!acct) { sendJson(res, 401, { ok: false, error: 'auth', message: SIGNIN_HTTP_MESSAGE }); return; }
+    sendJson(res, 200, Object.assign({ ok: true }, signupCreditState(acct.accountId)));
+    return;
+  }
+  if (cleanUrl === '/api/credit/claim' && req.method === 'POST') {
+    const acct = auth.verifyToken(bearerOf(req));
+    if (!acct) { sendJson(res, 401, { ok: false, error: 'auth', message: SIGNIN_HTTP_MESSAGE }); return; }
+    const before = signupCreditState(acct.accountId);
+    if (before.claimed) { sendJson(res, 400, { ok: false, error: 'claimed', message: 'You don claim your free ₦200 already. Na one per account.' }); return; }
+    if (!before.open) { sendJson(res, 400, { ok: false, error: 'pool', message: 'The free ₦200 don finish. The ₦20,000 pot don empty.' }); return; }
+    const granted = playCredit.grant({
+      accountId: acct.accountId, id: 'signup:' + acct.accountId, kobo: SIGNUP_AMOUNT_KOBO,
+      reason: 'Sign-up credit: free ₦200 for a new account', by: 'claim'
+    });
+    if (!granted.ok) { sendJson(res, 500, { ok: false, error: 'grant', message: 'The claim no go through. Try again.' }); return; }
+    sendJson(res, 200, Object.assign({ ok: true }, signupCreditState(acct.accountId)));
+    return;
+  }
   // Open a Paystack transaction for the caller's own seat. The amount
   // comes from the room's snapshotted ladder fee, never the client.
   if (cleanUrl === '/api/payments/initialize' && req.method === 'POST') {
@@ -717,6 +768,7 @@ const server = http.createServer((req, res) => {
       ok: true, email: acct.email,
       creditKobo: credit.balanceKobo || 0,
       credit: credit.entries || [],
+      signupCredit: signupCreditState(acct.accountId),
       payouts: wallet.payouts || [],
       bank: wallet.bank || null,
       fees,
@@ -765,7 +817,7 @@ const server = http.createServer((req, res) => {
   }
   if (cleanUrl === '/api/version') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify({ ok: true, build: BUILD, playCredit: true }));
+    res.end(JSON.stringify({ ok: true, build: BUILD, playCredit: true, signupCredit: true }));
     return;
   }
   if (cleanUrl === '/api/competition') {
