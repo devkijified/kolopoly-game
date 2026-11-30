@@ -5,19 +5,10 @@
    is presentation; the ids and behaviour belong to app.js as before. */
 
 @font-face {
+  /* One variable file covers the whole weight range (300 to 700). */
   font-family: 'Fredoka';
-  src: url('/fonts/fredoka-500.woff2') format('woff2');
-  font-weight: 500; font-style: normal; font-display: swap;
-}
-@font-face {
-  font-family: 'Fredoka';
-  src: url('/fonts/fredoka-600.woff2') format('woff2');
-  font-weight: 600; font-style: normal; font-display: swap;
-}
-@font-face {
-  font-family: 'Fredoka';
-  src: url('/fonts/fredoka-700.woff2') format('woff2');
-  font-weight: 700; font-style: normal; font-display: swap;
+  src: url('/fonts/fredoka-variable.woff2') format('woff2');
+  font-weight: 300 700; font-style: normal; font-display: swap;
 }
 @font-face {
   font-family: 'Poppins';
@@ -103,9 +94,9 @@ body:has(#view-landing.active) { background: #0B2A2A; }
   font-size: 12px !important; letter-spacing: 0.5px;
   text-transform: uppercase; margin: 16px 0 7px;
 }
-#view-landing .kp-tag {
+#view-landing .join-card .kp-tag {
   display: inline-block;
-  background: #FFB800; color: #101010 !important;
+  background: #FFB800; color: #20180A !important;
   font-family: 'Fredoka', sans-serif; font-weight: 600;
   font-size: 13px; letter-spacing: 0.6px; text-transform: uppercase;
   border: 2.5px solid #101010; border-radius: 999px;
@@ -173,6 +164,7 @@ body:has(#view-landing.active) { background: #0B2A2A; }
   font-family: 'Fredoka', sans-serif; font-weight: 600; font-size: 15px;
   padding: 11px 12px;
 }
+#view-landing #presetSel { font-size: 15px; padding-left: 10px; padding-right: 24px; }
 
 /* ---------- Token carousel ---------- */
 #view-landing .token-rail { margin-top: 18px; }
@@ -262,17 +254,17 @@ body:has(#view-landing.active) { background: #0B2A2A; }
 #view-landing .kp-trio { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; }
 #view-landing .kp-trio .train-sticker {
   flex-direction: column; justify-content: center; align-items: center;
-  gap: 5px; height: 64px; margin: 0; padding: 6px 4px; text-align: center;
+  gap: 4px; height: auto; min-height: 76px; margin: 0; padding: 6px 4px; text-align: center;
   background: #FFF8EA; color: #101010;
   border: 3px solid #101010; border-radius: 16px;
   box-shadow: 0 0 0 3px #fff, 0 4px 0 rgba(0, 0, 0, 0.45);
 }
 #view-landing .kp-trio .train-sticker b {
   font-family: 'Fredoka', sans-serif; font-weight: 600;
-  font-size: 13.5px; line-height: 1.1; color: #101010;
+  font-size: 13.5px; line-height: 1.15; color: #101010;
 }
 #view-landing .kp-trio .train-sticker small { display: none; }
-#view-landing .kp-trio .train-sticker img { width: auto; height: 30px; }
+#view-landing .kp-trio .train-sticker img { width: auto; height: 28px; }
 #view-landing .kp-act-ico { display: grid; place-items: center; }
 #view-landing .kp-act-ico svg { width: 27px; height: 27px; display: block; }
 #view-landing .open-tables { margin-top: 12px; }
@@ -298,6 +290,10 @@ body:has(#view-landing.active) { background: #0B2A2A; }
 #view-landing .earn-main { display: grid; gap: 0; min-width: 0; }
 #view-landing .earn-title { font-family: 'Fredoka', sans-serif; font-weight: 700; font-size: 17px; line-height: 1.1; }
 #view-landing .earn-sub { font-size: 12.5px; font-weight: 600; color: #5C4300; }
+/* Premium paints the earn title pale gold for its dark banner; on the
+   gold sticker banner the title and sub must be dark ink. */
+#view-landing .earn-banner .earn-title { color: #20180A !important; }
+#view-landing .earn-banner .earn-sub { color: #5C4300 !important; }
 
 /* Create and Join: one row, equal height sticker buttons. */
 #view-landing .play-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
@@ -334,7 +330,7 @@ body:has(#view-landing.active) { background: #0B2A2A; }
   position: sticky;
   bottom: calc(10px + env(safe-area-inset-bottom));
   z-index: 30;
-  margin: 18px -6px -10px;
+  margin: 24px -6px -10px;
   padding: 16px 6px 4px;
   background: linear-gradient(180deg, rgba(16, 56, 47, 0) 0%, rgba(16, 56, 47, 0.95) 45%);
   border-radius: 0 0 18px 18px;
@@ -370,6 +366,11 @@ body:has(#view-landing.active) { background: #0B2A2A; }
   box-shadow: 0 0 0 3px #fff, 0 2px 0 #101010, 0 6px 12px rgba(0, 0, 0, 0.3) !important;
 }
 #view-landing .play-go:disabled { opacity: 0.6; filter: grayscale(0.4); }
+
+/* Room at the foot of Room settings: the last card always scrolls
+   fully clear of the sticky hero bar (bar is 64px; this plus the
+   hero bar top margin keeps 24px or more of air around it). */
+#view-landing #roomSettings { padding-bottom: 16px; }
 
 /* ---------- Room settings toggle bar ---------- */
 #view-landing .settings-toggle {
@@ -441,15 +442,17 @@ body:has(#view-landing.active) { background: #0B2A2A; }
   border: 2px solid #101010; border-radius: 999px; padding: 2px 7px;
 }
 
-/* Preset phase chips as mini stickers. */
-#view-landing .phase-chips { margin-top: 9px; }
+/* Preset phase chips as mini stickers: a two column grid, label over
+   value, so the money always sits inside its own chip. */
+#view-landing .phase-chips { margin-top: 9px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 #view-landing .phase-chip {
-  background: #FFF8EA; border: 2px solid #101010; border-radius: 999px;
+  background: #FFF8EA; border: 2px solid #101010; border-radius: 16px;
   box-shadow: 0 2px 0 rgba(0, 0, 0, 0.35);
-  padding: 5px 11px;
+  padding: 7px 12px; min-width: 0;
+  display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
 }
-#view-landing .phase-chip .pc-k { color: #6B5B3E; font-size: 11px; }
-#view-landing .phase-chip .pc-v { color: #101010; font-family: 'Fredoka', sans-serif; font-weight: 600; font-size: 13.5px; }
+#view-landing .phase-chip .pc-k { color: #6B5B3E; font-size: 10.5px; letter-spacing: 0.4px; white-space: nowrap; }
+#view-landing .phase-chip .pc-v { color: #101010; font-family: 'Fredoka', sans-serif; font-weight: 600; font-size: 15px; white-space: nowrap; }
 #view-landing .preset-note, #view-landing .preset-note2 {
   color: #A9C4B8; font-size: 12px; margin-top: 8px; line-height: 1.35;
 }
@@ -528,6 +531,13 @@ body:has(#view-landing.active) { background: #0B2A2A; }
   padding: 14px 14px calc(14px + env(safe-area-inset-bottom));
 }
 #view-landing .kp-sheet-backdrop[hidden] { display: none !important; }
+/* The base sheets carry a WebGL stacking rule, body.gl-on
+   #view-landing > :not(canvas), that sets position relative and
+   z-index 1 on every direct child of the landing. It outranks the
+   plain sheet selector and would drop the sheet into the page flow
+   at the very bottom. This stronger twin keeps the sheet a fixed
+   overlay above everything. */
+body.gl-on #view-landing > .kp-sheet-backdrop { position: fixed; z-index: 60; }
 #view-landing .kp-sheet {
   width: 100%; max-width: 520px; padding: 18px;
   background: #FFF8EA; color: #101010;
