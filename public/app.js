@@ -5856,3 +5856,78 @@ const recordsBtn = $('recordsBtn');
 if (recordsBtn) recordsBtn.addEventListener('click', () => openRecords());
 paintViewToggle();
 connect();
+
+// ---------------------------------------------------------------------------
+// Landing sticker rebuild (presentation only): the dice name filler, the
+// mode rules sheets and the Toll Holiday live marker. No game state lives
+// here; the dice writes through the same input the player types in, and
+// the rules sheet only reads the captions the cards already carried.
+// ---------------------------------------------------------------------------
+(function () {
+  const FUN_NAMES = ['Baba Suwe', 'Naija Ninja', 'Mama Put Boss', 'Danfo Driver', 'Owambe Queen', 'Suya Master', 'Area Coordinator', 'Jollof Baron', 'Kolo Breaker', 'Lekki Landlord', 'Abuja Big Boy', 'Warri Sharp Guy', 'Ibadan Investor', 'PH Money', 'Kano Merchant', 'Enugu Eagle'];
+  const dice = $('nameDice');
+  if (dice) dice.addEventListener('click', () => {
+    const el = $('nameIn');
+    if (!el) return;
+    let next = FUN_NAMES[Math.floor(Math.random() * FUN_NAMES.length)];
+    if (next === el.value) next = FUN_NAMES[(FUN_NAMES.indexOf(next) + 1) % FUN_NAMES.length];
+    el.value = next;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+
+  const MODE_INFO = {
+    optTimed: { title: 'Timed game, 60 minutes', body: 'At the horn, richest net worth wins. Inflation Mode runs on its own phase clock instead.' },
+    optDoubleStart: { title: 'Double salary on exact START landing', body: 'Off by default. Inflation Mode no dey allow am at all.' },
+    optNoRentJail: { title: 'No rent while owner dey Kirikiri', body: 'Off by default: rent still flows to players inside.' },
+    optFirstLap: { title: 'First lap, no buying', body: 'Off by default: everybody must complete one lap before any purchase.' },
+    optChaos: { title: 'Nepo / Lapo Chaos seats', body: 'Off by default, never for quick play. One seat starts rich with a free deed, one seat starts poor with first rent forgiven.' },
+    optVoice: { title: 'Voice alert for payments received', body: 'On by default. When money land for a player, their phone announces am out loud: Payment received, plus the exact amount. Every player fit switch voice off for their own phone.' },
+    optBigDaddy: { title: 'Big Daddy pop-ups', body: 'On by default. Big Daddy slides in for a big rent, the pot, Kirikiri, a new salary. He never blocks your turn. This phone only.' },
+    presetSel: { title: 'Inflation preset', body: 'Rent multiplies by your dice from Phase 2. Passage rights and collateral loans run as registered contracts.' },
+    optTimer: { title: 'Turn decision timer', body: 'How long a player gets on each turn to decide before the game moves on. Pick No timer for a fully relaxed game.' },
+    tollHoliday: { title: 'Toll Holiday', body: 'While Toll Holiday is live, toll gates charge nothing: you pass free. It is a weekly event the game switches on by itself, not a room setting, so there is no switch for it here. The Today rail on this page shows the event of the week.' }
+  };
+  const sheet = $('modeInfoSheet');
+  const sheetTitle = $('modeInfoTitle');
+  const sheetBody = $('modeInfoBody');
+  function closeInfo() {
+    if (!sheet) return;
+    sheet.classList.remove('open');
+    sheet.hidden = true;
+  }
+  function openInfo(key) {
+    const info = MODE_INFO[key];
+    if (!info || !sheet || !sheetTitle || !sheetBody) return;
+    sheetTitle.textContent = info.title;
+    sheetBody.textContent = info.body;
+    sheet.hidden = false;
+    requestAnimationFrame(() => sheet.classList.add('open'));
+  }
+  document.querySelectorAll('.mode-info').forEach((b) => b.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openInfo(b.dataset.info);
+  }));
+  if (sheet) {
+    sheet.addEventListener('click', (e) => { if (e.target === sheet) closeInfo(); });
+    const x = $('modeInfoClose');
+    if (x) x.addEventListener('click', closeInfo);
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !sheet.hidden) closeInfo(); });
+  }
+
+  // Toll Holiday live marker: mirrors the Today rail event banner, which
+  // the retention view paints from the server event of the week. When the
+  // banner is showing Toll Holiday, the card shows its LIVE pill; any
+  // other week, or no banner, the pill stays hidden.
+  const tollPill = $('tollLivePill');
+  const eventBanner = $('eventBanner');
+  function syncTollPill() {
+    if (!tollPill || !eventBanner) return;
+    const live = !eventBanner.classList.contains('hidden') && /toll holiday/i.test(eventBanner.textContent || '');
+    tollPill.classList.toggle('hidden', !live);
+  }
+  if (eventBanner && window.MutationObserver) {
+    new MutationObserver(syncTollPill).observe(eventBanner, { childList: true, attributes: true, attributeFilter: ['class'] });
+  }
+  syncTollPill();
+})();

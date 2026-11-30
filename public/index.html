@@ -31,8 +31,11 @@
 <link rel="stylesheet" href="/premium.css?v=__KOLOPOLY_BUILD__">
 <link rel="stylesheet" href="/big-daddy.css?v=__KOLOPOLY_BUILD__">
 <link rel="stylesheet" href="/rewards-ui.css?v=__KOLOPOLY_BUILD__">
+<link rel="stylesheet" href="/lobby.css?v=__KOLOPOLY_BUILD__">
 <link rel="preload" href="/fonts/aeonik-pro-bold.woff2?v=__KOLOPOLY_BUILD__" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/figtree-variable.woff2?v=__KOLOPOLY_BUILD__" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/fredoka-600.woff2?v=__KOLOPOLY_BUILD__" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/poppins-400.woff2?v=__KOLOPOLY_BUILD__" as="font" type="font/woff2" crossorigin>
 <script type="importmap">{"imports":{"three":"./vendor/three.module.js?v=__KOLOPOLY_BUILD__"}}</script>
 </head>
 <body>
@@ -73,6 +76,7 @@
 
 <!-- ============================ LANDING ============================ -->
 <main class="view active" id="view-landing">
+  <div class="kp-confetti" aria-hidden="true"><i style="--x:6%;--y:9%;--s:11px;--d:0s" class="c-gold"></i><i style="--x:16%;--y:64%;--s:8px;--d:-2s" class="c-pink"></i><i style="--x:27%;--y:28%;--s:9px;--d:-4s" class="c-blue"></i><i style="--x:41%;--y:78%;--s:11px;--d:-1s" class="c-gold"></i><i style="--x:55%;--y:14%;--s:8px;--d:-3s" class="c-pink"></i><i style="--x:66%;--y:52%;--s:10px;--d:-5s" class="c-blue"></i><i style="--x:76%;--y:84%;--s:9px;--d:-2.5s" class="c-gold"></i><i style="--x:85%;--y:22%;--s:11px;--d:-4.5s" class="c-pink"></i><i style="--x:92%;--y:58%;--s:8px;--d:-1.5s" class="c-blue"></i><i style="--x:48%;--y:40%;--s:7px;--d:-3.5s" class="c-gold"></i></div>
   <div class="landing-hero">
     <div class="hero-scene" aria-hidden="true">
         <div class="hs-layer hs-sky" data-plx="0.12">
@@ -315,10 +319,25 @@
   </section>
 
   <section class="join-card play-card" id="joinCard">
-    <div class="name-block">
-      <label for="nameIn">Your name</label>
-      <input class="textin" id="nameIn" maxlength="20" placeholder="e.g. Adaeze" autocomplete="name">
+    <div class="kp-brand">
+      <img class="kp-brand-pot" src="/icons/icon-192.png?v=__KOLOPOLY_BUILD__" alt="" width="46" height="46">
+      <div class="kp-brand-text">
+        <span class="kp-brand-name">KOLOPOLY</span>
+        <span class="kp-brand-slogan">Break your kolo, buy the street.</span>
+      </div>
     </div>
+    <div class="name-block">
+      <label class="kp-tag" for="nameIn">Your name</label>
+      <div class="name-plate">
+        <input class="textin" id="nameIn" maxlength="20" placeholder="e.g. Adaeze" autocomplete="name">
+        <button type="button" class="name-dice" id="nameDice" aria-label="Random name"><svg viewBox="0 0 48 48" aria-hidden="true"><rect x="5" y="5" width="38" height="38" rx="11" fill="#fff" stroke="#101010" stroke-width="3.5"/><circle cx="17" cy="17" r="4.2" fill="#101010"/><circle cx="31" cy="17" r="4.2" fill="#101010"/><circle cx="24" cy="24" r="4.2" fill="#101010"/><circle cx="17" cy="31" r="4.2" fill="#101010"/><circle cx="31" cy="31" r="4.2" fill="#101010"/></svg></button>
+      </div>
+    </div>
+
+    <section class="token-rail" aria-label="Pick your token">
+      <p class="rail-kicker kp-tag">Pick your token</p>
+      <div class="token-grid" id="tokenGrid"></div>
+    </section>
 
     <div class="mode-row mode-seg" id="gameModeRow">
       <button type="button" class="mode-pick sel" data-gmode="inflation">
@@ -334,8 +353,9 @@
     </div>
 
     <div class="play-actions">
-      <button class="btn play-go block" id="quickBtn">Quick play</button>
+      <div class="kp-trio">
       <button class="train-sticker" id="howBtn" type="button">
+        <span class="kp-act-ico" aria-hidden="true"><svg viewBox="0 0 40 40"><path d="M20 9 C16 6 11 5 6 6 V31 C11 30 16 31 20 34 C24 31 29 30 34 31 V6 C29 5 24 6 20 9 Z" fill="#fff" stroke="#101010" stroke-width="2.6" stroke-linejoin="round"/><path d="M20 9 V34" stroke="#101010" stroke-width="2.6"/></svg></span>
         <span><b>How to play</b><small>Nine short cards. Swipe through.</small></span>
       </button>
       <button class="train-sticker" id="trainBtn" type="button">
@@ -343,8 +363,10 @@
         <span><b>Training Ground</b><small>Learn the table. No money.</small></span>
       </button>
       <button class="train-sticker" id="profileBtn" type="button">
+        <span class="kp-act-ico" aria-hidden="true"><svg viewBox="0 0 40 40"><circle cx="20" cy="14" r="6.5" fill="#fff" stroke="#101010" stroke-width="2.6"/><path d="M8 33 C10 26 14 23 20 23 C26 23 30 26 32 33" fill="#fff" stroke="#101010" stroke-width="2.6" stroke-linecap="round"/></svg></span>
         <span><b>My profile</b><small>Wallet and stats. Your record.</small></span>
       </button>
+      </div>
       <section id="openTables" class="open-tables" aria-label="Open tables"></section>
       <button class="earn-banner" id="playToEarnBtn" type="button">
         <span class="earn-tag">Earn</span>
@@ -373,7 +395,9 @@
       <span class="st-chev" aria-hidden="true"></span>
     </button>
     <div id="roomSettings" class="hidden">
-      <div id="presetRow">
+      <div id="presetRow" class="mode-card select-card">
+        <span class="mode-ico" aria-hidden="true"><svg viewBox="0 0 40 40"><path d="M9 13 H31 M9 20 H31 M9 27 H31" stroke="#101010" stroke-width="2.8" stroke-linecap="round"/><circle cx="16" cy="13" r="4" fill="#FFB800" stroke="#101010" stroke-width="2.4"/><circle cx="25" cy="20" r="4" fill="#FF5C8A" stroke="#101010" stroke-width="2.4"/><circle cx="14" cy="27" r="4" fill="#3FA7FF" stroke="#101010" stroke-width="2.4"/></svg></span>
+        <div class="grow">
         <label for="presetSel">Inflation preset</label>
         <select class="textin" id="presetSel">
           <option value="quick">Quick Bite: 25 to 30 min (8/6/10)</option>
@@ -388,6 +412,8 @@
         </div>
         <p class="caption preset-note">Rent multiplies by your dice from Phase 2.</p>
         <p class="caption preset-note2">Passage rights and collateral loans run as registered contracts.</p>
+        </div>
+        <button type="button" class="mode-info" data-info="presetSel" aria-label="About Inflation preset">i</button>
       </div>
 
       <label>Room type</label>
@@ -404,21 +430,25 @@
 
       <div id="hostOptions">
         <label>House rules for your room</label>
-        <div class="toggle-row"><div class="grow"><div class="t">Timed game, 60 minutes</div><div class="caption">At the horn, richest net worth wins. Inflation Mode runs on its own phase clock instead.</div></div><label class="switch"><input type="checkbox" id="optTimed" checked><span class="track"></span></label></div>
-        <div class="toggle-row"><div class="grow"><div class="t">Double salary on exact START landing</div><div class="caption">Off by default. Inflation Mode no dey allow am at all.</div></div><label class="switch"><input type="checkbox" id="optDoubleStart"><span class="track"></span></label></div>
-        <div class="toggle-row"><div class="grow"><div class="t">No rent while owner dey Kirikiri</div><div class="caption">Off by default: rent still flows to players inside.</div></div><label class="switch"><input type="checkbox" id="optNoRentJail"><span class="track"></span></label></div>
-        <div class="toggle-row"><div class="grow"><div class="t">First lap, no buying</div><div class="caption">Off by default: everybody must complete one lap before any purchase.</div></div><label class="switch"><input type="checkbox" id="optFirstLap"><span class="track"></span></label></div>
-        <div class="toggle-row"><div class="grow"><div class="t">Nepo / Lapo Chaos seats</div><div class="caption">Off by default, never for quick play. One seat starts rich with a free deed, one seat starts poor with first rent forgiven.</div></div><label class="switch"><input type="checkbox" id="optChaos"><span class="track"></span></label></div>
-        <div class="toggle-row"><div class="grow"><div class="t">Voice alert for payments received</div><div class="caption">On by default. When money land for a player, their phone announces am out loud: Payment received, plus the exact amount. Every player fit switch voice off for their own phone.</div></div><label class="switch"><input type="checkbox" id="optVoice" checked><span class="track"></span></label></div>
-        <div class="toggle-row"><div class="grow"><div class="t">Big Daddy pop-ups</div><div class="caption">On by default. Big Daddy slides in for a big rent, the pot, Kirikiri, a new salary. He never blocks your turn. This phone only.</div></div><label class="switch"><input type="checkbox" id="optBigDaddy" checked><span class="track"></span></label></div>
-        <label for="optTimer">Turn decision timer</label>
+        <div class="toggle-row mode-card"><span class="mode-ico" aria-hidden="true"><svg viewBox="0 0 40 40"><circle cx="20" cy="21" r="13" fill="#fff" stroke="#101010" stroke-width="2.8"/><path d="M20 13 V21 L26 25" stroke="#101010" stroke-width="2.8" stroke-linecap="round" fill="none"/><path d="M15 5 H25" stroke="#101010" stroke-width="2.8" stroke-linecap="round"/><path d="M20 5 V9" stroke="#101010" stroke-width="2.8" stroke-linecap="round"/></svg></span><div class="grow"><div class="t">Timed game, 60 minutes</div><div class="caption mode-d">At the horn, the richest player wins.</div></div><button type="button" class="mode-info" data-info="optTimed" aria-label="About Timed game">i</button><label class="switch"><input type="checkbox" id="optTimed" checked><span class="track"></span></label></div>
+        <div class="toggle-row mode-card"><span class="mode-ico" aria-hidden="true"><svg viewBox="0 0 40 40"><rect x="5" y="11" width="30" height="19" rx="4" fill="#fff" stroke="#101010" stroke-width="2.8"/><circle cx="20" cy="20.5" r="5" fill="#FFB800" stroke="#101010" stroke-width="2.4"/><path d="M9 16 H12 M28 25 H31" stroke="#101010" stroke-width="2.4" stroke-linecap="round"/></svg></span><div class="grow"><div class="t">Double salary on exact START landing</div><div class="caption mode-d">Land exactly on START, collect salary twice.</div></div><button type="button" class="mode-info" data-info="optDoubleStart" aria-label="About Double salary">i</button><label class="switch"><input type="checkbox" id="optDoubleStart"><span class="track"></span></label></div>
+        <div class="toggle-row mode-card"><span class="mode-ico" aria-hidden="true"><svg viewBox="0 0 40 40"><rect x="8" y="8" width="24" height="25" rx="3" fill="#fff" stroke="#101010" stroke-width="2.8"/><path d="M15 8 V33 M20 8 V33 M25 8 V33" stroke="#101010" stroke-width="2.4"/><path d="M8 15 H32" stroke="#101010" stroke-width="2.4"/></svg></span><div class="grow"><div class="t">No rent while owner dey Kirikiri</div><div class="caption mode-d">A player inside Kirikiri collects no rent.</div></div><button type="button" class="mode-info" data-info="optNoRentJail" aria-label="About No rent in Kirikiri">i</button><label class="switch"><input type="checkbox" id="optNoRentJail"><span class="track"></span></label></div>
+        <div class="toggle-row mode-card"><span class="mode-ico" aria-hidden="true"><svg viewBox="0 0 40 40"><path d="M12 35 V6" stroke="#101010" stroke-width="2.8" stroke-linecap="round"/><path d="M12 7 H30 L26 12 L30 17 H12 Z" fill="#FF5C8A" stroke="#101010" stroke-width="2.4" stroke-linejoin="round"/></svg></span><div class="grow"><div class="t">First lap, no buying</div><div class="caption mode-d">Nobody buys until everyone completes one lap.</div></div><button type="button" class="mode-info" data-info="optFirstLap" aria-label="About First lap, no buying">i</button><label class="switch"><input type="checkbox" id="optFirstLap"><span class="track"></span></label></div>
+        <div class="toggle-row mode-card"><span class="mode-ico" aria-hidden="true"><svg viewBox="0 0 40 40"><rect x="6" y="6" width="17" height="17" rx="4" fill="#fff" stroke="#101010" stroke-width="2.6"/><circle cx="11.5" cy="11.5" r="2.2" fill="#101010"/><circle cx="17.5" cy="17.5" r="2.2" fill="#101010"/><rect x="18" y="18" width="17" height="17" rx="4" fill="#FFB800" stroke="#101010" stroke-width="2.6"/><circle cx="23.5" cy="23.5" r="2.2" fill="#101010"/><circle cx="29.5" cy="29.5" r="2.2" fill="#101010"/><circle cx="29.5" cy="23.5" r="2.2" fill="#101010"/><circle cx="23.5" cy="29.5" r="2.2" fill="#101010"/></svg></span><div class="grow"><div class="t">Nepo / Lapo Chaos seats</div><div class="caption mode-d">One seat starts rich, one starts poor.</div></div><button type="button" class="mode-info" data-info="optChaos" aria-label="About Chaos seats">i</button><label class="switch"><input type="checkbox" id="optChaos"><span class="track"></span></label></div>
+        <div class="toggle-row mode-card"><span class="mode-ico" aria-hidden="true"><svg viewBox="0 0 40 40"><path d="M7 16 H13 L22 8 V32 L13 24 H7 Z" fill="#fff" stroke="#101010" stroke-width="2.6" stroke-linejoin="round"/><path d="M27 14 C29 17 29 23 27 26 M31 11 C34 16 34 24 31 29" stroke="#101010" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg></span><div class="grow"><div class="t">Voice alert for payments received</div><div class="caption mode-d">Your phone announces payments out loud.</div></div><button type="button" class="mode-info" data-info="optVoice" aria-label="About Voice alert">i</button><label class="switch"><input type="checkbox" id="optVoice" checked><span class="track"></span></label></div>
+        <div class="toggle-row mode-card"><span class="mode-ico mode-ico-img" aria-hidden="true"><img src="/mascot/daddy-stand.webp?v=__KOLOPOLY_BUILD__" alt="" width="30" height="40"></span><div class="grow"><div class="t">Big Daddy pop-ups</div><div class="caption mode-d">Big Daddy slides in for big moments.</div></div><button type="button" class="mode-info" data-info="optBigDaddy" aria-label="About Big Daddy pop-ups">i</button><label class="switch"><input type="checkbox" id="optBigDaddy" checked><span class="track"></span></label></div>
+        <div class="toggle-row mode-card event-mode-card"><span class="mode-ico" aria-hidden="true"><svg viewBox="0 0 40 40"><rect x="7" y="18" width="5" height="15" fill="#fff" stroke="#101010" stroke-width="2.4"/><circle cx="9.5" cy="16" r="3" fill="#FFB800" stroke="#101010" stroke-width="2.2"/><path d="M10 13 L33 8" stroke="#101010" stroke-width="5" stroke-linecap="round"/><path d="M14 12.2 L18 11.4 M22 10.6 L26 9.8" stroke="#FF5C8A" stroke-width="5" stroke-linecap="round"/><rect x="28" y="24" width="5" height="9" fill="#fff" stroke="#101010" stroke-width="2.4"/></svg></span><div class="grow"><div class="t">Toll Holiday <span class="kp-live-pill hidden" id="tollLivePill">LIVE THIS WEEK</span></div><div class="caption mode-d">Toll gates dey greet you free this week.</div></div><button type="button" class="mode-info" data-info="tollHoliday" aria-label="About Toll Holiday">i</button><span class="kp-event-badge">EVENT</span></div>
+        <div class="mode-card select-card"><span class="mode-ico" aria-hidden="true"><svg viewBox="0 0 40 40"><circle cx="20" cy="21" r="13" fill="#fff" stroke="#101010" stroke-width="2.8"/><path d="M20 13 V21 L26 25" stroke="#101010" stroke-width="2.8" stroke-linecap="round" fill="none"/><path d="M15 5 H25" stroke="#101010" stroke-width="2.8" stroke-linecap="round"/><path d="M20 5 V9" stroke="#101010" stroke-width="2.8" stroke-linecap="round"/></svg></span><div class="grow"><label for="optTimer">Turn decision timer</label>
         <select class="textin" id="optTimer">
           <option value="60" selected>60 seconds (default)</option>
           <option value="30">30 seconds, sharp sharp</option>
           <option value="120">120 seconds, relaxed</option>
           <option value="0">No timer</option>
-        </select>
+        </select></div><button type="button" class="mode-info" data-info="optTimer" aria-label="About Turn decision timer">i</button></div>
       </div>
+    </div>
+    <div class="hero-bar">
+      <button class="btn play-go block" id="quickBtn">Quick play</button>
     </div>
   </section>
 
@@ -434,6 +464,7 @@
       <img src="/mascot/daddy-stand.webp?v=__KOLOPOLY_BUILD__" alt="" width="256" height="320" decoding="async">
       <span class="daily-copy">
         <span class="daily-kicker">TODAY</span>
+        <span class="kp-wheel" aria-hidden="true"><svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="15" fill="#FFB800" stroke="#101010" stroke-width="3"/><path d="M20 5 V35 M5 20 H35 M9.5 9.5 L30.5 30.5 M30.5 9.5 L9.5 30.5" stroke="#101010" stroke-width="2.4"/><circle cx="20" cy="20" r="4.5" fill="#fff" stroke="#101010" stroke-width="2.4"/></svg></span>
         <span class="daily-title">Big Daddy spin</span>
       </span>
     </button>
@@ -451,11 +482,6 @@
     <button class="btn ghost block mt8 hidden" type="button" id="shelfClose">Close</button>
   </div>
 
-  <section class="token-rail" aria-label="Pick your token">
-    <p class="rail-kicker">Pick your token</p>
-    <div class="token-grid" id="tokenGrid"></div>
-  </section>
-
   <div class="whisper-row">
     <span class="whisper-name">Whispers</span>
     <span class="caption" id="whisperCap"></span>
@@ -463,6 +489,15 @@
   </div>
   <p class="center landlords-row"><button type="button" class="btn small ghost" id="recordsBtn">Top landlords</button></p>
   <p class="center account-line hidden" id="accountBar">Signed in as <span class="account-email" id="accountEmail"></span><br><button type="button" class="home-link" id="signOutBtn">Sign out</button></p>
+  <div class="kp-sheet-backdrop" id="modeInfoSheet" hidden>
+    <div class="kp-sheet" role="dialog" aria-modal="true" aria-labelledby="modeInfoTitle">
+      <div class="kp-sheet-head">
+        <h3 id="modeInfoTitle"></h3>
+        <button type="button" class="kp-sheet-x" id="modeInfoClose" aria-label="Close">×</button>
+      </div>
+      <p id="modeInfoBody"></p>
+    </div>
+  </div>
 </main>
 
 <!-- ============================ LOBBY ============================ -->
