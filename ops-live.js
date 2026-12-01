@@ -549,6 +549,7 @@ function createLive(opts) {
       ok: true,
       health: health(),
       stats: houseStats(),
+      players: opts.retention && typeof opts.retention.opsPlayerStats === 'function' ? opts.retention.opsPlayerStats() : null,
       days: days || [],
       live: {
         playersOnline: rooms.reduce((s, r) => s + r.humans, 0),

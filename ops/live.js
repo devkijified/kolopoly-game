@@ -61,6 +61,13 @@
   function statGrid(items) {
     return '<div class="live-grid">' + items.map((item) => '<div class="live-stat"><span>' + esc(item[0]) + '</span><b>' + esc(item[1]) + '</b></div>').join('') + '</div>';
   }
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function prettyDay(iso) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+    if (!m) return String(iso || '');
+    const label = MONTHS[Number(m[2]) - 1] + ' ' + Number(m[3]);
+    return Number(m[1]) === new Date().getFullYear() ? label : label + ' ' + m[1];
+  }
   function chip(tag) {
     const label = { owner: 'Owner', qa: 'QA', learner: 'Learner', training: 'Training' }[tag] || tag;
     return '<span class="player-chip">' + esc(label) + '</span>';
@@ -85,7 +92,19 @@
       const live = data.live || {};
       const s = data.stats || {};
       const days = data.days || [];
-      root.innerHTML = '<article class="live-card"><h2>Live</h2>' + health(data.health) +
+      const ps = data.players || null;
+      const playersCard = ps ? '<article class="live-card"><h2>Players</h2>' + statGrid([
+          ['Total players', ps.total || 0],
+          ['Have played', ps.havePlayed || 0],
+          ['Signed in', ps.signedIn || 0],
+          ['Returning', ps.returning || 0],
+          ['Active today', ps.activeToday || 0],
+          ['Active last 7 days', ps.active7d || 0]
+        ]) +
+        (ps.peak ? '<p>Peak: ' + esc(ps.peak.count) + ' players on ' + esc(prettyDay(ps.peak.day)) + '</p>' : '') +
+        (ps.includesTest ? '<p>Includes test devices.</p>' : (ps.excluded ? '<p>' + esc(ps.excluded) + ' test or admin devices left out.</p>' : '')) +
+        '</article>' : '';
+      root.innerHTML = playersCard + '<article class="live-card"><h2>Live</h2>' + health(data.health) +
         statGrid([
           ['Real players', s.realPlayers || 0],
           ['Active today', s.activeToday || 0],
@@ -96,7 +115,7 @@
           ['Claims today', s.claims || 0],
           ['Online now', live.playersOnline || 0]
         ]) + '</article>' +
-        '<article class="live-card"><h3>Tables by day</h3>' + (days.length ? days.map((row) => '<div class="live-day"><b>' + esc(row.day) + '</b><span>Started ' + esc(row.started) + '</span><span>Finished ' + esc(row.finished) + '</span><span>AFK ' + esc(row.afk) + '</span><span>Claims ' + esc(row.claims) + '</span></div>').join('') : '<p>none yet</p>') + '</article>' +
+        '<article class="live-card"><h3>Tables by day</h3>' + (days.length ? days.map((row) => '<div class="live-day"><b>' + esc(row.day) + '</b><span>Started ' + esc(row.started) + '</span><span>Finished ' + esc(row.finished) + '</span><span>Players ' + esc(row.players || 0) + '</span><span>AFK ' + esc(row.afk) + '</span><span>Claims ' + esc(row.claims) + '</span></div>').join('') : '<p>none yet</p>') + '</article>' +
         ((data.rooms || []).length ? (data.rooms || []).map((room) => '<article class="live-card"><button type="button" data-room="' + esc(room.code) + '">' + esc(room.code) + '</button><p>' + esc(room.status) + ' · ' + esc(room.phase) + ' · ' + esc(room.mode) + '</p></article>').join('') : '<article class="live-card"><h3>Live rooms</h3><p>none yet</p></article>');
     } else if (next === 'rooms') {
       const data = await get('part=rooms');

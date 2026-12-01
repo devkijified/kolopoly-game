@@ -1633,8 +1633,69 @@ function createRetention(opts) {
     players.sort((a, b) => (b.lastPlayed || '').localeCompare(a.lastPlayed || '') || a.name.localeCompare(b.name));
     return { day, players };
   }
+  // Player census helpers for the house desk. OPS_EXCLUDE_IDS (a comma
+  // list in the server env) drops test/admin devices from every count
+  // here and in opsDays; while it is empty the desk says the counts
+  // include test devices.
+  function opsExcludeIds() {
+    return new Set(String(env.OPS_EXCLUDE_IDS || '').split(',').map((s) => s.trim()).filter(Boolean));
+  }
+  function shelfDays(p) {
+    return Object.keys(p.playedDays || {}).filter((k) => p.playedDays[k] && validDay(k)).sort();
+  }
+  function uniquePlayersByDay(excluded) {
+    const counts = new Map();
+    for (const [key, p] of Object.entries(db.players)) {
+      if (!p || typeof p !== 'object') continue;
+      const id = String(p.clientId || key || '').slice(0, 80);
+      if (!id || excluded.has(id)) continue;
+      for (const d of shelfDays(p)) counts.set(d, (counts.get(d) || 0) + 1);
+    }
+    return counts;
+  }
+  // Headline player counts for the desk, from the same shelf marks the
+  // roster reads. Counts only: no names, no push data, no account ids.
+  // Honest limit: markPlayed prunes each player's day marks to a
+  // three-day window, so the day-based counts (returning, per-day
+  // uniques, the peak) are exact for recent days and a floor for older
+  // ones. Totals, signed-in, and the roster's own activity window are
+  // exact.
+  function opsPlayerStats() {
+    const day = lagosDay(new Date());
+    const excluded = opsExcludeIds();
+    const recent = new Set();
+    let cursor = day;
+    for (let i = 0; i < 7; i++) {
+      recent.add(cursor);
+      cursor = prevDay(cursor);
+    }
+    let total = 0, havePlayed = 0, signedIn = 0, returning = 0, activeToday = 0, active7d = 0, excludedCount = 0;
+    for (const [key, p] of Object.entries(db.players)) {
+      if (!p || typeof p !== 'object') continue;
+      const id = String(p.clientId || key || '').slice(0, 80);
+      if (!id) continue;
+      if (excluded.has(id)) { excludedCount++; continue; }
+      total++;
+      const days = shelfDays(p);
+      const lastClaim = validDay(p.lastClaimDay) ? p.lastClaimDay : '';
+      if (days.length) havePlayed++;
+      if (p.claimedBy) signedIn++;
+      if (days.length >= 2) returning++;
+      if (days.includes(day) || lastClaim === day) activeToday++;
+      if (days.some((k) => recent.has(k)) || (lastClaim && recent.has(lastClaim))) active7d++;
+    }
+    let peak = null;
+    for (const [d, n] of uniquePlayersByDay(excluded)) {
+      if (!peak || n > peak.count || (n === peak.count && d > peak.day)) peak = { day: d, count: n };
+    }
+    return {
+      day, total, havePlayed, signedIn, returning, activeToday, active7d,
+      peak, excluded: excludedCount, includesTest: excluded.size === 0
+    };
+  }
   function opsDays(limit) {
     const n = Math.max(1, Math.min(30, Math.floor(Number(limit) || 14)));
+    const uniques = uniquePlayersByDay(opsExcludeIds());
     const rows = [];
     let cursor = lagosDay(new Date());
     for (let i = 0; i < n; i++) {
@@ -1643,12 +1704,13 @@ function createRetention(opts) {
         started: dayCount('tablesStarted', cursor),
         finished: dayCount('tablesFinished', cursor),
         claims: dayCount('claims', cursor),
-        afk: dayCount('afk', cursor)
+        afk: dayCount('afk', cursor),
+        players: uniques.get(cursor) || 0
       });
       cursor = prevDay(cursor);
     }
     rows.reverse();
-    if (!rows.some((row) => row.started || row.finished || row.claims || row.afk)) return [];
+    if (!rows.some((row) => row.started || row.finished || row.claims || row.afk || row.players)) return [];
     return rows;
   }
 
@@ -1909,6 +1971,7 @@ function createRetention(opts) {
     profileOf,
     opsSummary,
     opsRoster,
+    opsPlayerStats,
     opsDays,
     testLog,
     exportDb,
