@@ -35,6 +35,7 @@
 <link rel="stylesheet" href="/lobby.css?v=__KOLOPOLY_BUILD__">
 <link rel="stylesheet" href="/daily-board.css?v=__KOLOPOLY_BUILD__">
 <link rel="stylesheet" href="/header-hud.css?v=__KOLOPOLY_BUILD__">
+<link rel="stylesheet" href="/kolo-pot.css?v=__KOLOPOLY_BUILD__">
 <link rel="preload" href="/fonts/aeonik-pro-bold.woff2?v=__KOLOPOLY_BUILD__" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/figtree-variable.woff2?v=__KOLOPOLY_BUILD__" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/fredoka-600.woff2?v=__KOLOPOLY_BUILD__" as="font" type="font/woff2" crossorigin>
@@ -491,7 +492,7 @@
     <div class="shelf-head">
       <span class="shelf-kicker" id="marketTitle">Shelf</span>
     </div>
-    <button class="shelf-strip hidden" id="shelfStrip" type="button" aria-label="Open your shelf"></button>
+    <div class="shelf-strip kolo-pot hidden" id="shelfStrip" role="group" aria-label="Your kolo"></div>
     <div class="market-shelf" id="marketShelf" aria-live="polite"></div>
     <p class="shelf-tip" id="marketLine"></p>
     <p class="shelf-tip" id="marketLanded"></p>

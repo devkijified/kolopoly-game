@@ -153,19 +153,142 @@
       if (window.KPrefreshHudWallet) window.KPrefreshHudWallet();
     } catch (e) { /* the strip can wait for the next open */ }
   }
+  const KOLO_COIN_SLOTS = [
+    [20.5, 45], [28, 47], [35.5, 45],
+    [20.5, 37.2], [28, 38.6], [35.5, 37.2],
+    [28, 30.2]
+  ];
+  const KOLO_DROP_SVG = '<svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="7" fill="#FFD34D" stroke="#101010" stroke-width="1.8"/><circle cx="9" cy="9" r="3.6" fill="none" stroke="#101010" stroke-width="1.2"/></svg>';
+  function koloJarSvg(have, need) {
+    const n = Math.max(1, need || 7);
+    const filled = Math.max(0, Math.min(n, have || 0));
+    const full = filled >= n;
+    let coins = '';
+    for (let i = 0; i < n && i < KOLO_COIN_SLOTS.length; i++) {
+      const p = KOLO_COIN_SLOTS[i];
+      const on = i < filled;
+      if (on) {
+        coins += '<circle class="kolo-coin is-in" cx="' + p[0] + '" cy="' + p[1] + '" r="3.35" fill="#FFD34D" stroke="#101010" stroke-width="1.55"/>';
+        coins += '<circle cx="' + p[0] + '" cy="' + p[1] + '" r="1.55" fill="none" stroke="#C98A10" stroke-width="0.85"/>';
+        coins += '<circle cx="' + (p[0] - 0.95) + '" cy="' + (p[1] - 1) + '" r="0.85" fill="#FFF3B0"/>';
+      } else {
+        coins += '<circle class="kolo-coin is-empty" cx="' + p[0] + '" cy="' + p[1] + '" r="3.35" fill="#8A4218" stroke="#101010" stroke-width="1.45"/>';
+        coins += '<circle cx="' + p[0] + '" cy="' + p[1] + '" r="1.55" fill="' + (full ? '#E39A3A' : '#C6743A') + '"/>';
+      }
+    }
+    const cracks = full
+      ? '<path d="M16.2 31 L19.6 36.5 L17.4 43" fill="none" stroke="#101010" stroke-width="1.55" stroke-linecap="round"/>'
+        + '<path d="M17 32 L19.6 36.5" fill="none" stroke="#FFD27A" stroke-width="0.8" stroke-linecap="round" opacity="0.85"/>'
+        + '<path d="M39.8 29.5 L37.2 36 L40.2 43" fill="none" stroke="#101010" stroke-width="1.55" stroke-linecap="round"/>'
+        + '<path d="M39 30.5 L37.2 36" fill="none" stroke="#FFD27A" stroke-width="0.8" stroke-linecap="round" opacity="0.85"/>'
+      : '';
+    const body = full ? '#E39A3A' : '#C6743A';
+    const shine = full ? '#FFD27A' : '#E8A45C';
+    return '<svg class="kolo-jar" viewBox="0 0 56 56" width="48" height="48" aria-hidden="true">'
+      + '<ellipse cx="28" cy="52" rx="15" ry="2.6" fill="#101010" opacity="0.28"/>'
+      + '<path d="M15 20 C13 23 11 30 13 40 C15 50 20 53.5 28 53.5 C36 53.5 41 50 43 40 C45 30 43 23 41 20 Z" fill="' + body + '" stroke="#101010" stroke-width="2.6" stroke-linejoin="round"/>'
+      + '<path d="M19 28 C18 36 21 46 28 48" fill="none" stroke="' + shine + '" stroke-width="2.2" stroke-linecap="round" opacity="0.9"/>'
+      + '<path d="M18.5 20 C18.5 16.2 22.5 14 28 14 C33.5 14 37.5 16.2 37.5 20" fill="#D8894A" stroke="#101010" stroke-width="2.6" stroke-linejoin="round"/>'
+      + '<ellipse cx="28" cy="15.2" rx="7.2" ry="2.5" fill="#101010"/>'
+      + '<ellipse cx="28" cy="13.8" rx="7.2" ry="2.3" fill="#E39A4A" stroke="#101010" stroke-width="2.2"/>'
+      + coins + cracks
+      + '</svg>';
+  }
+  function koloFlameSvg(days) {
+    const lit = days > 0;
+    const outer = lit ? '#FF7A1A' : '#6A736F';
+    const mid = lit ? '#FFB02A' : '#8B938E';
+    const inner = lit ? '#FFE48A' : '#AEB6B1';
+    return '<svg class="kolo-flame-ico" viewBox="0 0 28 36" width="26" height="32" aria-hidden="true">'
+      + '<path d="M14 3 C16 10 22 13 22 20 C22 28 18.5 33 14 33 C9.5 33 6 28 6 20 C6 13 11 10 14 3 Z" fill="' + outer + '" stroke="#101010" stroke-width="2.4" stroke-linejoin="round"/>'
+      + '<path d="M14 13 C15.4 17 19 19 19 23.5 C19 27.5 16.8 30 14 30 C11.2 30 9 27.5 9 23.5 C9 19 12.2 17 14 13 Z" fill="' + mid + '" stroke="#101010" stroke-width="1.5" stroke-linejoin="round"/>'
+      + (lit ? '<path d="M14 20 C14.8 22 17 23 16.4 26 C15.6 28 14 28.5 14 28.5 C13 27.8 12.2 26.4 12.4 24.6 C12.6 22.6 13.4 21.4 14 20 Z" fill="' + inner + '"/>' : '')
+      + '</svg>';
+  }
+  function koloTicketSvg() {
+    return '<svg viewBox="0 0 36 24" width="28" height="20" aria-hidden="true">'
+      + '<path d="M3 4 H25 L33 12 L25 20 H3 C3 16 6 14 6 12 C6 10 3 8 3 4 Z" fill="#FFD34D" stroke="#101010" stroke-width="2.2" stroke-linejoin="round"/>'
+      + '<path d="M11 7 V17" fill="none" stroke="#101010" stroke-width="1.5" stroke-dasharray="1.8 1.6"/>'
+      + '<circle cx="20" cy="12" r="2.2" fill="#101010"/>'
+      + '</svg>';
+  }
+  function flameKind(days) {
+    if (days <= 0) return 'off';
+    if (days <= 2) return 'low';
+    if (days <= 6) return 'mid';
+    if (days <= 11) return 'hot';
+    return 'blaze';
+  }
+  function prefersReduceMotion() {
+    try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) { return false; }
+  }
+  function animateKoloDrop() {
+    if (prefersReduceMotion()) return;
+    const art = document.querySelector('#shelfStrip .kolo-pot-art');
+    const flame = document.querySelector('#shelfStrip .kolo-flame');
+    if (flame) {
+      flame.classList.remove('kolo-flame-flick');
+      void flame.offsetWidth;
+      flame.classList.add('kolo-flame-flick');
+      setTimeout(() => flame.classList.remove('kolo-flame-flick'), 600);
+    }
+    if (!art || !art.getBoundingClientRect) return;
+    const r = art.getBoundingClientRect();
+    if (!r.width) return;
+    const coin = document.createElement('div');
+    coin.className = 'kolo-drop-coin';
+    coin.innerHTML = KOLO_DROP_SVG;
+    coin.style.left = (r.left + r.width / 2 - 9) + 'px';
+    coin.style.top = (r.top - 26) + 'px';
+    document.body.appendChild(coin);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      coin.style.transform = 'translateY(' + (r.height * 0.42 + 18) + 'px) scale(0.55)';
+      coin.style.opacity = '0.15';
+    }));
+    setTimeout(() => {
+      coin.remove();
+      art.classList.add('kolo-pot-catch');
+      setTimeout(() => art.classList.remove('kolo-pot-catch'), 420);
+    }, 520);
+  }
   function paintStrip() {
     const strip = $('shelfStrip');
     if (!strip) return;
     const card = $('marketCard');
     if (!v2view || (card && card.classList.contains('market-open'))) { strip.classList.add('hidden'); return; }
     const kolo = v2view.kolo || { pieces: 0, piecesNeeded: 7, ticket: null };
-    const streak = v2view.streak || { week: 0 };
-    let cells =
-      '<span class="strip-cell"><span class="strip-k">Kolo</span><span class="strip-v">' + (kolo.pieces || 0) + '/' + (kolo.piecesNeeded || 7) + '</span></span>' +
-      '<span class="strip-cell"><span class="strip-k">Streak</span><span class="strip-v">' + (streak.week || 0) + 'd</span></span>';
-    if (kolo.ticket) cells += '<span class="strip-cell"><span class="strip-k">Ticket</span><span class="strip-v">Lagos ₦200</span></span>';
-    if (claimableOf(lastView)) cells += '<span class="strip-claim">Claim</span>';
-    strip.innerHTML = cells;
+    const need = kolo.piecesNeeded || 7;
+    const have = Math.max(0, Math.min(need, Number(kolo.pieces) || 0));
+    const days = (v2view.streak && typeof v2view.streak.week === 'number') ? v2view.streak.week : 0;
+    const can = claimableOf(lastView);
+    const full = have >= need;
+    const kind = flameKind(days);
+    const flameLabel = days <= 0
+      ? (can ? '' : 'Claim to light')
+      : (days === 1 ? '1 day' : days + ' days');
+    const aria = 'Your kolo, ' + have + ' of ' + need + ' pieces, '
+      + (days <= 0 ? 'streak unlit' : (days === 1 ? '1 day streak' : days + ' day streak'))
+      + (kolo.ticket ? ', entry ticket in hand' : '')
+      + '. Open your shelf.';
+    strip.classList.add('kolo-pot');
+    strip.classList.toggle('kolo-pot-full', full);
+    strip.classList.toggle('kolo-pot-claimable', can);
+    let html = '<button type="button" class="kolo-pot-main" id="koloPotOpen" aria-label="' + esc(aria) + '">'
+      + '<span class="kolo-pot-art' + (full ? ' is-full' : '') + '" aria-hidden="true">' + koloJarSvg(have, need) + '</span>'
+      + '<span class="kolo-pot-count"><span class="kolo-pot-num">' + have + '/' + need + '</span><span class="kolo-pot-word">Kolo</span></span>'
+      + '<span class="kolo-flame kolo-flame-' + kind + (days <= 0 ? ' is-off' : ' is-lit') + '" aria-hidden="true">'
+      + koloFlameSvg(days)
+      + (flameLabel ? '<span class="kolo-flame-lab">' + esc(flameLabel) + '</span>' : '')
+      + '</span>';
+    if (kolo.ticket) {
+      html += '<span class="kolo-ticket" aria-hidden="true">' + koloTicketSvg() + '<span class="kolo-ticket-lab">Ticket</span></span>';
+    }
+    html += '</button>';
+    if (can) {
+      html += '<button type="button" class="kolo-pot-claim" id="koloPotClaim" aria-label="Claim today\'s drop">'
+        + '<span class="kolo-pot-claim-dot" aria-hidden="true"></span>CLAIM</button>';
+    }
+    strip.innerHTML = html;
     strip.classList.remove('hidden');
   }
   // The phone rig can force a permission or a missing push stack when it
@@ -494,6 +617,7 @@
   async function onClaim() {
     const btn = $('claimBtn');
     const hud = $('hudClaim');
+    const stripClaim = $('koloPotClaim');
     if (!clientId()) return;
     if (btn) btn.disabled = true;
     if (hud) {
@@ -501,17 +625,20 @@
       hud.classList.add('hud-claim-busy');
       hud.classList.remove('hud-claim-ready');
     }
+    if (stripClaim) stripClaim.disabled = true;
     try {
       const out = await post('/api/retention/claim', { v: 2 });
       if (!out || !out.ok) {
         if (btn) btn.disabled = false;
         if (hud) { hud.disabled = false; hud.classList.remove('hud-claim-busy'); }
+        if (stripClaim) stripClaim.disabled = false;
         setLine('The market did not answer. Try the claim again.');
         return;
       }
       if (out.v === 2) v2view = out;
       if (out.rewards && window.KPRewards) window.KPRewards.paintShelf(out.rewards);
       renderClaim(out);
+      if (out.granted) animateKoloDrop();
       const landed = $('marketLanded');
       if (landed) {
         landed.textContent = out.granted ? (out.line || 'Big Daddy dropped your pack.') : '';
@@ -525,6 +652,7 @@
     } catch (e) {
       if (btn) btn.disabled = false;
       if (hud) { hud.disabled = false; hud.classList.remove('hud-claim-busy'); }
+      if (stripClaim) stripClaim.disabled = false;
       setLine('The market did not answer. Try the claim again.');
     }
   }
@@ -574,7 +702,16 @@
   const shelfClose = $('shelfClose');
   if (shelfClose) shelfClose.addEventListener('click', () => setShelfOpen(false));
   const shelfStrip = $('shelfStrip');
-  if (shelfStrip) shelfStrip.addEventListener('click', () => setShelfOpen(true));
+  if (shelfStrip) shelfStrip.addEventListener('click', (ev) => {
+    const claim = ev.target && ev.target.closest ? ev.target.closest('#koloPotClaim, .kolo-pot-claim') : null;
+    if (claim) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      onClaim();
+      return;
+    }
+    setShelfOpen(true);
+  });
   const box = $('optWhisper');
   if (box) box.addEventListener('change', () => {
     if (syncing) return;
