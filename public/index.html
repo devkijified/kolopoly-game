@@ -33,6 +33,7 @@
 <link rel="stylesheet" href="/big-daddy.css?v=__KOLOPOLY_BUILD__">
 <link rel="stylesheet" href="/rewards-ui.css?v=__KOLOPOLY_BUILD__">
 <link rel="stylesheet" href="/lobby.css?v=__KOLOPOLY_BUILD__">
+<link rel="stylesheet" href="/daily-board.css?v=__KOLOPOLY_BUILD__">
 <link rel="preload" href="/fonts/aeonik-pro-bold.woff2?v=__KOLOPOLY_BUILD__" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/figtree-variable.woff2?v=__KOLOPOLY_BUILD__" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/fredoka-600.woff2?v=__KOLOPOLY_BUILD__" as="font" type="font/woff2" crossorigin>
@@ -455,24 +456,31 @@
     </div>
   </section>
 
-  <div class="daily-rail" id="dailyRail" aria-label="Today">
-    <button class="daily-card claim-card hidden" id="claimBtn" type="button">
-      <img src="/mascot/daddy-clap.webp?v=__KOLOPOLY_BUILD__" alt="" width="256" height="256" decoding="async">
+  <div class="daily-rail daily-board" id="dailyRail" role="group" aria-label="Today">
+    <button class="daily-card db-tile claim-tile hidden" id="claimBtn" type="button">
+      <span class="db-badge db-dot" aria-hidden="true"></span>
+      <span class="db-art" aria-hidden="true"><img src="/mascot/daddy-clap.webp?v=__KOLOPOLY_BUILD__" alt="" width="256" height="256" decoding="async"></span>
       <span class="daily-copy">
-        <span class="daily-kicker">TODAY</span>
         <span class="daily-title">Claim your drop</span>
+        <span class="db-status" id="claimStatus">Free pack today</span>
       </span>
+      <span class="db-act">CLAIM</span>
     </button>
-    <button class="daily-card spin-card" id="spinBtn" type="button">
-      <img src="/mascot/daddy-stand.webp?v=__KOLOPOLY_BUILD__" alt="" width="256" height="320" decoding="async">
+    <button class="daily-card db-tile spin-tile" id="spinBtn" type="button">
+      <span class="db-badge db-dot" aria-hidden="true"></span>
+      <span class="db-art" aria-hidden="true">
+        <span class="kp-wheel db-wheel"><svg viewBox="0 0 60 60"><circle cx="30" cy="30" r="25" fill="#FFB800" stroke="#101010" stroke-width="3.5"/><path d="M30 5 A25 25 0 0 1 55 30 L30 30 Z" fill="#FF5C8A"/><path d="M30 55 A25 25 0 0 1 5 30 L30 30 Z" fill="#3FA7FF"/><path d="M5 30 A25 25 0 0 1 30 5 L30 30 Z" fill="#fff"/><circle cx="30" cy="30" r="25" fill="none" stroke="#101010" stroke-width="3.5"/><path d="M30 5 V55 M5 30 H55 M12.3 12.3 L47.7 47.7 M47.7 12.3 L12.3 47.7" stroke="#101010" stroke-width="2.4"/><circle cx="30" cy="30" r="6.5" fill="#fff" stroke="#101010" stroke-width="3"/></svg></span>
+        <span class="db-pointer"></span>
+      </span>
       <span class="daily-copy">
-        <span class="daily-kicker">TODAY</span>
-        <span class="kp-wheel" aria-hidden="true"><svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="15" fill="#FFB800" stroke="#101010" stroke-width="3"/><path d="M20 5 V35 M5 20 H35 M9.5 9.5 L30.5 30.5 M30.5 9.5 L9.5 30.5" stroke="#101010" stroke-width="2.4"/><circle cx="20" cy="20" r="4.5" fill="#fff" stroke="#101010" stroke-width="2.4"/></svg></span>
         <span class="daily-title">Big Daddy spin</span>
+        <span class="db-status" id="spinStatus">1 free spin</span>
       </span>
+      <span class="db-act" id="spinAct">SPIN</span>
     </button>
-    <div class="daily-card event-card hidden" id="eventBanner"></div>
-    <div class="daily-card payback-card hidden" id="rematchBanner"></div>
+    <div class="daily-card db-tile event-tile hidden" id="eventBanner"></div>
+    <div class="daily-card db-tile sticker-tile hidden" id="stickerTile"></div>
+    <div class="daily-card db-tile payback-tile hidden" id="rematchBanner"></div>
   </div>
   <div class="market-drop" id="marketCard">
     <div class="shelf-head">

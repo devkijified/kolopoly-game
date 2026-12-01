@@ -5,7 +5,7 @@
 // readouts count up to their new value instead of snapping. Pure DOM, no
 // dependencies, about 3 KB. The final text of every number is exact.
 (function () {
-  const PRESSABLE = '.btn, .iconbtn, .ubtn, .t-btn, .token-pick, .mode-pick, .deed-check, .contract-row, .rush-grab, .pchip, .settings-toggle, .mode-card, .name-dice, .mode-info';
+  const PRESSABLE = '.btn, .iconbtn, .ubtn, .t-btn, .token-pick, .mode-pick, .deed-check, .contract-row, .rush-grab, .pchip, .settings-toggle, .mode-card, .name-dice, .mode-info, button.db-tile';
   function onDown(e) {
     const el = e.target && e.target.closest && e.target.closest(PRESSABLE);
     if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return;

@@ -70,4 +70,19 @@ function forCity(iso, cityId) {
   };
 }
 
-module.exports = { EVENTS, current, forCity, weekEnd };
+// The next week's event, for the landing board's locked tile when
+// this week has none for the city. Read only: it names the event and
+// the Monday it starts, nothing else.
+function upcoming(iso, cityId) {
+  const end = weekEnd(iso);
+  if (!end) return null;
+  const [y, m, d] = end.split('-').map(Number);
+  for (let w = 0; w < EVENTS.length; w++) {
+    const start = new Date(Date.UTC(y, m - 1, d) + (1 + w * 7) * 86400000).toISOString().slice(0, 10);
+    const ev = current(start);
+    if (ev && (!ev.city || !cityId || ev.city === cityId)) return { id: ev.id, name: ev.name, effect: ev.effect, starts: start };
+  }
+  return null;
+}
+
+module.exports = { EVENTS, current, forCity, weekEnd, upcoming };

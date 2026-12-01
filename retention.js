@@ -698,7 +698,8 @@ function createRetention(opts) {
       nextDrop: p.lastClaimDay !== day ? { pack: warmReady ? 2 : 1 } : null,
       rewards: shelfRewards.publicRewards(p),
       spin: shelfRewards.spinView(p, day),
-      event: eventsForHome(day),
+      event: eventsForHome(day, p),
+      nextEvent: cityEvents.upcoming(day, shelfRewards.homeCity()),
       rivalries: rivalList(p),
       rematch: p.rematch || null,
       uses: {
@@ -1145,8 +1146,12 @@ function createRetention(opts) {
   }
 
   const cityEvents = require('./events.js');
-  function eventsForHome(day) {
-    return cityEvents.forCity(day, shelfRewards.homeCity());
+  function eventsForHome(day, p) {
+    const ev = cityEvents.forCity(day, shelfRewards.homeCity());
+    // The landing board shows the week sticker as collected once this
+    // player has it. Read only: the claim route still decides.
+    if (ev && p) ev.claimed = !!(p.eventsClaimed && p.eventsClaimed[ev.id]);
+    return ev;
   }
   function rivalList(p) {
     const bag = p && p.rivalries && typeof p.rivalries === 'object' ? p.rivalries : {};
