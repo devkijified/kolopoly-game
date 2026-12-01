@@ -712,6 +712,9 @@
   }
   function showIosGuide() {
     if (standalone() || installMode() !== 'prompt') return;
+    // The game-feel sheet is the front door when it is available; the
+    // plain guide below stays as the fallback.
+    if (window.KPInstall && typeof window.KPInstall.openSheet === 'function' && window.KPInstall.openSheet('guide')) return;
     const sheet = ensureInstallSheet();
     sheet.innerHTML = '<h2 class="title" id="installTitle">' + installGuideTitle() + '</h2>' +
       '<div class="install-guide">' +
