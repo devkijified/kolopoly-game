@@ -1583,6 +1583,10 @@ $('nameIn').value = localStorage.getItem('kolopolyName') || '';
 $('nameIn').addEventListener('change', () => localStorage.setItem('kolopolyName', $('nameIn').value.trim()));
 $('nameIn').addEventListener('input', () => paintAccountChip());
 $('accountChip').addEventListener('click', () => revealForm('nameIn'));
+(function wireHudWallet() {
+  const w = $('hudWallet');
+  if (w) w.addEventListener('click', () => { if (window.KPOpenProfile) window.KPOpenProfile(); });
+})();
 $('joinToggleBtn').addEventListener('click', () => {
   const row = $('joinRow');
   const open = row.classList.toggle('hidden') === false;
@@ -1672,6 +1676,7 @@ async function nudgeSignupCredit() {
   try {
     const res = await fetch('/api/credit', { headers: { Authorization: 'Bearer ' + authToken() } });
     const data = await res.json().catch(() => null);
+    if (data && data.ok) paintHudWallet(data.balanceKobo);
     if (data && data.ok && !data.claimed && data.open) {
       toast('Welcome. You get free ₦200 play credit to claim. Open My profile and tap Claim.', 6000);
     }
@@ -1758,6 +1763,7 @@ function showSigninScene() {
 function leaveSigninScene() {
   showView('view-landing');
   renderAccountBar();
+  if (window.KPrefreshHudWallet) window.KPrefreshHudWallet();
 }
 function renderAccountBar() {
   const bar = $('accountBar');
@@ -1809,6 +1815,7 @@ async function verifyGateCode() {
     setAuth(null);
     clearSeat();
     renderAccountBar();
+    if (window.KPrefreshHudWallet) window.KPrefreshHudWallet();
     if (gateRequired) showSigninScene();
     toast('You don sign out.');
   });
@@ -2330,14 +2337,115 @@ function paintAccountChip(v2) {
   if (v2 && v2.streak && typeof v2.streak.week === 'number') chipStreak = v2.streak.week;
   const landing = $('view-landing');
   const onLanding = !!(landing && landing.classList.contains('active'));
-  if (!onLanding) { chip.classList.add('hidden'); return; }
+  const wrap = $('hudPlayer');
+  if (!onLanding) {
+    chip.classList.add('hidden');
+    if (wrap) wrap.classList.add('hidden');
+    const claim = $('hudClaim');
+    if (claim) claim.classList.add('hidden');
+    const wallet = $('hudWallet');
+    if (wallet) wallet.classList.add('hidden');
+    return;
+  }
   const name = rememberedName() || (($('nameIn') && $('nameIn').value.trim()) || '');
+  const signedIn = !!authToken();
+  // Streak yields its slot to the wallet chip when a signed-in balance is showing.
+  const showStreak = chipStreak > 0 && !signedIn;
   chip.innerHTML =
     '<span class="chip-token">' + tokenArtFor(selectedToken) + '</span>' +
     '<span class="chip-name">' + esc(name || 'New player') + '</span>' +
-    (chipStreak > 0 ? '<span class="chip-streak">' + chipStreak + 'd streak</span>' : '');
+    (showStreak ? '<span class="chip-streak">' + chipStreak + 'd streak</span>' : '');
   chip.classList.remove('hidden');
+  if (wrap) wrap.classList.remove('hidden');
 }
+
+// Landing header wallet: the same play-credit figure as My profile.
+// Hidden for signed-out or guest states. Live-updates after claims,
+// spins, games and the sign-up credit, with a short count-up and coin
+// pop when the amount changes (skipped under reduced motion).
+const HUD_COIN_SVG = '<svg class="hud-wallet-coin" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="#FFD34D" stroke="#101010" stroke-width="2.4"/><circle cx="12" cy="12" r="6.2" fill="none" stroke="#101010" stroke-width="1.7"/><path d="M12 7.2 V16.8 M9.4 9.2 Q12 8.2 14.6 9.2 M9.4 14.8 Q12 15.8 14.6 14.8" fill="none" stroke="#101010" stroke-width="1.6" stroke-linecap="round"/></svg>';
+let hudWalletKobo = null;
+let hudWalletTimer = 0;
+function formatPlayCredit(kobo) {
+  return fmtN(Math.round((Number(kobo) || 0) / 100));
+}
+function spawnWalletCoins(el) {
+  try {
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  } catch (e) { return; }
+  if (!el || !el.getBoundingClientRect) return;
+  const r = el.getBoundingClientRect();
+  for (let i = 0; i < 4; i++) {
+    const n = document.createElement('div');
+    n.className = 'hud-coin-burst';
+    n.innerHTML = HUD_COIN_SVG;
+    const dx = (8 + Math.random() * 28) * (i % 2 ? 1 : -1);
+    const dy = -18 - Math.random() * 22;
+    n.style.left = (r.left + r.width / 2 - 7) + 'px';
+    n.style.top = (r.top + 4) + 'px';
+    n.style.setProperty('--dx', dx + 'px');
+    n.style.setProperty('--dy', dy + 'px');
+    document.body.appendChild(n);
+    setTimeout(() => n.remove(), 750);
+  }
+}
+function paintHudWallet(kobo) {
+  const el = $('hudWallet');
+  if (!el) return;
+  const landing = $('view-landing');
+  const onLanding = !!(landing && landing.classList.contains('active'));
+  const signedIn = !!authToken();
+  if (!onLanding || !signedIn) {
+    el.classList.add('hidden');
+    if (!signedIn) hudWalletKobo = null;
+    return;
+  }
+  const next = Math.round(Number(kobo) || 0);
+  const prev = hudWalletKobo;
+  if (!el.querySelector('.hud-wallet-amt')) {
+    el.innerHTML = HUD_COIN_SVG + '<span class="hud-wallet-amt">' + formatPlayCredit(next) + '</span>';
+  }
+  const amt = el.querySelector('.hud-wallet-amt');
+  el.classList.remove('hidden');
+  el.setAttribute('aria-label', 'Play credit ' + formatPlayCredit(next));
+  let reduce = false;
+  try { reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) { reduce = false; }
+  if (hudWalletTimer) { cancelAnimationFrame(hudWalletTimer); hudWalletTimer = 0; }
+  if (prev == null || prev === next || reduce) {
+    amt.textContent = formatPlayCredit(next);
+  } else {
+    el.classList.remove('hud-wallet-pop');
+    void el.offsetWidth;
+    el.classList.add('hud-wallet-pop');
+    if (next > prev) spawnWalletCoins(el);
+    const dur = 700;
+    const t0 = performance.now();
+    const tick = (now) => {
+      const k = Math.max(0, Math.min(1, (now - t0) / dur));
+      const eased = 1 - Math.pow(1 - k, 3);
+      amt.textContent = formatPlayCredit(Math.round(prev + (next - prev) * eased));
+      if (k < 1) hudWalletTimer = requestAnimationFrame(tick);
+      else {
+        hudWalletTimer = 0;
+        amt.textContent = formatPlayCredit(next);
+        el.classList.remove('hud-wallet-pop');
+      }
+    };
+    hudWalletTimer = requestAnimationFrame(tick);
+  }
+  hudWalletKobo = next;
+}
+async function refreshHudWallet() {
+  if (!authToken()) { paintHudWallet(null); return; }
+  try {
+    const res = await fetch('/api/credit', { headers: { Authorization: 'Bearer ' + authToken() } });
+    const data = await res.json().catch(() => null);
+    if (data && data.ok) paintHudWallet(data.balanceKobo);
+  } catch (e) { /* the chip can wait for the next open */ }
+}
+window.KPrefreshHudWallet = refreshHudWallet;
+window.KPpaintHudWallet = paintHudWallet;
+
 window.KPpaintAccountChip = paintAccountChip;
 function revealForm(focusId) {
   $('joinCard').classList.remove('hidden');
@@ -2434,8 +2542,10 @@ if (inviteCode) {
 function showView(id) {
   for (const v of ['view-signin', 'view-landing', 'view-lobby', 'view-game']) $(v).classList.toggle('active', v === id);
   document.body.classList.toggle('in-game', id === 'view-game');
+  document.body.classList.toggle('on-landing', id === 'view-landing');
   if (id !== 'view-game' && window.KPLearn) window.KPLearn.hide(true);
   paintAccountChip();
+  if (id === 'view-landing' && window.KPrefreshHudWallet) window.KPrefreshHudWallet();
   if (id === 'view-game' && window.KPShell) window.KPShell.refresh('enter');
 }
 function focusPlayer() {
@@ -3852,6 +3962,7 @@ function paintProfile(data) {
       const data = await res.json().catch(() => null);
       if (data && data.ok) {
         toast('Your free ₦200 play credit don land. E go pay your Lagos seat.');
+        if (window.KPrefreshHudWallet) window.KPrefreshHudWallet();
         openProfile();
       } else {
         toast(esc((data && data.message) || 'The claim no go through. Try again.'));

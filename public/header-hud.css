@@ -1,0 +1,267 @@
+/* KOLOPOLY landing HUD: play-credit wallet and daily CLAIM in the
+   top header. Sticker chips with thick dark outlines, gold, the same
+   fonts as the existing pills. No :has(), no nesting, no container
+   queries: iOS 16 Safari safe. Motion respects prefers-reduced-motion. */
+
+body.on-landing .topbar {
+  flex-wrap: nowrap;
+  overflow: visible;
+  gap: 6px;
+  padding-left: 8px;
+  padding-right: 8px;
+}
+body.on-landing .topbar .wordmark,
+body.on-landing .topbar .spacer { display: none; }
+/* IDs beat premium.css's body:has(#view-landing.active) .topbar .iconbtn
+   (same (1,2,1) specificity, this file loads later). Solid fill and a
+   higher stack so the CLAIM glow and red dot cannot wash through the
+   first button. */
+body.on-landing .topbar #shelfBtn,
+body.on-landing .topbar #shareBtn,
+body.on-landing .topbar #muteBtn,
+body.on-landing .topbar #tierBtn {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  border-radius: 999px;
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+  color: #f4ecdc;
+  background: #16181e;
+  border: 2px solid #101010;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.18), 0 4px 10px rgba(0, 0, 0, 0.38);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+body.on-landing .topbar #shelfBtn svg,
+body.on-landing .topbar #shareBtn svg,
+body.on-landing .topbar #muteBtn svg,
+body.on-landing .topbar #tierBtn svg { width: 16px; height: 16px; }
+/* The old gold .ready fill was the header's "drop is waiting" cue.
+   CLAIM now owns that cue; keep this button identical in every state. */
+body.on-landing .topbar #shelfBtn.ready {
+  background: #16181e;
+  border-color: #101010;
+  color: #f4ecdc;
+}
+body.on-landing .topbar #muteBtn.on {
+  background: linear-gradient(180deg, #ffe08c, #f0a90e);
+  color: #1d1408;
+  border-color: #101010;
+}
+
+.hud-player {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 62%;
+  height: 36px;
+  padding: 0;
+  border-radius: 999px;
+  background: rgba(13, 14, 19, 0.72);
+  border: 2px solid #101010;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.18), 0 4px 10px rgba(0, 0, 0, 0.38);
+  overflow: hidden;
+}
+.hud-player.hidden { display: none; }
+body.on-landing .hud-player .account-chip {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: none;
+  margin: 0;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 6px 0 3px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  text-shadow: none;
+}
+body.on-landing .hud-player .account-chip .chip-token,
+body.on-landing .hud-player .account-chip .chip-token svg,
+body.on-landing .hud-player .account-chip .chip-token img {
+  width: 26px;
+  height: 26px;
+}
+body.on-landing .hud-player .account-chip .chip-name {
+  flex: 1 1 auto;
+  min-width: 3.6ch;
+  font-family: 'Fredoka', system-ui, sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+body.on-landing .hud-player .account-chip .chip-streak { display: none; }
+
+.hud-wallet {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  height: 28px;
+  min-height: 28px;
+  margin: 0 4px 0 0;
+  padding: 0 8px 0 5px;
+  border-radius: 999px;
+  cursor: pointer;
+  font: inherit;
+  color: #101010;
+  background: linear-gradient(180deg, #FFD34D 0%, #FFB800 100%);
+  border: 2px solid #101010;
+  box-shadow: 0 2px 0 #101010;
+  -webkit-tap-highlight-color: transparent;
+}
+.hud-wallet.hidden { display: none; }
+.hud-wallet:active,
+.hud-wallet.kp-press { transform: translateY(1px); box-shadow: 0 1px 0 #101010; }
+.hud-wallet-coin {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  display: block;
+}
+.hud-wallet-amt {
+  font-family: 'Fredoka', system-ui, sans-serif;
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.hud-claim {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 4px;
+  height: 36px;
+  min-height: 36px;
+  min-width: 36px;
+  padding: 0 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  font: inherit;
+  color: #101010;
+  background: linear-gradient(180deg, #FFD34D 0%, #FFB800 100%);
+  border: 2px solid #101010;
+  box-shadow: 0 0 0 1px #fff, 0 3px 0 #101010;
+  -webkit-tap-highlight-color: transparent;
+}
+.hud-claim.hidden { display: none; }
+.hud-claim:active,
+.hud-claim.kp-press { transform: translateY(2px); box-shadow: 0 0 0 1px #fff, 0 1px 0 #101010; }
+.hud-claim:disabled { cursor: default; }
+.hud-claim-lab {
+  font-family: 'Fredoka', system-ui, sans-serif;
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 0.06em;
+  line-height: 1;
+  white-space: nowrap;
+}
+.hud-claim-dot {
+  position: absolute;
+  top: -6px;
+  right: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #FF3B4E;
+  border: 2px solid #101010;
+  box-shadow: 0 0 0 1px #fff;
+  pointer-events: none;
+}
+.hud-claim-ready {
+  box-shadow: 0 0 0 1px #fff, 0 0 8px 0 rgba(255, 184, 0, 0.5), 0 3px 0 #101010;
+  animation: hud-claim-glow 2.2s ease-in-out infinite;
+}
+.hud-claim-ready .hud-claim-dot { animation: hud-claim-dot 1.4s ease-in-out infinite; }
+.hud-claim-done {
+  min-width: 0;
+  height: 36px;
+  padding: 0 8px;
+  color: #6FF0AE;
+  background: linear-gradient(180deg, #13463B 0%, #0D302A 100%);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.18), 0 3px 0 #101010;
+}
+.hud-claim-done:disabled { opacity: 1; transform: none; }
+.hud-claim-tick {
+  font-family: 'Fredoka', system-ui, sans-serif;
+  font-weight: 700;
+  font-size: 14px;
+  line-height: 1;
+  color: #6FF0AE;
+  flex: none;
+}
+.hud-claim-cd {
+  font-family: 'Fredoka', system-ui, sans-serif;
+  font-weight: 700;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  color: #FFD968;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.hud-claim svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  display: block;
+}
+.hud-claim-busy { opacity: 0.8; }
+
+@keyframes hud-claim-glow {
+  0%, 100% { box-shadow: 0 0 0 1px #fff, 0 0 6px 0 rgba(255, 184, 0, 0.4), 0 3px 0 #101010; }
+  50% { box-shadow: 0 0 0 1px #fff, 0 0 10px 1px rgba(255, 184, 0, 0.6), 0 3px 0 #101010; }
+}
+@keyframes hud-claim-dot {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.16); }
+}
+@keyframes hud-wallet-pop {
+  0% { transform: scale(1); }
+  35% { transform: scale(1.12); }
+  100% { transform: scale(1); }
+}
+.hud-wallet-pop { animation: hud-wallet-pop 0.55s ease-out; }
+
+.hud-coin-burst {
+  position: fixed;
+  z-index: 80;
+  width: 14px;
+  height: 14px;
+  pointer-events: none;
+  animation: hud-coin-fly 0.7s ease-out forwards;
+}
+@keyframes hud-coin-fly {
+  0% { opacity: 1; transform: translate(0, 0) scale(1) rotate(0deg); }
+  100% { opacity: 0; transform: translate(var(--dx), var(--dy)) scale(0.4) rotate(80deg); }
+}
+
+@media (max-width: 360px) {
+  body.on-landing .topbar { gap: 4px; padding-left: 6px; padding-right: 6px; }
+  .hud-player { max-width: 58%; }
+  .hud-wallet { padding: 0 6px 0 4px; }
+  .hud-wallet-amt { font-size: 12px; }
+  .hud-claim { padding: 0 8px; }
+  .hud-claim-lab { font-size: 12px; }
+  .hud-claim-done { padding: 0 7px; }
+  .hud-claim-cd { font-size: 10px; }
+  .hud-claim-tick { font-size: 13px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hud-claim-ready,
+  .hud-claim-ready .hud-claim-dot,
+  .hud-wallet-pop,
+  .hud-coin-burst { animation: none; }
+}

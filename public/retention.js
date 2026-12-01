@@ -84,9 +84,8 @@
     const landing = document.getElementById('view-landing');
     const onLanding = !!(landing && landing.classList.contains('active'));
     if (!onLanding || !clientId()) { b.classList.add('hidden'); return; }
-    b.classList.remove('hidden');
-    b.classList.toggle('ready', !!(view && view.canClaim));
-    b.setAttribute('aria-label', view && view.canClaim ? 'Claim the market drop' : 'Market shelf');
+    b.classList.remove('hidden', 'ready');
+    b.setAttribute('aria-label', claimableOf(view) ? "Market shelf, today's drop is ready" : 'Market shelf');
     if (!b.dataset.drawn) {
       b.dataset.drawn = '1';
       b.innerHTML = '<svg width="18" height="18" viewBox="0 0 32 32" aria-hidden="true"><ellipse cx="16" cy="18" rx="10" ry="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M10 17c2 2 10 2 12 0" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>';
@@ -99,10 +98,15 @@
     if (close) close.classList.toggle('hidden', !on);
     paintStrip();
   }
+  function claimableOf(view) {
+    if (v2view && typeof v2view.canClaim === 'boolean') return !!v2view.canClaim;
+    return !!(view && view.canClaim);
+  }
   function renderClaim(view) {
     const btn = $('claimBtn');
     if (!btn || !view) return;
-    if (view.canClaim) {
+    const can = claimableOf(view);
+    if (can) {
       btn.disabled = false;
       btn.classList.remove('hidden');
       btn.classList.add('claim-live');
@@ -124,6 +128,7 @@
     window.__kpRivalries = (view && view.rivalries) || [];
     lastView = view;
     paintStrip();
+    paintHudClaim(view);
     if (window.KPpaintAccountChip) window.KPpaintAccountChip(v2view);
   }
 
@@ -142,7 +147,10 @@
       if (!v || !v.ok) return;
       v2view = v;
       paintStrip();
+      if (lastView) renderClaim(lastView);
+      else paintHudClaim(v);
       if (window.KPpaintAccountChip) window.KPpaintAccountChip(v2view);
+      if (window.KPrefreshHudWallet) window.KPrefreshHudWallet();
     } catch (e) { /* the strip can wait for the next open */ }
   }
   function paintStrip() {
@@ -156,7 +164,7 @@
       '<span class="strip-cell"><span class="strip-k">Kolo</span><span class="strip-v">' + (kolo.pieces || 0) + '/' + (kolo.piecesNeeded || 7) + '</span></span>' +
       '<span class="strip-cell"><span class="strip-k">Streak</span><span class="strip-v">' + (streak.week || 0) + 'd</span></span>';
     if (kolo.ticket) cells += '<span class="strip-cell"><span class="strip-k">Ticket</span><span class="strip-v">Lagos ₦200</span></span>';
-    if (lastView && lastView.canClaim) cells += '<span class="strip-claim">Claim</span>';
+    if (claimableOf(lastView)) cells += '<span class="strip-claim">Claim</span>';
     strip.innerHTML = cells;
     strip.classList.remove('hidden');
   }
@@ -444,17 +452,64 @@
     paintSheet();
   }
 
+  function nextDropLine() {
+    const lagos = Date.now() + 3600000;
+    const ms = 86400000 - (lagos % 86400000);
+    const mins = Math.max(1, Math.ceil(ms / 60000));
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return (h ? h + 'h ' : '') + m + 'm';
+  }
+  const HUD_TICK = '<span class="hud-claim-tick" aria-hidden="true">✓</span>';
+  let hudClaimTimer = 0;
+  function paintHudClaim(view) {
+    const b = $('hudClaim');
+    if (!b) return;
+    const landing = $('view-landing');
+    const onLanding = !!(landing && landing.classList.contains('active'));
+    if (!onLanding || !clientId()) { b.classList.add('hidden'); return; }
+    const can = claimableOf(view);
+    b.classList.remove('hidden', 'hud-claim-ready', 'hud-claim-done', 'hud-claim-busy');
+    if (hudClaimTimer) { clearInterval(hudClaimTimer); hudClaimTimer = 0; }
+    if (can) {
+      b.disabled = false;
+      b.classList.add('hud-claim-ready');
+      b.innerHTML = '<span class="hud-claim-dot" aria-hidden="true"></span><span class="hud-claim-lab">CLAIM</span>';
+      b.setAttribute('aria-label', "Claim today's drop");
+    } else {
+      b.disabled = true;
+      b.classList.add('hud-claim-done');
+      const left = nextDropLine();
+      b.innerHTML = HUD_TICK + '<span class="hud-claim-cd">' + left + '</span>';
+      b.setAttribute('aria-label', "Today's drop is claimed. Next drop in " + left);
+      hudClaimTimer = setInterval(() => {
+        if (claimableOf(lastView || v2view)) { clearInterval(hudClaimTimer); hudClaimTimer = 0; return; }
+        const cd = b.querySelector('.hud-claim-cd');
+        const line = nextDropLine();
+        if (cd) cd.textContent = line;
+        b.setAttribute('aria-label', "Today's drop is claimed. Next drop in " + line);
+      }, 30000);
+    }
+  }
   async function onClaim() {
     const btn = $('claimBtn');
+    const hud = $('hudClaim');
     if (!clientId()) return;
     if (btn) btn.disabled = true;
+    if (hud) {
+      hud.disabled = true;
+      hud.classList.add('hud-claim-busy');
+      hud.classList.remove('hud-claim-ready');
+    }
     try {
-      const out = await post('/api/retention/claim', {});
+      const out = await post('/api/retention/claim', { v: 2 });
       if (!out || !out.ok) {
         if (btn) btn.disabled = false;
+        if (hud) { hud.disabled = false; hud.classList.remove('hud-claim-busy'); }
         setLine('The market did not answer. Try the claim again.');
         return;
       }
+      if (out.v === 2) v2view = out;
       if (out.rewards && window.KPRewards) window.KPRewards.paintShelf(out.rewards);
       renderClaim(out);
       const landed = $('marketLanded');
@@ -462,12 +517,14 @@
         landed.textContent = out.granted ? (out.line || 'Big Daddy dropped your pack.') : '';
       }
       if (out.granted && window.KPBigDaddy) window.KPBigDaddy.show('drop');
+      if (window.KPrefreshHudWallet) window.KPrefreshHudWallet();
       if (out.first) {
         claimPending = true;
         if (refreshed) maybeAsk('claim');
       }
     } catch (e) {
       if (btn) btn.disabled = false;
+      if (hud) { hud.disabled = false; hud.classList.remove('hud-claim-busy'); }
       setLine('The market did not answer. Try the claim again.');
     }
   }
@@ -507,6 +564,8 @@
 
   const claimBtn = $('claimBtn');
   if (claimBtn) claimBtn.addEventListener('click', onClaim);
+  const hudClaim = $('hudClaim');
+  if (hudClaim) hudClaim.addEventListener('click', onClaim);
   const shelfBtn = $('shelfBtn');
   if (shelfBtn) shelfBtn.addEventListener('click', () => {
     const card = $('marketCard');
@@ -1130,6 +1189,7 @@
         burstConfetti(stage);
         if (out.rewards && window.KPRewards) window.KPRewards.paintShelf(out.rewards);
         paintSpin({ spin: out.spin });
+        if (window.KPrefreshHudWallet) window.KPrefreshHudWallet();
         if (window.KPBigDaddy) window.KPBigDaddy.show('drop', { force: true, line: prize.line || 'The spin landed!' });
         if (window.KPPreviewSfx) window.KPPreviewSfx('cheer');
       };
@@ -1168,6 +1228,8 @@
       if (go) go.addEventListener('click', () => showInstallSheet('end'));
     },
     refresh,
-    paintRematch
+    paintRematch,
+    claim: onClaim,
+    paintHudClaim
   };
 })();
