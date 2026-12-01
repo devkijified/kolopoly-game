@@ -71,7 +71,10 @@ body:has(#view-landing.active) { background: #0B2A2A; }
   border: 3px solid #101010 !important;
   border-radius: 22px;
   box-shadow: 0 0 0 3px #fff, 0 10px 0 rgba(0, 0, 0, 0.45) !important;
-  padding: 18px 16px 20px;
+  /* The foot room equals the pinned QUICK PLAY bar (64px button plus
+     its padding and sticky offset), so the card's tail can always
+     scroll fully clear of the bar and nothing ever sits under it. */
+  padding: 18px 16px calc(100px + env(safe-area-inset-bottom, 0px));
   color: #EAF3EE;
 }
 #view-landing .join-card > * { animation: kp-rise 0.45s cubic-bezier(0.2, 0.9, 0.3, 1.15) both; }
@@ -105,22 +108,8 @@ body:has(#view-landing.active) { background: #0B2A2A; }
   transform: rotate(-1deg);
 }
 
-/* ---------- Brand strip ---------- */
-#view-landing .kp-brand { display: flex; align-items: center; gap: 11px; }
-#view-landing .kp-brand-pot {
-  width: 46px; height: 46px; flex: none; border-radius: 13px;
-  background: #FFB800; border: 3px solid #101010;
-  box-shadow: 0 0 0 3px #fff, 0 4px 0 rgba(0, 0, 0, 0.4);
-  transform: rotate(-2deg);
-}
-#view-landing .kp-brand-text { display: grid; gap: 0; min-width: 0; }
-#view-landing .kp-brand-name {
-  font-family: 'Fredoka', sans-serif; font-weight: 700;
-  font-size: 27px; letter-spacing: 1.5px; line-height: 1;
-  color: #FFC61A; -webkit-text-stroke: 1.5px #101010;
-  text-shadow: 0 3px 0 rgba(0, 0, 0, 0.45);
-}
-#view-landing .kp-brand-slogan { font-size: 12px; font-weight: 500; color: #CFE3DA; }
+/* The wordmark lives in the skyline hero only. The card used to repeat
+   it in a brand strip; that strip is gone, one brand per screen. */
 
 /* ---------- Name plate ---------- */
 #view-landing .name-block { margin-top: 14px; }
@@ -627,4 +616,32 @@ body.gl-on #view-landing > .kp-sheet-backdrop { position: fixed; z-index: 60; }
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* ---------- Today rail: a stack, never a sideways strip ---------- */
+#view-landing .daily-rail {
+  display: grid; grid-template-columns: 1fr; gap: 10px;
+  overflow: visible; scroll-snap-type: none;
+}
+#view-landing .daily-card { flex: none; width: 100%; scroll-snap-align: none; }
+
+/* ---------- Short screens: the hero gives the room back ----------
+   On a short phone the skyline shrinks so the name field and the
+   whole token grid sit above the pinned QUICK PLAY bar on the first
+   screen, no scrolling needed. */
+@media (max-height: 740px) {
+  #view-landing .hero-scene { height: 216px; }
+  #view-landing .hero-type { bottom: 42px; }
+  #view-landing .hero-wordmark { font-size: 36px; }
+  #view-landing .hs-sun { top: 44px; }
+}
+@media (max-height: 660px) {
+  #view-landing .hero-scene { height: 148px; }
+  #view-landing .hero-type { bottom: 22px; }
+  #view-landing .hero-wordmark { font-size: 31px; }
+  #view-landing .hero-slogan { font-size: 12.5px; margin-top: 4px; }
+  #view-landing .hs-sun { top: 24px; }
+  #view-landing .hs-kolo-zone { bottom: 8px; }
+  #view-landing .token-rail { margin-top: 10px; }
+  #view-landing .token-grid { padding-top: 8px; }
 }
