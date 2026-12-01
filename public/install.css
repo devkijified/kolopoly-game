@@ -1,0 +1,455 @@
+/* Kolopoly install sheet: the game-feel popup. All styles are scoped to
+   #installBackdrop with the kp-inst- prefix, so the landing chip and the
+   retention sheet in style.css keep their own look. The fonts are
+   declared here because classic.html does not load lobby.css. */
+
+@font-face {
+  /* One variable file covers the whole weight range (300 to 700). */
+  font-family: 'Fredoka';
+  src: url('/fonts/fredoka-variable.woff2') format('woff2');
+  font-weight: 300 700; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: 'Poppins';
+  src: url('/fonts/poppins-400.woff2') format('woff2');
+  font-weight: 400; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: 'Poppins';
+  src: url('/fonts/poppins-500.woff2') format('woff2');
+  font-weight: 500; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: 'Poppins';
+  src: url('/fonts/poppins-600.woff2') format('woff2');
+  font-weight: 600; font-style: normal; font-display: swap;
+}
+
+#installBackdrop.kp-inst-on {
+  z-index: 200;
+  background: rgba(5, 16, 14, 0.66);
+}
+
+.kp-inst-sheet {
+  width: 100%;
+  max-width: 560px;
+  margin: 0 auto;
+  max-height: 92dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: linear-gradient(165deg, #123F36 0%, #0B2A2A 78%);
+  color: #fff;
+  border: 3px solid #101010;
+  border-bottom: none;
+  border-radius: 22px 22px 0 0;
+  box-shadow: 0 0 0 3px #fff, 0 -18px 44px rgba(0, 0, 0, 0.5);
+  padding: 10px 20px calc(16px + env(safe-area-inset-bottom, 0px));
+  text-align: center;
+  font-family: 'Poppins', system-ui, sans-serif;
+  animation: kpInstSlam 0.55s cubic-bezier(0.22, 1.3, 0.36, 1) both;
+}
+@keyframes kpInstSlam {
+  0% { transform: translateY(106%); }
+  55% { transform: translateY(-2.2%); }
+  76% { transform: translateY(1.1%); }
+  100% { transform: translateY(0); }
+}
+
+.kp-inst-grab {
+  width: 46px;
+  height: 6px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.45);
+  margin: 2px auto 8px;
+}
+
+.kp-inst-iconwrap {
+  position: relative;
+  height: 94px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  animation: kpInstDrop 0.8s cubic-bezier(0.22, 1.3, 0.36, 1) 0.05s both;
+}
+@keyframes kpInstDrop {
+  0% { transform: translateY(-52px) scale(0.55); opacity: 0; }
+  55% { transform: translateY(3px) scale(1.04); opacity: 1; }
+  75% { transform: translateY(-2px) scale(0.99); }
+  100% { transform: translateY(0) scale(1); opacity: 1; }
+}
+.kp-inst-icon {
+  width: 76px;
+  height: 76px;
+  border-radius: 18px;
+  border: 3px solid #101010;
+  background: #fff;
+  box-shadow: 0 0 0 3px #fff, 5px 6px 0 rgba(0, 0, 0, 0.35);
+  animation: kpInstWobble 0.9s ease-in-out 0.55s both;
+}
+@keyframes kpInstWobble {
+  0%, 100% { transform: rotate(0deg); }
+  20% { transform: rotate(-7deg); }
+  45% { transform: rotate(5deg); }
+  70% { transform: rotate(-3deg); }
+}
+
+.kp-inst-burst {
+  position: absolute;
+  left: 50%;
+  top: 40px;
+  width: 300px;
+  height: 0;
+  margin-left: -150px;
+  pointer-events: none;
+}
+.kp-inst-coin {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 13px;
+  height: 13px;
+  margin: -7px 0 0 -7px;
+  border-radius: 50%;
+  border: 2px solid #101010;
+  background: radial-gradient(circle at 35% 32%, #FFE27A, #FFB800 62%, #D98E00);
+  opacity: 0;
+  animation: kpCoinBurst 0.95s cubic-bezier(0.17, 0.67, 0.35, 1) var(--cd, 0ms) both;
+}
+@keyframes kpCoinBurst {
+  0% { opacity: 0; transform: translate(0, 0) scale(0.4); }
+  18% { opacity: 1; }
+  100% { opacity: 0; transform: translate(var(--tx, 0), var(--ty, 0)) scale(1); }
+}
+.kp-inst-confetti {
+  position: absolute;
+  top: -8px;
+  width: 7px;
+  height: 12px;
+  border-radius: 2px;
+  opacity: 0;
+  animation: kpConfettiFall 1.15s ease-out var(--cd, 0ms) both;
+}
+@keyframes kpConfettiFall {
+  0% { opacity: 0; transform: translateY(-4px) rotate(0deg); }
+  15% { opacity: 1; }
+  100% { opacity: 0; transform: translateY(128px) rotate(var(--rot, 90deg)); }
+}
+
+.kp-inst-title {
+  margin: 10px 0 6px;
+  font-family: 'Fredoka', 'Poppins', sans-serif;
+  font-weight: 600;
+  font-size: 25px;
+  line-height: 1.16;
+  letter-spacing: 0.2px;
+  color: #fff;
+  text-shadow: 2px 2px 0 rgba(0, 0, 0, 0.35);
+}
+.kp-inst-line {
+  margin: 0 auto 14px;
+  max-width: 320px;
+  font-size: 14.5px;
+  line-height: 1.45;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.88);
+}
+
+.kp-inst-primary {
+  display: block;
+  width: 100%;
+  min-height: 54px;
+  border-radius: 16px;
+  border: 3px solid #101010;
+  background: linear-gradient(#FFC933, #FFB800);
+  color: #231A04;
+  font-family: 'Fredoka', 'Poppins', sans-serif;
+  font-weight: 600;
+  font-size: 17px;
+  letter-spacing: 0.6px;
+  cursor: pointer;
+  box-shadow: 0 6px 0 #101010, 0 0 0 0 rgba(255, 184, 0, 0.55);
+  animation: kpInstPulse 1.7s ease-in-out infinite;
+}
+.kp-inst-primary:active {
+  transform: translateY(4px);
+  box-shadow: 0 2px 0 #101010;
+  animation: none;
+}
+@keyframes kpInstPulse {
+  0%, 100% { box-shadow: 0 6px 0 #101010, 0 0 0 0 rgba(255, 184, 0, 0.55); }
+  50% { box-shadow: 0 6px 0 #101010, 0 0 0 13px rgba(255, 184, 0, 0); }
+}
+.kp-inst-primary.kp-inst-copied {
+  background: linear-gradient(#2FBF71, #25A35F);
+  color: #fff;
+}
+
+.kp-inst-later {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 4px;
+  border: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.85);
+  font-family: 'Poppins', system-ui, sans-serif;
+  font-weight: 600;
+  font-size: 14.5px;
+  cursor: pointer;
+}
+
+.kp-inst-hint {
+  margin: 0 0 6px;
+  padding: 12px 14px;
+  border: 2px dashed rgba(255, 255, 255, 0.35);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.08);
+  font-size: 14px;
+  line-height: 1.4;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.92);
+}
+
+/* ---- iOS animated mini-guide ---- */
+.kp-inst-guide { margin: 2px auto 6px; width: 200px; }
+.kp-ig-phone {
+  position: relative;
+  width: 148px;
+  height: 250px;
+  margin: 0 auto;
+  border: 3px solid #101010;
+  border-radius: 26px;
+  background: #0D1117;
+  box-shadow: 0 0 0 3px #fff, 6px 8px 0 rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+}
+.kp-ig-notch {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 52px;
+  height: 13px;
+  border-radius: 99px;
+  background: #101010;
+  z-index: 6;
+}
+.kp-ig-home {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 7px;
+  padding: 30px 10px 10px;
+  align-content: start;
+  background: linear-gradient(160deg, #123F36, #0B2A2A);
+  opacity: 0;
+  animation: kpIgHome 6.4s linear infinite;
+}
+@keyframes kpIgHome {
+  0%, 64% { opacity: 0; }
+  70%, 94% { opacity: 1; }
+  99%, 100% { opacity: 0; }
+}
+.kp-ig-app { height: 26px; border-radius: 7px; background: rgba(255, 255, 255, 0.28); }
+.kp-ig-app:nth-child(2) { background: rgba(255, 92, 138, 0.55); }
+.kp-ig-app:nth-child(4) { background: rgba(57, 194, 215, 0.55); }
+.kp-ig-app:nth-child(7) { background: rgba(123, 216, 143, 0.55); }
+.kp-ig-app:nth-child(10) { background: rgba(255, 184, 0, 0.55); }
+.kp-ig-app-kolo {
+  background: #fff;
+  padding: 2px;
+  animation: kpIgPop 6.4s linear infinite;
+}
+.kp-ig-app-kolo img { width: 100%; height: 100%; display: block; border-radius: 5px; }
+@keyframes kpIgPop {
+  0%, 69% { transform: scale(0); }
+  76% { transform: scale(1.25); }
+  82% { transform: scale(0.92); }
+  88%, 100% { transform: scale(1); }
+}
+.kp-ig-browser {
+  position: absolute;
+  inset: 0;
+  background: #F4F2EC;
+  animation: kpIgBrowser 6.4s linear infinite;
+}
+@keyframes kpIgBrowser {
+  0%, 62% { opacity: 1; }
+  68%, 95% { opacity: 0; }
+  100% { opacity: 1; }
+}
+.kp-ig-page { padding: 32px 12px 0; display: grid; gap: 7px; }
+.kp-ig-line { height: 8px; border-radius: 4px; background: #D8D2C4; }
+.kp-ig-line.short { width: 60%; }
+.kp-ig-block { height: 52px; border-radius: 8px; background: rgba(255, 184, 0, 0.5); }
+.kp-ig-menu {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 46px;
+  background: #fff;
+  border: 2px solid #101010;
+  border-radius: 14px;
+  padding: 6px;
+  display: grid;
+  gap: 4px;
+  box-shadow: 4px 5px 0 rgba(0, 0, 0, 0.25);
+  animation: kpIgMenu 6.4s linear infinite;
+}
+@keyframes kpIgMenu {
+  0%, 32% { transform: translateY(135%); opacity: 0; }
+  42%, 64% { transform: translateY(0); opacity: 1; }
+  72%, 100% { transform: translateY(135%); opacity: 0; }
+}
+.kp-ig-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 7px;
+  border-radius: 9px;
+  font-family: 'Poppins', system-ui, sans-serif;
+  font-weight: 600;
+  font-size: 10.5px;
+  color: #1C1A14;
+}
+.kp-ig-rico { width: 14px; height: 14px; border-radius: 4px; background: #E7E2D4; flex: none; }
+.kp-ig-rline { height: 7px; width: 56%; border-radius: 4px; background: #E7E2D4; }
+.kp-ig-row-hot { animation: kpIgHot 6.4s linear infinite; }
+.kp-ig-row-hot .install-ico { width: 16px; height: 16px; flex: none; color: #B97E00; }
+@keyframes kpIgHot {
+  0%, 44% { background: transparent; }
+  52%, 64% { background: #FFB800; }
+  72%, 100% { background: transparent; }
+}
+.kp-ig-toolbar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 38px;
+  background: #fff;
+  border-top: 2px solid #101010;
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+}
+.kp-ig-tool { width: 16px; height: 16px; border-radius: 5px; background: #D9D3C2; }
+.kp-ig-share { width: auto; height: auto; border-radius: 0; background: transparent; position: relative; color: #0B2A2A; }
+.kp-ig-share .install-ico { width: 19px; height: 19px; display: block; }
+.kp-ig-arrowwrap {
+  position: absolute;
+  left: 50%;
+  bottom: 100%;
+  transform: translateX(-50%);
+  margin-bottom: 2px;
+  animation: kpIgArrowCycle 6.4s linear infinite;
+}
+@keyframes kpIgArrowCycle {
+  0%, 30% { opacity: 1; }
+  36%, 100% { opacity: 0; }
+}
+.kp-ig-arrow {
+  display: block;
+  width: 0;
+  height: 0;
+  border-left: 6px solid transparent;
+  border-right: 6px solid transparent;
+  border-top: 9px solid #FFB800;
+  animation: kpIgBounce 0.55s ease-in-out infinite alternate;
+}
+@keyframes kpIgBounce {
+  from { transform: translateY(0); }
+  to { transform: translateY(3px); }
+}
+.kp-ig-caps { position: relative; height: 20px; width: 288px; margin: 10px 0 0 -44px; }
+.kp-ig-cap {
+  position: absolute;
+  inset: 0;
+  white-space: nowrap;
+  text-align: center;
+  font-family: 'Poppins', system-ui, sans-serif;
+  font-weight: 600;
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.92);
+  opacity: 0;
+}
+.kp-ig-cap1 { animation: kpIgCapA 6.4s linear infinite; }
+.kp-ig-cap2 { animation: kpIgCapB 6.4s linear infinite; }
+.kp-ig-cap3 { animation: kpIgCapC 6.4s linear infinite; }
+@keyframes kpIgCapA {
+  0% { opacity: 0; }
+  4%, 29% { opacity: 1; }
+  34%, 100% { opacity: 0; }
+}
+@keyframes kpIgCapB {
+  0%, 36% { opacity: 0; }
+  41%, 62% { opacity: 1; }
+  67%, 100% { opacity: 0; }
+}
+@keyframes kpIgCapC {
+  0%, 69% { opacity: 0; }
+  74%, 95% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+/* Static guide: only under reduced motion. */
+.kp-inst-guide-static {
+  display: none;
+  list-style: none;
+  margin: 4px 0 10px;
+  padding: 0;
+  gap: 9px;
+}
+.kp-inst-guide-static li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-family: 'Poppins', system-ui, sans-serif;
+  font-weight: 600;
+  font-size: 14px;
+  color: #fff;
+  text-align: left;
+}
+.kp-inst-guide-static .install-ico { color: #FFB800; flex: none; }
+.kp-inst-guide-static img { border-radius: 7px; flex: none; }
+.kp-inst-num {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid #101010;
+  background: #FFB800;
+  color: #101010;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+  flex: none;
+}
+
+/* Short phones (360x640 and friends): the iOS sheet carries the guide,
+   so it shrinks a step to keep the primary and Maybe later on screen
+   without a scroll. */
+@media (max-height: 700px) {
+  .kp-inst-iconwrap { height: 78px; }
+  .kp-inst-icon { width: 64px; height: 64px; border-radius: 15px; }
+  .kp-inst-burst { top: 32px; }
+  .kp-inst-title { font-size: 22px; margin-top: 6px; }
+  .kp-ig-phone { width: 132px; height: 196px; border-radius: 22px; }
+  .kp-ig-page { padding-top: 26px; }
+  .kp-ig-block { height: 40px; }
+  .kp-ig-home { padding-top: 24px; gap: 6px; }
+  .kp-ig-app { height: 23px; }
+  .kp-ig-menu { bottom: 42px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kp-inst-sheet { animation: none; }
+  .kp-inst-iconwrap { animation: none; }
+  .kp-inst-icon { animation: none; }
+  .kp-inst-coin, .kp-inst-confetti { display: none; }
+  .kp-inst-primary { animation: none; }
+  .kp-inst-guide { display: none; }
+  .kp-inst-guide-static { display: grid; }
+}
