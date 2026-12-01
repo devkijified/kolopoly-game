@@ -966,17 +966,6 @@ body:has(#view-landing.active) #muteBtn.on {
   font-size: 12px; font-weight: 900; letter-spacing: 0.12em;
   text-transform: uppercase; color: var(--g-gold); margin: 0 2px 6px;
 }
-#view-landing .token-grid {
-  display: flex; gap: 10px; overflow-x: auto; overflow-y: hidden;
-  padding: 4px 2px 10px; scroll-snap-type: x proximity;
-  -webkit-overflow-scrolling: touch;
-}
-#view-landing .token-pick {
-  flex: 0 0 auto; width: 78px; min-height: 86px; padding: 10px 4px 8px;
-  border-radius: 16px; scroll-snap-align: start; gap: 6px;
-}
-#view-landing .token-pick .tokart { width: 48px; height: 48px; object-fit: contain; }
-
 /* ---------- Whispers: a slim glass row under the rail ---------- */
 #view-landing .whisper-row {
   margin: 12px 14px 0; padding: 10px 12px; min-height: 52px;

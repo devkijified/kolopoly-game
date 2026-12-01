@@ -125,16 +125,42 @@ body:has(#view-landing.active) { background: #0B2A2A; }
 /* ---------- Name plate ---------- */
 #view-landing .name-block { margin-top: 14px; }
 #view-landing .name-plate {
+  position: relative;
   display: flex; align-items: center; gap: 8px;
   background: #fff; border: 3px solid #101010; border-radius: 18px;
   box-shadow: inset 0 3px 0 rgba(0, 0, 0, 0.15), 0 0 0 3px #fff, 0 5px 0 rgba(0, 0, 0, 0.4);
   padding: 5px; margin-top: 9px;
 }
+/* The fun-name cycler lives inside the field itself: a ghost line in
+   placeholder dress, swapped with a little flip every two seconds
+   while the field is empty. The dice spin reuses the same line. */
+#view-landing .name-ghost {
+  position: absolute; left: 13px; top: 50%;
+  transform: translateY(-50%);
+  font-family: 'Poppins', sans-serif; font-weight: 500; font-size: 17px;
+  color: #8A94A0; pointer-events: none; white-space: nowrap;
+}
+#view-landing .name-ghost.swap { animation: kp-ghost-in 0.28s ease; }
+@keyframes kp-ghost-in {
+  0% { opacity: 0; transform: translateY(-30%) rotateX(70deg); }
+  100% { opacity: 1; transform: translateY(-50%) rotateX(0deg); }
+}
+#view-landing .name-dice.rolling { animation: kp-dice-roll 0.7s cubic-bezier(0.3, 0.7, 0.4, 1); }
+@keyframes kp-dice-roll {
+  0% { transform: rotate(0deg) scale(1); }
+  25% { transform: rotate(-16deg) scale(1.12); }
+  55% { transform: rotate(13deg) scale(1.08); }
+  80% { transform: rotate(-6deg) scale(1.03); }
+  100% { transform: rotate(0deg) scale(1); }
+}
 #view-landing .name-plate .textin {
   flex: 1; min-width: 0; border: none; background: transparent;
   box-shadow: none; outline: none;
   font-family: 'Poppins', sans-serif; font-weight: 600; font-size: 17px;
-  color: #101010; padding: 10px 8px;
+  /* The base sheet forces every text input white (!important) for the
+     old dark surfaces; on this white plate the typed name must be ink. */
+  color: #101010 !important; -webkit-text-fill-color: #101010;
+  padding: 10px 8px;
 }
 #view-landing .name-plate .textin::placeholder { color: #8A94A0; font-weight: 500; }
 #view-landing .name-dice {
@@ -166,19 +192,17 @@ body:has(#view-landing.active) { background: #0B2A2A; }
 }
 #view-landing #presetSel { font-size: 15px; padding-left: 10px; padding-right: 24px; }
 
-/* ---------- Token carousel ---------- */
+/* ---------- Token picker: a fixed sticker grid, no sideways scroll ---------- */
 #view-landing .token-rail { margin-top: 18px; }
 #view-landing .token-grid {
-  display: flex; gap: 10px;
-  overflow-x: auto; scroll-snap-type: x mandatory;
-  padding: 12px 4px 14px; scrollbar-width: none;
+  display: flex; flex-wrap: wrap; justify-content: center;
+  gap: 8px; padding: 14px 2px 4px;
 }
-#view-landing .token-grid::-webkit-scrollbar { display: none; }
 #view-landing .token-pick {
-  position: relative;
-  flex: 0 0 84px; scroll-snap-align: center;
-  display: flex; flex-direction: column; align-items: center; gap: 5px;
-  padding: 10px 4px 8px;
+  position: relative; min-width: 0;
+  flex: 0 0 calc((100% - 28px) / 4);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
+  padding: 10px 4px;
   background: #FFF8EA !important; color: #101010 !important;
   border: 3px solid #101010 !important; border-radius: 18px !important;
   box-shadow: 0 0 0 3px #fff, 0 5px 0 rgba(0, 0, 0, 0.45) !important;
@@ -210,6 +234,39 @@ body:has(#view-landing.active) { background: #0B2A2A; }
   width: 22px; height: 22px; border-radius: 50%;
   background: #101010 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M7 10V8a5 5 0 0 1 10 0v2h1a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h1zm2 0h6V8a3 3 0 1 0-6 0v2z' fill='%23FFB800'/%3E%3C/svg%3E") center / 12px no-repeat;
   border: 2px solid #fff;
+}
+@media (min-width: 380px) {
+  #view-landing .token-pick { flex-basis: calc((100% - 36px) / 5); }
+  #view-landing .token-pick svg, #view-landing .token-pick img { width: 46px; height: 46px; }
+}
+/* Idle tiles stir now and then so the grid feels alive. The wobble
+   lives in the first slice of a long loop, staggered per tile. */
+#view-landing .token-pick:not(.sel):not(.taken) { animation: kp-wobble 6s ease-in-out infinite; }
+#view-landing .token-pick:nth-child(2n):not(.sel):not(.taken) { animation-delay: 1.4s; }
+#view-landing .token-pick:nth-child(3n):not(.sel):not(.taken) { animation-delay: 2.7s; }
+#view-landing .token-pick:nth-child(4n):not(.sel):not(.taken) { animation-delay: 0.8s; }
+#view-landing .token-pick:nth-child(5n):not(.sel):not(.taken) { animation-delay: 3.9s; }
+@keyframes kp-wobble {
+  0%, 88%, 100% { transform: rotate(0deg); }
+  91% { transform: rotate(-2.4deg); }
+  94% { transform: rotate(2deg); }
+  97% { transform: rotate(-1deg); }
+}
+/* The picked token's name, announced under the grid with a quick pop. */
+#view-landing .token-name {
+  margin: 8px 0 0; min-height: 24px; text-align: center;
+  font-family: 'Fredoka', sans-serif; font-weight: 600; font-size: 17px;
+  color: #FFD34D; letter-spacing: 0.01em;
+  text-shadow: 0 2px 0 rgba(0, 0, 0, 0.45);
+}
+#view-landing .token-name.pop { animation: kp-name-pop 0.3s cubic-bezier(0.2, 0.9, 0.3, 1.5); }
+@keyframes kp-name-pop {
+  0% { transform: scale(0.8); opacity: 0.3; }
+  100% { transform: scale(1); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #view-landing .token-pick:not(.sel):not(.taken) { animation: none; }
+  #view-landing .name-ghost.swap, #view-landing .name-dice.rolling, #view-landing .token-name.pop { animation: none; }
 }
 
 /* ---------- Mode picks: game mode, room type, welcome mode ---------- */

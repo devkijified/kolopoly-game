@@ -1506,17 +1506,26 @@ try {
 // ---------------------------------------------------------------------------
 // Entry: name, tokens, mode pickers, invite
 // ---------------------------------------------------------------------------
+function paintTokenName(pop) {
+  const line = $('tokenName');
+  if (!line) return;
+  const t = window.KP_DATA.TOKENS.find((x) => x.id === selectedToken);
+  line.textContent = t ? t.name : '';
+  if (pop) { line.classList.remove('pop'); void line.offsetWidth; line.classList.add('pop'); }
+}
 function buildTokenPickers() {
   // KP14 re-engineer: the hero token-rain strip is gone (decoration
   // competing with the determiner); tokens live in this compact strip.
   $('tokenGrid').innerHTML = window.KP_DATA.TOKENS.map((t) =>
-    '<button type="button" class="token-pick' + (t.id === selectedToken ? ' sel' : '') + (tokenGoldOn() && t.id === selectedToken ? ' tok-gold' : '') + '" data-token="' + t.id + '">' + window.tokenArt(t.id, 44, { gold: tokenGoldOn() && t.id === selectedToken }) + '<span>' + esc(t.name) + '</span></button>').join('');
+    '<button type="button" class="token-pick' + (t.id === selectedToken ? ' sel' : '') + (tokenGoldOn() && t.id === selectedToken ? ' tok-gold' : '') + '" data-token="' + t.id + '" aria-label="' + esc(t.name) + '">' + window.tokenArt(t.id, 44, { gold: tokenGoldOn() && t.id === selectedToken }) + '</button>').join('');
   $('tokenGrid').querySelectorAll('[data-token]').forEach((b) => b.addEventListener('click', () => {
     selectedToken = b.dataset.token;
     try { localStorage.setItem('kolopolyToken', selectedToken); } catch (e) { }
     $('tokenGrid').querySelectorAll('[data-token]').forEach((x) => x.classList.toggle('sel', x === b));
+    paintTokenName(true);
     paintAccountChip();
   }));
+  paintTokenName(false);
 }
 buildTokenPickers();
 // KP14 re-engineer: host fine-tuning (preset, room type, house rules)
@@ -5871,14 +5880,66 @@ connect();
 (function () {
   const FUN_NAMES = ['Baba Suwe', 'Naija Ninja', 'Mama Put Boss', 'Danfo Driver', 'Owambe Queen', 'Suya Master', 'Area Coordinator', 'Jollof Baron', 'Kolo Breaker', 'Lekki Landlord', 'Abuja Big Boy', 'Warri Sharp Guy', 'Ibadan Investor', 'PH Money', 'Kano Merchant', 'Enugu Eagle'];
   const dice = $('nameDice');
+  const nameEl = $('nameIn');
+  const ghost = $('nameGhost');
+  const reducedMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  // The name machine: while the field is empty, fun names cycle inside
+  // the field itself (the ghost line). The dice slot-spins the same
+  // line and lands one name as the real value. Once a name is typed,
+  // remembered or landed, the cycling stops for good and a typed name
+  // is never overwritten.
+  let nameSettled = !!(nameEl && nameEl.value);
+  let nameSpinning = false;
+  let ghostIdx = Math.floor(Math.random() * FUN_NAMES.length);
+  function showGhost(text) {
+    if (!ghost) return;
+    ghost.textContent = text;
+    ghost.classList.remove('swap'); void ghost.offsetWidth; ghost.classList.add('swap');
+  }
+  function stopCycler() {
+    nameSettled = true;
+    if (ghost) ghost.textContent = '';
+  }
+  function landName(next) {
+    if (!nameEl) return;
+    nameEl.value = next;
+    nameEl.dispatchEvent(new Event('input', { bubbles: true }));
+    nameEl.dispatchEvent(new Event('change', { bubbles: true }));
+    if (typeof window.__kpUiTap === 'function') window.__kpUiTap('big');
+    stopCycler();
+  }
+  if (nameEl) nameEl.addEventListener('input', () => { if (nameEl.value) stopCycler(); });
+  if (nameEl && ghost && !nameSettled) {
+    nameEl.removeAttribute('placeholder');
+    showGhost(FUN_NAMES[ghostIdx]);
+    if (!reducedMotion) setInterval(() => {
+      if (nameSettled || nameSpinning || nameEl.value || document.hidden) return;
+      const landing = $('view-landing');
+      if (landing && !landing.classList.contains('active')) return;
+      ghostIdx = (ghostIdx + 1 + Math.floor(Math.random() * 3)) % FUN_NAMES.length;
+      showGhost(FUN_NAMES[ghostIdx]);
+    }, 2000);
+  }
   if (dice) dice.addEventListener('click', () => {
-    const el = $('nameIn');
-    if (!el) return;
+    if (!nameEl || nameSpinning) return;
     let next = FUN_NAMES[Math.floor(Math.random() * FUN_NAMES.length)];
-    if (next === el.value) next = FUN_NAMES[(FUN_NAMES.indexOf(next) + 1) % FUN_NAMES.length];
-    el.value = next;
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
+    if (next === nameEl.value) next = FUN_NAMES[(FUN_NAMES.indexOf(next) + 1) % FUN_NAMES.length];
+    if (reducedMotion || !ghost) { landName(next); return; }
+    nameSpinning = true;
+    dice.classList.add('rolling');
+    nameEl.value = '';
+    let ticks = 0;
+    const spin = setInterval(() => {
+      ticks++;
+      showGhost(FUN_NAMES[Math.floor(Math.random() * FUN_NAMES.length)]);
+      if (ticks % 2 === 0 && typeof window.__kpUiTap === 'function') window.__kpUiTap('small');
+      if (ticks >= 9) {
+        clearInterval(spin);
+        nameSpinning = false;
+        dice.classList.remove('rolling');
+        landName(next);
+      }
+    }, 70);
   });
 
   const MODE_INFO = {
