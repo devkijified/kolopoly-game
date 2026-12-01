@@ -330,6 +330,7 @@
       <label class="kp-tag" for="nameIn">Your name</label>
       <div class="name-plate">
         <input class="textin" id="nameIn" maxlength="20" placeholder="e.g. Adaeze" autocomplete="name">
+        <span class="name-ghost" id="nameGhost" aria-hidden="true"></span>
         <button type="button" class="name-dice" id="nameDice" aria-label="Random name"><svg viewBox="0 0 48 48" aria-hidden="true"><rect x="5" y="5" width="38" height="38" rx="11" fill="#fff" stroke="#101010" stroke-width="3.5"/><circle cx="17" cy="17" r="4.2" fill="#101010"/><circle cx="31" cy="17" r="4.2" fill="#101010"/><circle cx="24" cy="24" r="4.2" fill="#101010"/><circle cx="17" cy="31" r="4.2" fill="#101010"/><circle cx="31" cy="31" r="4.2" fill="#101010"/></svg></button>
       </div>
     </div>
@@ -337,6 +338,7 @@
     <section class="token-rail" aria-label="Pick your token">
       <p class="rail-kicker kp-tag">Pick your token</p>
       <div class="token-grid" id="tokenGrid"></div>
+      <p class="token-name" id="tokenName" aria-live="polite"></p>
     </section>
 
     <div class="mode-row mode-seg" id="gameModeRow">
