@@ -32,6 +32,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const events = require('./events.js');
 const up = events.upcoming('2026-12-01', 'lagos');
 check('upcoming() names next week\'s event and its Monday', !!up && up.starts === '2026-12-07' && events.EVENTS.some((e) => e.id === up.id), JSON.stringify(up));
+check('event blurbs are plain English', events.EVENTS.every((e) => e.blurb && !/\b(don|dey|wey|oya)\b/i.test(e.blurb)), events.EVENTS.map((e) => e.blurb).join(' | '));
 
 const server = spawn(process.execPath, ['server.js'], {
   cwd: new URL('.', import.meta.url).pathname,

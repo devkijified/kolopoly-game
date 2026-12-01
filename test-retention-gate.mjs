@@ -96,7 +96,7 @@ async function legacyFlow(id) {
 {
   const got = (await legacyFlow('legacy-0001')).map((t) => JSON.parse(t));
   check('a fresh shelf offers one pack, not goods', got[0].nextDrop.pack === 1 && got[0].rewards.packs === 0 && got[0].inventory.cowries === 0);
-  check('the first claim drops one pack in Big Daddy voice', got[1].granted.pack === 1 && got[1].rewards.packs === 1 && /Big Daddy don drop your pack/.test(got[1].line));
+  check('the first claim drops one pack in Big Daddy voice', got[1].granted.pack === 1 && got[1].rewards.packs === 1 && /Big Daddy dropped your pack/.test(got[1].line));
   check('the same day view keeps the pack', got[2].rewards.packs === 1 && got[2].canClaim === false);
   check('the next day drops two packs', got[3].warm === true && got[3].granted.pack === 2 && got[3].rewards.packs === 3);
   check('a repeat claim the same day adds nothing', got[4].already === true && got[4].granted == null && got[4].rewards.packs === 3);
@@ -296,7 +296,7 @@ check('the gift route is accepted', ret.accepts({ url: '/api/retention/gift' }) 
 {
   const got = (await legacyFlow('legacy-0002')).map((t) => JSON.parse(t));
   check('after v2 traffic a new shelf still offers a pack', got[0].nextDrop.pack === 1 && got[0].inventory.cowries === 0);
-  check('after v2 traffic the first claim is still a pack', got[1].granted.pack === 1 && /Big Daddy don drop your pack/.test(got[1].line));
+  check('after v2 traffic the first claim is still a pack', got[1].granted.pack === 1 && /Big Daddy dropped your pack/.test(got[1].line));
   check('after v2 traffic the pack stays put', got[2].rewards.packs === 1);
   check('after v2 traffic the warm day drops two packs', got[3].granted.pack === 2 && got[3].rewards.packs === 3);
   check('after v2 traffic a repeat claim adds nothing', got[4].already === true && got[4].rewards.packs === 3);

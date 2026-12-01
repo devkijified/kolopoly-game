@@ -452,14 +452,14 @@
       const out = await post('/api/retention/claim', {});
       if (!out || !out.ok) {
         if (btn) btn.disabled = false;
-        setLine('The market no answer. Try the claim again.');
+        setLine('The market did not answer. Try the claim again.');
         return;
       }
       if (out.rewards && window.KPRewards) window.KPRewards.paintShelf(out.rewards);
       renderClaim(out);
       const landed = $('marketLanded');
       if (landed) {
-        landed.textContent = out.granted ? (out.line || 'Big Daddy don drop your pack.') : '';
+        landed.textContent = out.granted ? (out.line || 'Big Daddy dropped your pack.') : '';
       }
       if (out.granted && window.KPBigDaddy) window.KPBigDaddy.show('drop');
       if (out.first) {
@@ -468,7 +468,7 @@
       }
     } catch (e) {
       if (btn) btn.disabled = false;
-      setLine('The market no answer. Try the claim again.');
+      setLine('The market did not answer. Try the claim again.');
     }
   }
 
@@ -1124,13 +1124,13 @@
         const result = stage.querySelector('#spinResult');
         if (result) {
           result.innerHTML = '<article class="prize-card"><img alt="" src="' + src + '"><h3>' +
-            (prize.label || 'Something don land') + '</h3><p>' + (prize.line || '') + '</p></article>';
+            (prize.label || 'Something landed') + '</h3><p>' + (prize.line || '') + '</p></article>';
         }
         go.textContent = 'Nice';
         burstConfetti(stage);
         if (out.rewards && window.KPRewards) window.KPRewards.paintShelf(out.rewards);
         paintSpin({ spin: out.spin });
-        if (window.KPBigDaddy) window.KPBigDaddy.show('drop', { force: true, line: prize.line || 'Spin don land!' });
+        if (window.KPBigDaddy) window.KPBigDaddy.show('drop', { force: true, line: prize.line || 'The spin landed!' });
         if (window.KPPreviewSfx) window.KPPreviewSfx('cheer');
       };
       if (reduce) { finish(); return; }

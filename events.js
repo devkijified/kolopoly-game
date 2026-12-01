@@ -7,7 +7,7 @@ const EVENTS = [
     id: 'owambe-week',
     city: 'lagos',
     name: 'Owambe Week',
-    blurb: 'The pot dey pay double this week.',
+    blurb: 'The pot pays double this week.',
     effect: 'pot-double',
     sticker: { id: 'event-owambe', name: 'Owambe Week' }
   },
@@ -15,7 +15,7 @@ const EVENTS = [
     id: 'nepa-blackout',
     city: 'lagos',
     name: 'NEPA Blackout',
-    blurb: 'One street don lose light. Rent no go land there.',
+    blurb: 'One street went dark. Rent will not land there.',
     effect: 'lights-out',
     sticker: { id: 'event-nepa', name: 'NEPA Blackout' }
   },
@@ -23,7 +23,7 @@ const EVENTS = [
     id: 'toll-holiday',
     city: 'lagos',
     name: 'Toll Holiday',
-    blurb: 'Toll gates dey greet you free this week.',
+    blurb: 'Toll gates greet you free this week.',
     effect: 'toll-free',
     sticker: { id: 'event-toll', name: 'Toll Holiday' }
   },
@@ -31,7 +31,7 @@ const EVENTS = [
     id: 'marina-night',
     city: 'lagos',
     name: 'Marina Night',
-    blurb: 'The marina dey glow. Catch the week sticker.',
+    blurb: 'The marina is glowing. Catch the week sticker.',
     effect: 'banner',
     sticker: { id: 'event-marina', name: 'Marina Night' }
   }
