@@ -34,17 +34,22 @@
 <link rel="stylesheet" href="/rewards-ui.css?v=__KOLOPOLY_BUILD__">
 <link rel="stylesheet" href="/lobby.css?v=__KOLOPOLY_BUILD__">
 <link rel="stylesheet" href="/daily-board.css?v=__KOLOPOLY_BUILD__">
+<link rel="stylesheet" href="/header-hud.css?v=__KOLOPOLY_BUILD__">
 <link rel="preload" href="/fonts/aeonik-pro-bold.woff2?v=__KOLOPOLY_BUILD__" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/figtree-variable.woff2?v=__KOLOPOLY_BUILD__" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/fredoka-600.woff2?v=__KOLOPOLY_BUILD__" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/poppins-400.woff2?v=__KOLOPOLY_BUILD__" as="font" type="font/woff2" crossorigin>
 <script type="importmap">{"imports":{"three":"./vendor/three.module.js?v=__KOLOPOLY_BUILD__"}}</script>
 </head>
-<body>
+<body class="on-landing">
 <header class="topbar">
   <div class="wordmark">KOLO<span class="gold">POLY</span></div>
   <div class="spacer"></div>
-  <button class="account-chip hidden" id="accountChip" type="button" aria-label="Your account: change name or token"></button>
+  <div class="hud-player hidden" id="hudPlayer">
+    <button class="account-chip hidden" id="accountChip" type="button" aria-label="Your account: change name or token"></button>
+    <button class="hud-wallet hidden" id="hudWallet" type="button" aria-label="Play credit"></button>
+  </div>
+  <button class="hud-claim hidden" id="hudClaim" type="button" aria-label="Claim today's drop"></button>
   <span class="chip hidden" id="roomChip"></span>
   <span class="chip hidden" id="modePill"></span>
   <button class="iconbtn hidden" id="shelfBtn" type="button" aria-label="Today's market drop"></button>
