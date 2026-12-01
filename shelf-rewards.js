@@ -208,12 +208,12 @@ function spinWheel(p, day, seed, cityId) {
   if (seg.kind === 'pack') {
     r.packs += 1;
     prize.packs = 1;
-    prize.line = 'Oya, pack don land. Come open am!';
+    prize.line = 'A pack landed. Come open it!';
   } else if (seg.kind === 'card') {
     const id = CARD_IDS[Math.floor(rnd() * CARD_IDS.length) % CARD_IDS.length];
     r.cards[id] += 1;
     prize.card = id;
-    prize.line = CARDS[id].name + ' don enter your hand.';
+    prize.line = CARDS[id].name + ' landed in your hand.';
   } else if (seg.kind === 'sticker') {
     const book = stickersIn(cityId).filter((s) => !s.eventOnly);
     const pool = book.filter((s) => s.gold);
@@ -227,7 +227,7 @@ function spinWheel(p, day, seed, cityId) {
       const s = any[Math.floor(rnd() * any.length) % any.length];
       r.album[s.id] = (r.album[s.id] || 0) + 1;
       prize.sticker = { id: s.id, name: s.name, city: s.city, gold: !!s.gold };
-      prize.line = s.name + ' don land for your album.';
+      prize.line = s.name + ' landed in your album.';
       prize.completed = completeSets(r);
     }
   } else if (seg.kind === 'cosmetic') {
@@ -238,16 +238,16 @@ function spinWheel(p, day, seed, cityId) {
       r.packs += 1;
       prize.kind = 'pack';
       prize.packs = 1;
-      prize.line = 'The looks don finish. Take a pack.';
+      prize.line = "You've got every look. Take a pack.";
     } else {
       grantLook(r, pick.id);
       prize.cosmetic = { id: pick.id, name: pick.name, city: pick.city };
-      prize.line = pick.name + ' don land. Wear am when you ready.';
+      prize.line = pick.name + " landed. Wear it whenever you're ready.";
     }
   } else {
     r.packs += 1;
     prize.packs = 1;
-    prize.line = 'Big Daddy wink you. Small pack follow.';
+    prize.line = 'Big Daddy winked at you. A small pack follows.';
   }
   r.spinDay = today;
   r.lastSpin = { id: prize.id, kind: prize.kind, label: prize.label, line: prize.line };

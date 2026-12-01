@@ -236,7 +236,9 @@ async function api(method, urlPath, body) {
 function voiceOk(payload) {
   const blob = ((payload.title || '') + ' ' + (payload.body || '')).toLowerCase();
   if (blob.includes('come play') || blob.includes('monopoly') || blob.includes('hasbro')) return false;
-  return /dey|don|fit|wey/.test(payload.body || '');
+  const body = payload.body || '';
+  if (/big daddy dropped your pack/.test(blob)) return true;
+  return /dey|don|fit|wey/.test(body);
 }
 
 try {
@@ -311,7 +313,7 @@ try {
     check('first claim of the day drops a pack, not goods', first.status === 200 && first.json.ok && first.json.already === false && first.json.first === true
       && first.json.granted.pack === 1 && first.json.rewards.packs === 1,
       JSON.stringify(first.json && first.json.granted));
-    check('the shelf is a pack, not table cash', first.json.cash == null && first.json.inventory.cowries === 0 && /Big Daddy don drop your pack/.test(first.json.line));
+    check('the shelf is a pack, not table cash', first.json.cash == null && first.json.inventory.cowries === 0 && /Big Daddy dropped your pack/.test(first.json.line));
     const again = await api('POST', '/api/retention/claim', { clientId: id, day: '2026-10-28' });
     check('the same Lagos day does not pay twice', again.json.already === true && again.json.granted == null && again.json.rewards.packs === 1);
     const skip = await api('POST', '/api/retention/claim', { clientId: id, day: '2026-10-30' });

@@ -45,6 +45,38 @@ const spun = spinWheel(spinner, '2026-11-25', 'spin-seed', homeCity());
 check('the first spin of the day lands a prize', spun.ok && spun.prize && spun.prize.line && spinner.rewards.spinDay === '2026-11-25', JSON.stringify(spun.prize));
 const again = spinWheel(spinner, '2026-11-25', 'spin-seed', homeCity());
 check('a second spin the same day is refused', again.ok === false && again.error === 'spent');
+
+function spinFor(kind) {
+  for (let i = 0; i < 4000; i++) {
+    const p = { inventory: { cowries: 0, kola: 0, yams: 0, cloth: 0 } };
+    const out = spinWheel(p, '2026-11-25', 'line-seed-' + kind + '-' + i, homeCity());
+    if (out.ok && out.prize && out.prize.id === kind) return out.prize;
+  }
+  return null;
+}
+const CARD_NAMES = { bail: 'Bail card', shield: 'Area Boys rent shield', double: 'Double Alert', dash: 'Danfo dash' };
+const packPrize = spinFor('pack');
+const cardPrize = spinFor('card');
+const stickerPrize = spinFor('sticker');
+const lookPrize = spinFor('look');
+const winkPrize = spinFor('wink');
+check('a pack spin speaks plain English', !!packPrize && packPrize.line === 'A pack landed. Come open it!', packPrize && packPrize.line);
+check('a card spin speaks plain English', !!cardPrize && cardPrize.line === CARD_NAMES[cardPrize.card] + ' landed in your hand.', cardPrize && cardPrize.line);
+check('a sticker spin speaks plain English', !!stickerPrize && stickerPrize.sticker && stickerPrize.line === stickerPrize.sticker.name + ' landed in your album.', stickerPrize && stickerPrize.line);
+check('a look spin speaks plain English', !!lookPrize && lookPrize.cosmetic && lookPrize.line === lookPrize.cosmetic.name + " landed. Wear it whenever you're ready.", lookPrize && lookPrize.line);
+check('a wink spin speaks plain English', !!winkPrize && winkPrize.line === 'Big Daddy winked at you. A small pack follows.', winkPrize && winkPrize.line);
+function spinForCity(kind, city) {
+  for (let i = 0; i < 4000; i++) {
+    const p = { inventory: { cowries: 0, kola: 0, yams: 0, cloth: 0 } };
+    const out = spinWheel(p, '2026-11-25', 'city-seed-' + kind + '-' + i, city);
+    if (out.ok && out.prize && out.prize.id === kind) return out.prize;
+  }
+  return null;
+}
+const emptyLook = spinForCity('look', 'nowhere');
+const emptySticker = spinForCity('sticker', 'nowhere');
+check('a city with no looks falls back in plain English', !!emptyLook && emptyLook.line === "You've got every look. Take a pack.", emptyLook && emptyLook.line);
+check('a city with no rare stickers falls back in plain English', !!emptySticker && emptySticker.line === 'No rare sticker for this city yet. Take a pack.', emptySticker && emptySticker.line);
 const otherCity = linesFor('aso-rock').map((l) => l.id);
 check('another city does not hear the home-city lines', !otherCity.includes('jam') && otherCity.includes('oya'));
 const homeLines = linesFor(homeCity()).map((l) => l.id);

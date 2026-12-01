@@ -113,7 +113,7 @@ const NUDGE_GAP_MS = 30 * 60 * 1000;
 const NUDGES = {
   drop: {
     title: 'Market drop ready',
-    body: 'Big Daddy don drop your pack. Come open am! Big Daddy spin is ready.',
+    body: 'Big Daddy dropped your pack. Come open it! Big Daddy spin is ready.',
     tag: 'kolopoly-drop',
     url: '/'
   },
@@ -698,7 +698,8 @@ function createRetention(opts) {
       nextDrop: p.lastClaimDay !== day ? { pack: warmReady ? 2 : 1 } : null,
       rewards: shelfRewards.publicRewards(p),
       spin: shelfRewards.spinView(p, day),
-      event: eventsForHome(day),
+      event: eventsForHome(day, p),
+      nextEvent: cityEvents.upcoming(day, shelfRewards.homeCity()),
       rivalries: rivalList(p),
       rematch: p.rematch || null,
       uses: {
@@ -775,7 +776,7 @@ function createRetention(opts) {
           first: false,
           warm: false,
           granted: null,
-          line: 'You don collect today market drop. The next one opens at dawn.'
+          line: "You've already collected today's market drop. The next one opens at dawn."
         })
       };
     }
@@ -790,7 +791,7 @@ function createRetention(opts) {
           first: false,
           warm: false,
           granted: null,
-          line: 'Your shelf don move to the kolo shelf. Open the new shelf to claim today drop.'
+          line: "Your shelf has moved to the kolo shelf. Open the new shelf to claim today's drop."
         })
       };
     }
@@ -809,7 +810,7 @@ function createRetention(opts) {
         first,
         warm,
         granted: { pack },
-        line: 'Big Daddy don drop your pack. Come open am!'
+        line: 'Big Daddy dropped your pack. Come open it!'
       })
     };
   }
@@ -932,7 +933,7 @@ function createRetention(opts) {
           first: false,
           granted: null,
           chest: null,
-          line: 'You don collect today kolo drop. The next one opens at dawn.'
+          line: "You've already collected today's kolo drop. The next one opens at dawn."
         })
       };
     }
@@ -1021,23 +1022,23 @@ function createRetention(opts) {
     save();
     let line;
     if (chest === 'broke') {
-      line = 'The kolo don break! One ' + SHELF_V2.ticket.table + ' entry ticket dey your hand now.';
+      line = 'The kolo broke open! One ' + SHELF_V2.ticket.table + ' entry ticket is in your hand now.';
     } else if (chest === 'waiting') {
-      line = 'Your kolo don full and ready. One ticket still dey your hand, so this one go break when that ticket clear.';
+      line = 'Your kolo is full and ready. You still have a ticket in hand, so this one will break when that ticket clears.';
     } else if (chest === 'blocked') {
-      line = 'Your kolo don full. Play one match today and the kolo go break into your entry ticket.';
+      line = 'Your kolo is full. Play one match today and the kolo will break into your entry ticket.';
     } else {
-      line = 'One piece don enter your kolo. You don gather ' + view.kolo.pieces + ' of ' + SHELF_V2.piecesNeeded + '.';
+      line = "One piece went into your kolo. You've gathered " + view.kolo.pieces + ' of ' + SHELF_V2.piecesNeeded + '.';
     }
     if (albumCompleted) {
-      line += ' Your Lagos Streets album page ' + albumCompleted + ' don complete: entry tickets and the '
-        + SHELF_V2.albumTokenName + ' don land.';
+      line += ' Your Lagos Streets album page ' + albumCompleted + ' is complete: entry tickets and the '
+        + SHELF_V2.albumTokenName + ' landed.';
     }
     if (granted.milestone) {
-      line += ' Milestone: ' + granted.milestone.totalDays + ' total days. Extra pieces and one postcard don land.';
+      line += ' Milestone: ' + granted.milestone.totalDays + ' total days. Extra pieces and one postcard landed.';
     }
-    if (graced) line += ' One grace day cover the day wey you miss. Your run still dey alive.';
-    if (streakReset) line += ' The run don restart, so the kolo start again.';
+    if (graced) line += ' One grace day covered the day you missed. Your run is still alive.';
+    if (streakReset) line += ' The run restarted, so the kolo starts again.';
     return {
       status: 200,
       body: Object.assign(view, {
@@ -1145,8 +1146,12 @@ function createRetention(opts) {
   }
 
   const cityEvents = require('./events.js');
-  function eventsForHome(day) {
-    return cityEvents.forCity(day, shelfRewards.homeCity());
+  function eventsForHome(day, p) {
+    const ev = cityEvents.forCity(day, shelfRewards.homeCity());
+    // The landing board shows the week sticker as collected once this
+    // player has it. Read only: the claim route still decides.
+    if (ev && p) ev.claimed = !!(p.eventsClaimed && p.eventsClaimed[ev.id]);
+    return ev;
   }
   function rivalList(p) {
     const bag = p && p.rivalries && typeof p.rivalries === 'object' ? p.rivalries : {};
@@ -1285,7 +1290,7 @@ function createRetention(opts) {
     if (!ev) return { status: 400, body: { ok: false, error: 'none', message: 'No event for this city this week.' } };
     const p = ensure(who.id);
     p.eventsClaimed = p.eventsClaimed && typeof p.eventsClaimed === 'object' ? p.eventsClaimed : {};
-    if (p.eventsClaimed[ev.id]) return { status: 200, body: { ok: false, error: 'spent', message: 'You don collect this week sticker.', event: ev } };
+    if (p.eventsClaimed[ev.id]) return { status: 200, body: { ok: false, error: 'spent', message: "You've already collected this week's sticker.", event: ev } };
     const r = shelfRewards.ensureRewards(p);
     r.album[ev.sticker.id] = (r.album[ev.sticker.id] || 0) + 1;
     p.eventsClaimed[ev.id] = day;

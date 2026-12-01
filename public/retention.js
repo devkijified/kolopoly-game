@@ -106,6 +106,7 @@
       btn.disabled = false;
       btn.classList.remove('hidden');
       btn.classList.add('claim-live');
+      tileState(btn, 'ready');
       setDailyTitle(btn, 'Claim your drop');
       setLine('');
     } else {
@@ -119,6 +120,7 @@
     paintSpin(view);
     paintEvent(view);
     paintRematch(view);
+    layoutBoard();
     window.__kpRivalries = (view && view.rivalries) || [];
     lastView = view;
     paintStrip();
@@ -450,14 +452,14 @@
       const out = await post('/api/retention/claim', {});
       if (!out || !out.ok) {
         if (btn) btn.disabled = false;
-        setLine('The market no answer. Try the claim again.');
+        setLine('The market did not answer. Try the claim again.');
         return;
       }
       if (out.rewards && window.KPRewards) window.KPRewards.paintShelf(out.rewards);
       renderClaim(out);
       const landed = $('marketLanded');
       if (landed) {
-        landed.textContent = out.granted ? (out.line || 'Big Daddy don drop your pack.') : '';
+        landed.textContent = out.granted ? (out.line || 'Big Daddy dropped your pack.') : '';
       }
       if (out.granted && window.KPBigDaddy) window.KPBigDaddy.show('drop');
       if (out.first) {
@@ -466,7 +468,7 @@
       }
     } catch (e) {
       if (btn) btn.disabled = false;
-      setLine('The market no answer. Try the claim again.');
+      setLine('The market did not answer. Try the claim again.');
     }
   }
 
@@ -790,6 +792,9 @@
     if (title) title.textContent = text;
     else btn.textContent = text;
   }
+  function esc(t) {
+    return String(t == null ? '' : t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
   function daysLeft(ends) {
     const end = Date.parse(String(ends || '') + 'T23:59:59Z');
     if (!end) return '';
@@ -797,37 +802,135 @@
     if (days <= 1) return '1 day left';
     return days + ' days left';
   }
+  function daysUntil(starts) {
+    const at = Date.parse(String(starts || '') + 'T00:00:00+01:00');
+    if (!at) return '';
+    const days = Math.max(1, Math.ceil((at - Date.now()) / 86400000));
+    return days === 1 ? 'Starts tomorrow' : 'Starts in ' + days + ' days';
+  }
+  // Daily board: every tile is a sticker with one art, one title, one
+  // status line and one action. State lives in a class: db-ready (glow,
+  // pulse, badge), db-done (dimmed, tick), db-locked (greyed, countdown).
+  function tileState(el, state) {
+    if (!el) return;
+    el.classList.remove('db-ready', 'db-done', 'db-locked', 'db-live');
+    if (state) state.split(' ').forEach((c) => el.classList.add('db-' + c));
+  }
+  const TICK_SVG = '<svg class="db-ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10.5 L8.2 14.5 L16 5.5" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const LOCK_SVG = '<svg class="db-ico" viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="9" width="12" height="9" rx="2" fill="currentColor"/><path d="M6.5 9 V6.5 a3.5 3.5 0 0 1 7 0 V9" fill="none" stroke="currentColor" stroke-width="2.4"/></svg>';
+  // A toll gate whose boom lifts while the holiday is live.
+  const GATE_SVG = '<svg class="db-gate" viewBox="0 0 64 56" aria-hidden="true">' +
+    '<rect x="4" y="50" width="56" height="5" rx="2" fill="#101010"/>' +
+    '<rect x="6" y="16" width="14" height="35" rx="3" fill="#fff" stroke="#101010" stroke-width="3"/>' +
+    '<rect x="9" y="21" width="8" height="7" rx="1.5" fill="#3FA7FF" stroke="#101010" stroke-width="2"/>' +
+    '<circle cx="13" cy="11" r="5" fill="#FFB800" stroke="#101010" stroke-width="3"/>' +
+    '<g class="db-boom"><rect x="13" y="33" width="47" height="7" rx="3.5" fill="#fff" stroke="#101010" stroke-width="3"/>' +
+    '<path d="M24 34 V39 M36 34 V39 M48 34 V39" stroke="#FF5C8A" stroke-width="5"/>' +
+    '<rect x="13" y="33" width="47" height="7" rx="3.5" fill="none" stroke="#101010" stroke-width="3"/></g>' +
+    '<circle cx="13" cy="36.5" r="3.2" fill="#101010"/>' +
+    '</svg>';
+  const EVENT_LINE = {
+    'toll-free': 'Free tolls all week',
+    'pot-double': 'Kolo pot pays double',
+    'lights-out': 'One street goes dark',
+    banner: 'Marina lights up'
+  };
+  function eventArt(ev) {
+    if (ev.effect === 'toll-free' || ev.id === 'toll-holiday') return GATE_SVG;
+    return '<img class="db-event-img" alt="" width="960" height="540" decoding="async" src="/events/' + encodeURIComponent(ev.id) + '.webp?v=__KOLOPOLY_BUILD__">';
+  }
+  function playTap() {
+    try { if (typeof window.__kpUiTap === 'function') window.__kpUiTap('big'); } catch (e) { /* quiet */ }
+  }
+  function flyToShelf(img) {
+    const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const target = $('shelfStrip') && !$('shelfStrip').classList.contains('hidden') ? $('shelfStrip') : $('shelfBtn');
+    if (reduce || !img || !target || !img.getBoundingClientRect) return;
+    const from = img.getBoundingClientRect();
+    const to = target.getBoundingClientRect();
+    if (!from.width || !to.width) return;
+    const ghost = img.cloneNode(true);
+    ghost.className = 'db-fly';
+    ghost.style.left = from.left + 'px';
+    ghost.style.top = from.top + 'px';
+    ghost.style.width = from.width + 'px';
+    ghost.style.height = from.height + 'px';
+    document.body.appendChild(ghost);
+    const dx = (to.left + to.width / 2) - (from.left + from.width / 2);
+    const dy = (to.top + to.height / 2) - (from.top + from.height / 2);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      ghost.style.transform = 'translate(' + dx + 'px,' + dy + 'px) scale(0.3) rotate(-20deg)';
+      ghost.style.opacity = '0.2';
+    }));
+    setTimeout(() => {
+      ghost.remove();
+      target.classList.add('db-catch');
+      setTimeout(() => target.classList.remove('db-catch'), 500);
+    }, 720);
+  }
   function paintEvent(view) {
     const el = $('eventBanner');
+    const st = $('stickerTile');
     if (!el) return;
     const ev = view && view.event;
-    if (!ev) { el.classList.add('hidden'); el.innerHTML = ''; return; }
+    if (!ev) {
+      el.innerHTML = '';
+      if (st) { st.classList.add('hidden'); st.innerHTML = ''; }
+      const next = view && view.nextEvent;
+      if (!next) { el.classList.add('hidden'); return; }
+      // Locked: this week has no event here; show the next one.
+      el.classList.remove('hidden');
+      tileState(el, 'locked');
+      el.innerHTML =
+        '<span class="db-art" aria-hidden="true">' + eventArt(next) + '</span>' +
+        '<span class="daily-copy"><span class="daily-title">' + esc(next.name) + '</span>' +
+        '<span class="db-status">Next week\'s event</span></span>' +
+        '<span class="db-act db-tag">' + LOCK_SVG + '<span>' + daysUntil(next.starts) + '</span></span>';
+      return;
+    }
     el.classList.remove('hidden');
-    const art = '/events/' + encodeURIComponent(ev.id) + '.webp?v=__KOLOPOLY_BUILD__';
-    const sticker = '/stickers/' + encodeURIComponent(ev.sticker.id) + '.webp?v=__KOLOPOLY_BUILD__';
+    tileState(el, 'live');
     const left = daysLeft(ev.ends);
     el.innerHTML =
-      '<img class="event-art" alt="" width="960" height="540" decoding="async" src="' + art + '">' +
-      '<div class="event-face">' +
-        '<div class="event-copy">' +
-          '<span class="count-chip">' + left + '</span>' +
-          '<h3>' + ev.name + '</h3>' +
-          '<p>' + ev.blurb + '</p>' +
-        '</div>' +
-        '<div class="event-sticker" title="' + ev.sticker.name + '">' +
-          '<img alt="" width="512" height="512" decoding="async" src="' + sticker + '">' +
-          '<span>Week sticker</span>' +
-        '</div>' +
-      '</div>' +
-      '<button type="button" class="btn gold" id="eventClaim">Collect</button>';
-    const b = $('eventClaim');
-    if (b) b.addEventListener('click', async (evClick) => {
-      evClick.stopPropagation();
-      let out = null;
-      try { out = await post('/api/events/claim', {}); } catch (e) { out = null; }
-      setLine(out && out.ok ? (ev.sticker.name + ' don enter your album.') : ((out && out.message) || 'That sticker no land.'));
-      if (out && out.ok) b.disabled = true;
-    });
+      '<span class="db-badge db-live-badge">LIVE</span>' +
+      '<span class="db-art" aria-hidden="true">' + eventArt(ev) + '</span>' +
+      '<span class="daily-copy"><span class="daily-title">' + esc(ev.name) + '</span>' +
+      '<span class="db-status">' + esc(EVENT_LINE[ev.effect] || ev.blurb || 'This week only') + '</span></span>' +
+      '<span class="db-act db-tag count-chip">' + esc(left) + '</span>';
+    if (!st) return;
+    st.classList.remove('hidden');
+    const sticker = '/stickers/' + encodeURIComponent(ev.sticker.id) + '.webp?v=__KOLOPOLY_BUILD__';
+    const paintSticker = (done) => {
+      tileState(st, done ? 'done' : 'ready');
+      st.innerHTML =
+        (done ? '' : '<span class="db-badge db-dot" aria-hidden="true"></span>') +
+        '<span class="db-art db-sticker-art" aria-hidden="true"><img alt="" width="512" height="512" decoding="async" src="' + sticker + '"><i class="db-shine"></i></span>' +
+        '<span class="daily-copy"><span class="daily-title">Week sticker</span>' +
+        '<span class="db-status">' + esc(ev.sticker.name) + '</span></span>' +
+        (done
+          ? '<span class="db-act db-tag db-done-tag">' + TICK_SVG + '<span>Collected</span></span>'
+          : '<button type="button" class="btn gold db-act db-act-btn" id="eventClaim">COLLECT</button>');
+      const b = $('eventClaim');
+      if (b) b.addEventListener('click', async (evClick) => {
+        evClick.stopPropagation();
+        b.disabled = true;
+        let out = null;
+        try { out = await post('/api/events/claim', {}); } catch (e) { out = null; }
+        if (out && out.ok) {
+          setLine(ev.sticker.name + ' is in your album.');
+          if (out.rewards && window.KPRewards) window.KPRewards.paintShelf(out.rewards);
+          flyToShelf(st.querySelector('.db-sticker-art img'));
+          if (window.KPPreviewSfx) window.KPPreviewSfx('buy');
+          ev.claimed = true;
+          setTimeout(() => paintSticker(true), 380);
+          return;
+        }
+        if (out && out.error === 'spent') { ev.claimed = true; paintSticker(true); return; }
+        setLine((out && out.message) || 'That sticker did not land. Try again.');
+        b.disabled = false;
+      });
+    };
+    paintSticker(!!ev.claimed);
   }
   function liveScore(view, row) {
     const live = (view && view.rivalries || []).find((r) => r && row && r.id && r.id === row.to);
@@ -842,21 +945,17 @@
     const row = view && view.rematch;
     if (!row) { el.classList.add('hidden'); el.innerHTML = ''; return; }
     el.classList.remove('hidden');
+    tileState(el, 'ready');
     const rawName = row.name || 'Your person';
-    const name = String(rawName).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const name = esc(rawName);
     const letter = rawName.trim().charAt(0).toUpperCase() || '?';
-    const token = (row.token && window.tokenArt) ? window.tokenArt(row.token, 48) : ('<span class="payback-letter">' + letter + '</span>');
+    const token = (row.token && window.tokenArt) ? window.tokenArt(row.token, 48) : ('<span class="payback-letter">' + esc(letter) + '</span>');
     const score = liveScore(view, row);
-    const wins = score.wins;
-    const losses = score.losses;
     el.innerHTML =
-      '<img class="payback-daddy" alt="" width="256" height="320" decoding="async" src="/mascot/daddy-money.webp?v=__KOLOPOLY_BUILD__">' +
-      '<div class="payback-body">' +
-        '<p class="event-kicker">PAY THEM BACK</p>' +
-        '<div class="payback-who"><span class="payback-token">' + token + '</span><strong>' + name + '</strong></div>' +
-        '<p class="payback-score"><span>' + wins + '</span><em>you</em><span>' + losses + '</span><em>them</em></p>' +
-        '<button type="button" class="btn gold" id="rematchGo">Rematch</button>' +
-      '</div>';
+      '<span class="db-art db-payback-art" aria-hidden="true"><img class="payback-daddy" alt="" width="256" height="320" decoding="async" src="/mascot/daddy-money.webp?v=__KOLOPOLY_BUILD__"><span class="payback-token">' + token + '</span></span>' +
+      '<span class="daily-copy"><span class="daily-title">Pay them back</span>' +
+      '<span class="db-status payback-score"><b>' + score.wins + '–' + score.losses + '</b> vs <strong>' + name + '</strong></span></span>' +
+      '<button type="button" class="btn gold db-act db-act-btn" id="rematchGo">REMATCH</button>';
     const go = $('rematchGo');
     if (go) go.addEventListener('click', () => {
       const welcome = $('welcomeCard');
@@ -864,12 +963,47 @@
       if (quick) quick.click();
     });
   }
+  // The spin resets at Lagos midnight (UTC+1, no daylight saving).
+  function nextSpinLine() {
+    const lagos = Date.now() + 3600000;
+    const ms = 86400000 - (lagos % 86400000);
+    const mins = Math.max(1, Math.ceil(ms / 60000));
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return 'Next spin in ' + (h ? h + 'h ' : '') + m + 'm';
+  }
+  let spinReady = null;
+  let spinTimer = 0;
   function paintSpin(view) {
     const b = $('spinBtn');
     if (!b) return;
     const ready = !!(view && view.spin && view.spin.canSpin);
+    spinReady = ready;
     b.disabled = !ready;
-    setDailyTitle(b, ready ? 'Big Daddy spin' : 'Spin don finish today');
+    setDailyTitle(b, 'Big Daddy spin');
+    tileState(b, ready ? 'ready' : 'locked');
+    const status = $('spinStatus');
+    const act = $('spinAct');
+    if (status) status.textContent = ready ? '1 free spin' : nextSpinLine();
+    if (act) act.innerHTML = ready ? 'SPIN' : LOCK_SVG + '<span>LOCKED</span>';
+    b.setAttribute('aria-label', ready ? 'Big Daddy spin, 1 free spin' : 'Big Daddy spin. ' + nextSpinLine());
+    if (!ready && !spinTimer) {
+      spinTimer = setInterval(() => {
+        if (spinReady) { clearInterval(spinTimer); spinTimer = 0; return; }
+        const s2 = $('spinStatus');
+        if (s2) s2.textContent = nextSpinLine();
+      }, 30000);
+    }
+  }
+  // Two columns; an odd tile out takes the full row so the board never
+  // shows a hole. No :has() so iOS 16 Safari lays it out the same.
+  function layoutBoard() {
+    const rail = $('dailyRail');
+    if (!rail) return;
+    const tiles = Array.prototype.filter.call(rail.children, (el) => el.classList.contains('db-tile') && !el.classList.contains('hidden'));
+    Array.prototype.forEach.call(rail.children, (el) => el.classList.remove('db-wide'));
+    if (tiles.length % 2 === 1) tiles[tiles.length - 1].classList.add('db-wide');
+    rail.classList.toggle('hidden', tiles.length === 0);
   }
   const SPIN_ART = {
     pack: '/mascot/daddy-clap.webp?v=__KOLOPOLY_BUILD__',
@@ -895,7 +1029,7 @@
     const face = wheelFace(segs);
     let bulbs = '';
     for (let i = 0; i < 12; i++) bulbs += '<i style="transform:rotate(' + (i * 30) + 'deg) translateY(-104px)"></i>';
-    return '<div class="spin-card"><p class="pack-kicker">BIG DADDY</p><h2>Spin am</h2>' +
+    return '<div class="spin-card"><p class="pack-kicker">BIG DADDY</p><h2>Spin the wheel</h2>' +
       '<div class="wheel-row">' +
         '<img class="wheel-daddy" alt="" width="256" height="320" decoding="async" src="/mascot/daddy-stand.webp?v=__KOLOPOLY_BUILD__">' +
         '<div class="rim">' +
@@ -905,7 +1039,7 @@
           '<button type="button" class="spin-hub" id="spinGo">SPIN</button>' +
         '</div>' +
       '</div>' +
-      '<div class="spin-result" id="spinResult"><p>One spin. The wheel go decide.</p></div>' +
+      '<div class="spin-result" id="spinResult"><p>One free spin a day.</p></div>' +
       '<button type="button" class="btn ghost block" id="spinClose">Close</button></div>';
   }
   function burstConfetti(stage) {
@@ -918,6 +1052,19 @@
       bit.style.background = colors[i % colors.length];
       bit.style.animationDelay = (Math.random() * 0.25) + 's';
       box.appendChild(bit);
+    }
+    // A burst of kolo coins out of the hub when the wheel lands.
+    const rim = stage.querySelector('.rim');
+    const rr = rim ? rim.getBoundingClientRect() : null;
+    for (let i = 0; i < 12; i++) {
+      const coin = document.createElement('b');
+      coin.className = 'db-coin';
+      const ang = (i / 12) * Math.PI * 2;
+      coin.style.setProperty('--dx', Math.round(Math.cos(ang) * (90 + Math.random() * 60)) + 'px');
+      coin.style.setProperty('--dy', Math.round(Math.sin(ang) * (90 + Math.random() * 60) - 40) + 'px');
+      coin.style.animationDelay = (Math.random() * 0.12) + 's';
+      if (rr && rr.width) { coin.style.left = (rr.left + rr.width / 2) + 'px'; coin.style.top = (rr.top + rr.height / 2) + 'px'; }
+      box.appendChild(coin);
     }
     stage.appendChild(box);
     setTimeout(() => { if (box.parentNode) box.remove(); }, 1600);
@@ -954,13 +1101,13 @@
       if (!out || !out.segments) {
         go.disabled = false;
         const result = stage.querySelector('#spinResult');
-        if (result) result.innerHTML = '<p>The wheel no answer. Try again.</p>';
+        if (result) result.innerHTML = '<p>The wheel did not answer. Try again.</p>';
         return;
       }
       if (!out.ok) {
         paintSpin({ spin: out.spin });
         const result = stage.querySelector('#spinResult');
-        if (result) result.innerHTML = '<p>You don spin today. The next one opens at dawn.</p>';
+        if (result) result.innerHTML = '<p>You already spun today. Next spin at midnight.</p>';
         return;
       }
       const segs = out.segments;
@@ -977,13 +1124,13 @@
         const result = stage.querySelector('#spinResult');
         if (result) {
           result.innerHTML = '<article class="prize-card"><img alt="" src="' + src + '"><h3>' +
-            (prize.label || 'Something don land') + '</h3><p>' + (prize.line || '') + '</p></article>';
+            (prize.label || 'Something landed') + '</h3><p>' + (prize.line || '') + '</p></article>';
         }
         go.textContent = 'Nice';
         burstConfetti(stage);
         if (out.rewards && window.KPRewards) window.KPRewards.paintShelf(out.rewards);
         paintSpin({ spin: out.spin });
-        if (window.KPBigDaddy) window.KPBigDaddy.show('drop', { force: true, line: prize.line || 'Spin don land!' });
+        if (window.KPBigDaddy) window.KPBigDaddy.show('drop', { force: true, line: prize.line || 'The spin landed!' });
         if (window.KPPreviewSfx) window.KPPreviewSfx('cheer');
       };
       if (reduce) { finish(); return; }

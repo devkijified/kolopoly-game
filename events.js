@@ -7,7 +7,7 @@ const EVENTS = [
     id: 'owambe-week',
     city: 'lagos',
     name: 'Owambe Week',
-    blurb: 'The pot dey pay double this week.',
+    blurb: 'The pot pays double this week.',
     effect: 'pot-double',
     sticker: { id: 'event-owambe', name: 'Owambe Week' }
   },
@@ -15,7 +15,7 @@ const EVENTS = [
     id: 'nepa-blackout',
     city: 'lagos',
     name: 'NEPA Blackout',
-    blurb: 'One street don lose light. Rent no go land there.',
+    blurb: 'One street went dark. Rent will not land there.',
     effect: 'lights-out',
     sticker: { id: 'event-nepa', name: 'NEPA Blackout' }
   },
@@ -23,7 +23,7 @@ const EVENTS = [
     id: 'toll-holiday',
     city: 'lagos',
     name: 'Toll Holiday',
-    blurb: 'Toll gates dey greet you free this week.',
+    blurb: 'Toll gates greet you free this week.',
     effect: 'toll-free',
     sticker: { id: 'event-toll', name: 'Toll Holiday' }
   },
@@ -31,7 +31,7 @@ const EVENTS = [
     id: 'marina-night',
     city: 'lagos',
     name: 'Marina Night',
-    blurb: 'The marina dey glow. Catch the week sticker.',
+    blurb: 'The marina is glowing. Catch the week sticker.',
     effect: 'banner',
     sticker: { id: 'event-marina', name: 'Marina Night' }
   }
@@ -70,4 +70,19 @@ function forCity(iso, cityId) {
   };
 }
 
-module.exports = { EVENTS, current, forCity, weekEnd };
+// The next week's event, for the landing board's locked tile when
+// this week has none for the city. Read only: it names the event and
+// the Monday it starts, nothing else.
+function upcoming(iso, cityId) {
+  const end = weekEnd(iso);
+  if (!end) return null;
+  const [y, m, d] = end.split('-').map(Number);
+  for (let w = 0; w < EVENTS.length; w++) {
+    const start = new Date(Date.UTC(y, m - 1, d) + (1 + w * 7) * 86400000).toISOString().slice(0, 10);
+    const ev = current(start);
+    if (ev && (!ev.city || !cityId || ev.city === cityId)) return { id: ev.id, name: ev.name, effect: ev.effect, starts: start };
+  }
+  return null;
+}
+
+module.exports = { EVENTS, current, forCity, weekEnd, upcoming };

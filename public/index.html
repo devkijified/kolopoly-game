@@ -33,6 +33,7 @@
 <link rel="stylesheet" href="/big-daddy.css?v=__KOLOPOLY_BUILD__">
 <link rel="stylesheet" href="/rewards-ui.css?v=__KOLOPOLY_BUILD__">
 <link rel="stylesheet" href="/lobby.css?v=__KOLOPOLY_BUILD__">
+<link rel="stylesheet" href="/daily-board.css?v=__KOLOPOLY_BUILD__">
 <link rel="preload" href="/fonts/aeonik-pro-bold.woff2?v=__KOLOPOLY_BUILD__" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/figtree-variable.woff2?v=__KOLOPOLY_BUILD__" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/fredoka-600.woff2?v=__KOLOPOLY_BUILD__" as="font" type="font/woff2" crossorigin>
@@ -440,7 +441,7 @@
         <div class="toggle-row mode-card"><span class="mode-ico" aria-hidden="true"><svg viewBox="0 0 40 40"><rect x="6" y="6" width="17" height="17" rx="4" fill="#fff" stroke="#101010" stroke-width="2.6"/><circle cx="11.5" cy="11.5" r="2.2" fill="#101010"/><circle cx="17.5" cy="17.5" r="2.2" fill="#101010"/><rect x="18" y="18" width="17" height="17" rx="4" fill="#FFB800" stroke="#101010" stroke-width="2.6"/><circle cx="23.5" cy="23.5" r="2.2" fill="#101010"/><circle cx="29.5" cy="29.5" r="2.2" fill="#101010"/><circle cx="29.5" cy="23.5" r="2.2" fill="#101010"/><circle cx="23.5" cy="29.5" r="2.2" fill="#101010"/></svg></span><div class="grow"><div class="t">Nepo / Lapo Chaos seats</div><div class="caption mode-d">One seat starts rich, one starts poor.</div></div><button type="button" class="mode-info" data-info="optChaos" aria-label="About Chaos seats">i</button><label class="switch"><input type="checkbox" id="optChaos"><span class="track"></span></label></div>
         <div class="toggle-row mode-card"><span class="mode-ico" aria-hidden="true"><svg viewBox="0 0 40 40"><path d="M7 16 H13 L22 8 V32 L13 24 H7 Z" fill="#fff" stroke="#101010" stroke-width="2.6" stroke-linejoin="round"/><path d="M27 14 C29 17 29 23 27 26 M31 11 C34 16 34 24 31 29" stroke="#101010" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg></span><div class="grow"><div class="t">Voice alert for payments received</div><div class="caption mode-d">Your phone announces payments out loud.</div></div><button type="button" class="mode-info" data-info="optVoice" aria-label="About Voice alert">i</button><label class="switch"><input type="checkbox" id="optVoice" checked><span class="track"></span></label></div>
         <div class="toggle-row mode-card"><span class="mode-ico mode-ico-img" aria-hidden="true"><img src="/mascot/daddy-stand.webp?v=__KOLOPOLY_BUILD__" alt="" width="30" height="40"></span><div class="grow"><div class="t">Big Daddy pop-ups</div><div class="caption mode-d">Big Daddy slides in for big moments.</div></div><button type="button" class="mode-info" data-info="optBigDaddy" aria-label="About Big Daddy pop-ups">i</button><label class="switch"><input type="checkbox" id="optBigDaddy" checked><span class="track"></span></label></div>
-        <div class="toggle-row mode-card event-mode-card"><span class="mode-ico" aria-hidden="true"><svg viewBox="0 0 40 40"><rect x="7" y="18" width="5" height="15" fill="#fff" stroke="#101010" stroke-width="2.4"/><circle cx="9.5" cy="16" r="3" fill="#FFB800" stroke="#101010" stroke-width="2.2"/><path d="M10 13 L33 8" stroke="#101010" stroke-width="5" stroke-linecap="round"/><path d="M14 12.2 L18 11.4 M22 10.6 L26 9.8" stroke="#FF5C8A" stroke-width="5" stroke-linecap="round"/><rect x="28" y="24" width="5" height="9" fill="#fff" stroke="#101010" stroke-width="2.4"/></svg></span><div class="grow"><div class="t">Toll Holiday <span class="kp-live-pill hidden" id="tollLivePill">LIVE THIS WEEK</span></div><div class="caption mode-d">Toll gates dey greet you free this week.</div></div><button type="button" class="mode-info" data-info="tollHoliday" aria-label="About Toll Holiday">i</button><span class="kp-event-badge">EVENT</span></div>
+        <div class="toggle-row mode-card event-mode-card"><span class="mode-ico" aria-hidden="true"><svg viewBox="0 0 40 40"><rect x="7" y="18" width="5" height="15" fill="#fff" stroke="#101010" stroke-width="2.4"/><circle cx="9.5" cy="16" r="3" fill="#FFB800" stroke="#101010" stroke-width="2.2"/><path d="M10 13 L33 8" stroke="#101010" stroke-width="5" stroke-linecap="round"/><path d="M14 12.2 L18 11.4 M22 10.6 L26 9.8" stroke="#FF5C8A" stroke-width="5" stroke-linecap="round"/><rect x="28" y="24" width="5" height="9" fill="#fff" stroke="#101010" stroke-width="2.4"/></svg></span><div class="grow"><div class="t">Toll Holiday <span class="kp-live-pill hidden" id="tollLivePill">LIVE THIS WEEK</span></div><div class="caption mode-d">Toll gates greet you free this week.</div></div><button type="button" class="mode-info" data-info="tollHoliday" aria-label="About Toll Holiday">i</button><span class="kp-event-badge">EVENT</span></div>
         <div class="mode-card select-card"><span class="mode-ico" aria-hidden="true"><svg viewBox="0 0 40 40"><circle cx="20" cy="21" r="13" fill="#fff" stroke="#101010" stroke-width="2.8"/><path d="M20 13 V21 L26 25" stroke="#101010" stroke-width="2.8" stroke-linecap="round" fill="none"/><path d="M15 5 H25" stroke="#101010" stroke-width="2.8" stroke-linecap="round"/><path d="M20 5 V9" stroke="#101010" stroke-width="2.8" stroke-linecap="round"/></svg></span><div class="grow"><label for="optTimer">Turn decision timer</label>
         <select class="textin" id="optTimer">
           <option value="60" selected>60 seconds (default)</option>
@@ -455,24 +456,31 @@
     </div>
   </section>
 
-  <div class="daily-rail" id="dailyRail" aria-label="Today">
-    <button class="daily-card claim-card hidden" id="claimBtn" type="button">
-      <img src="/mascot/daddy-clap.webp?v=__KOLOPOLY_BUILD__" alt="" width="256" height="256" decoding="async">
+  <div class="daily-rail daily-board" id="dailyRail" role="group" aria-label="Today">
+    <button class="daily-card db-tile claim-tile hidden" id="claimBtn" type="button">
+      <span class="db-badge db-dot" aria-hidden="true"></span>
+      <span class="db-art" aria-hidden="true"><img src="/mascot/daddy-clap.webp?v=__KOLOPOLY_BUILD__" alt="" width="256" height="256" decoding="async"></span>
       <span class="daily-copy">
-        <span class="daily-kicker">TODAY</span>
         <span class="daily-title">Claim your drop</span>
+        <span class="db-status" id="claimStatus">Free pack today</span>
       </span>
+      <span class="db-act">CLAIM</span>
     </button>
-    <button class="daily-card spin-card" id="spinBtn" type="button">
-      <img src="/mascot/daddy-stand.webp?v=__KOLOPOLY_BUILD__" alt="" width="256" height="320" decoding="async">
+    <button class="daily-card db-tile spin-tile" id="spinBtn" type="button">
+      <span class="db-badge db-dot" aria-hidden="true"></span>
+      <span class="db-art" aria-hidden="true">
+        <span class="kp-wheel db-wheel"><svg viewBox="0 0 60 60"><circle cx="30" cy="30" r="25" fill="#FFB800" stroke="#101010" stroke-width="3.5"/><path d="M30 5 A25 25 0 0 1 55 30 L30 30 Z" fill="#FF5C8A"/><path d="M30 55 A25 25 0 0 1 5 30 L30 30 Z" fill="#3FA7FF"/><path d="M5 30 A25 25 0 0 1 30 5 L30 30 Z" fill="#fff"/><circle cx="30" cy="30" r="25" fill="none" stroke="#101010" stroke-width="3.5"/><path d="M30 5 V55 M5 30 H55 M12.3 12.3 L47.7 47.7 M47.7 12.3 L12.3 47.7" stroke="#101010" stroke-width="2.4"/><circle cx="30" cy="30" r="6.5" fill="#fff" stroke="#101010" stroke-width="3"/></svg></span>
+        <span class="db-pointer"></span>
+      </span>
       <span class="daily-copy">
-        <span class="daily-kicker">TODAY</span>
-        <span class="kp-wheel" aria-hidden="true"><svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="15" fill="#FFB800" stroke="#101010" stroke-width="3"/><path d="M20 5 V35 M5 20 H35 M9.5 9.5 L30.5 30.5 M30.5 9.5 L9.5 30.5" stroke="#101010" stroke-width="2.4"/><circle cx="20" cy="20" r="4.5" fill="#fff" stroke="#101010" stroke-width="2.4"/></svg></span>
         <span class="daily-title">Big Daddy spin</span>
+        <span class="db-status" id="spinStatus">1 free spin</span>
       </span>
+      <span class="db-act" id="spinAct">SPIN</span>
     </button>
-    <div class="daily-card event-card hidden" id="eventBanner"></div>
-    <div class="daily-card payback-card hidden" id="rematchBanner"></div>
+    <div class="daily-card db-tile event-tile hidden" id="eventBanner"></div>
+    <div class="daily-card db-tile sticker-tile hidden" id="stickerTile"></div>
+    <div class="daily-card db-tile payback-tile hidden" id="rematchBanner"></div>
   </div>
   <div class="market-drop" id="marketCard">
     <div class="shelf-head">
