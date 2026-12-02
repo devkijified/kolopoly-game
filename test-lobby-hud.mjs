@@ -44,9 +44,44 @@ const mkCtx = (w, h) => browser.newContext({
   userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
 });
 const S = (page) => page.evaluate(() => window.__kolopolyState());
+// Playwright throws this when the page navigates under an in-flight
+// evaluate (a leave-lobby reload, a deploy banner, a service-worker
+// claim). The test must wait for the new document and read again,
+// not treat the throw as a failed check.
+function contextGone(err) {
+  return /Execution context was destroyed|Cannot find context with specified id|Target closed|most likely because of a navigation/i.test(String(err && err.message || err));
+}
+async function afterNavigation(page, until) {
+  const ms = Math.max(0, until - Date.now());
+  if (!ms) return;
+  try { await page.waitForLoadState('domcontentloaded', { timeout: ms }); } catch (e) { /* retry path below */ }
+}
+async function evalPage(page, fn, arg) {
+  const end = Date.now() + 45000;
+  while (Date.now() < end) {
+    try {
+      return arguments.length > 2 ? await page.evaluate(fn, arg) : await page.evaluate(fn);
+    } catch (e) {
+      if (!contextGone(e)) throw e;
+      await afterNavigation(page, end);
+      await sleep(50);
+    }
+  }
+  throw new Error('evaluate failed after a navigation');
+}
 async function waitState(page, pred, label, ms) {
   const end = Date.now() + (ms || 25000);
-  while (Date.now() < end) { const s = await S(page); if (s && pred(s)) return s; await sleep(200); }
+  while (Date.now() < end) {
+    try {
+      const s = await S(page);
+      if (s && pred(s)) return s;
+    } catch (e) {
+      if (!contextGone(e)) throw e;
+      await afterNavigation(page, end);
+      continue;
+    }
+    await sleep(200);
+  }
   throw new Error('waitState timeout: ' + label);
 }
 async function typeName(page, name) {
@@ -120,9 +155,16 @@ async function openGuest(name, code, w, h) {
 async function until(page, fn, label, ms) {
   // Evaluate polling, not waitForFunction: on this rig a backgrounded
   // page's rAF can stall for many seconds while evaluate still lands.
+  // If the page reloads mid-poll, wait for the new document and ask again.
   const end = Date.now() + (ms || 45000);
   while (Date.now() < end) {
-    if (await page.evaluate(fn)) return;
+    try {
+      if (await page.evaluate(fn)) return;
+    } catch (e) {
+      if (!contextGone(e)) throw e;
+      await afterNavigation(page, end);
+      continue;
+    }
     await sleep(400);
   }
   throw new Error('until timeout: ' + label);
@@ -295,7 +337,7 @@ try {
     return scrim && scrim.classList.contains('show') && /Pause the game\?/.test(scrim.textContent);
   }, 'guest vote prompt');
   check('the guest gets the in-page pause vote prompt', true);
-  const voteBtns = await guest2.page.evaluate(() => {
+  const voteBtns = await evalPage(guest2.page, () => {
     const a = document.querySelector('#pauseVoteSheet [data-pv="agree"]');
     const d = document.querySelector('#pauseVoteSheet [data-pv="decline"]');
     return { a: a ? a.getBoundingClientRect().height : 0, d: d ? d.getBoundingClientRect().height : 0 };
@@ -306,12 +348,16 @@ try {
     const o = document.getElementById('pauseOverlay');
     return o && o.classList.contains('show') && /Game don pause/.test(o.textContent);
   }, 'host paused card');
-  const pausedCard = await host.page.evaluate(() => document.getElementById('pauseOverlay').textContent.replace(/\s+/g, ' ').trim());
+  const pausedCard = await evalPage(host.page, () => document.getElementById('pauseOverlay').textContent.replace(/\s+/g, ' ').trim());
   check('the paused card shows and names the proposer', /HostNgozi/.test(pausedCard), pausedCard.slice(0, 110));
-  check('the guest sees the paused state too', await guest2.page.evaluate(() => {
+  // The guest gets the same room state a beat later. Wait for that
+  // paint; do not snapshot the vote sheet the instant the host card lands.
+  await until(guest2.page, () => {
     const o = document.getElementById('pauseOverlay');
     return o && o.classList.contains('show') && /Game don pause/.test(o.textContent);
-  }));
+  }, 'guest paused card');
+  const guestPausedCard = await evalPage(guest2.page, () => document.getElementById('pauseOverlay').textContent.replace(/\s+/g, ' ').trim());
+  check('the guest sees the paused state too', /HostNgozi/.test(guestPausedCard) && /Game don pause/.test(guestPausedCard), guestPausedCard.slice(0, 110));
   await clickEl(host.page, '#pauseResumeBtn');
   await until(guest2.page, () => {
     const scrim = document.getElementById('pauseVoteScrim');
