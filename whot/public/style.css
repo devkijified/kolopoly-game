@@ -1155,3 +1155,58 @@ body[data-view='table'] .toast {
 .opponents.many .opp-fan .card { width: 27px; height: 39px; margin: 0 -7px; }
 .opponents.many .opp-name { font-size: 12.5px; }
 .opponents.many .opp-count { min-width: 22px; height: 22px; font-size: 12px; right: 0; }
+
+/* Polish v2: accordion, online list, leaderboard, pause, lobby toast */
+.accordion-head {
+  display: flex; align-items: center; width: 100%;
+  background: none; border: none; cursor: pointer; padding: 2px 0;
+  font-family: 'Fredoka', sans-serif; font-size: 20px; font-weight: 600;
+  color: var(--ink); text-align: left;
+}
+.accordion-head .chev { transition: transform .3s ease; font-size: 22px; line-height: 1; }
+.accordion-head .chev.open { transform: rotate(180deg); }
+.accordion-body {
+  display: grid; grid-template-rows: 0fr;
+  transition: grid-template-rows .35s ease;
+}
+.accordion-body.open { grid-template-rows: 1fr; }
+.accordion-inner { overflow: hidden; min-height: 0; }
+.accordion-body.open .accordion-inner { padding-top: 10px; }
+.rank-dot {
+  flex: 0 0 auto; width: 30px; height: 30px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--gold); color: var(--ink); font-weight: 700; font-size: 14px;
+  border: 2.5px solid var(--ink); box-shadow: 2px 2px 0 var(--ink);
+}
+.pause-btn { min-height: 38px; }
+.pause-waiting {
+  position: fixed; left: 50%; transform: translateX(-50%);
+  top: clamp(158px, 22.5dvh, 196px); z-index: 65;
+  background: rgba(16,32,28,.94); color: var(--cream);
+  border: 2.5px solid var(--gold); border-radius: 999px;
+  padding: 7px 16px; font-size: 13px; font-weight: 500;
+  white-space: nowrap; max-width: 94vw; overflow: hidden; text-overflow: ellipsis;
+  box-shadow: 0 8px 20px rgba(0,0,0,.45);
+}
+/* Table lobby toasts sit below the TABLE CODE card, never over it. */
+body[data-view='lobby'] #toast-root {
+  top: clamp(206px, 27dvh, 236px);
+}
+/* 8+ card hands: real side padding so the first card never clips,
+   and a gentle edge fade that does not eat the card edge. */
+.hand-scroll.scrolls {
+  padding-left: 30px;
+  padding-right: 30px;
+  margin: 0;
+  scroll-padding: 0 30px;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 14px, #000 calc(100% - 14px), transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 14px, #000 calc(100% - 14px), transparent);
+}
+.hand-scroll.fits {
+  justify-content: center;
+  overflow-x: hidden;
+  padding-left: 14px;
+  padding-right: 14px;
+}
+.table-topbar .brand small { display: none; }
+.table-topbar .top-actions { gap: 6px; }

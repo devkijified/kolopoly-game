@@ -29,7 +29,6 @@ const HOUSE = clampPercent(process.env.WHOT_HOUSE_PERCENT == null || process.env
 const ADMIN_EMAIL = cleanEmail(process.env.WHOT_ADMIN_EMAIL) || 'kijified@gmail.com';
 const TURN_MS = Math.max(3, Number(process.env.WHOT_TURN_SECONDS) || 30) * 1000;
 const RECONNECT_MS = Math.max(5, Number(process.env.WHOT_RECONNECT_SECONDS) || 120) * 1000;
-const FREE_GRACE_MS = Math.max(1, Number(process.env.WHOT_FREE_GRACE_SECONDS) || 15) * 1000;
 const BOT_DELAY_MS = Math.max(50, Number(process.env.WHOT_BOT_DELAY_MS) || 900);
 const TEST = process.env.KP_TEST === '1';
 const MAX_STAKE_NAIRA = 50000;
@@ -95,6 +94,7 @@ function jsonStore(file, fallback) {
 const namesStore = jsonStore(path.join(DATA_DIR, 'names.json'), { names: {} });
 const detailsStore = jsonStore(path.join(DATA_DIR, 'payout-details.json'), { accounts: {} });
 const roomsStore = jsonStore(path.join(DATA_DIR, 'rooms.json'), { rooms: [] });
+const leaderboardStore = jsonStore(path.join(DATA_DIR, 'leaderboard.json'), { players: {} });
 
 // Full account numbers for the house desk only, same pattern as Onile:
 // the shared payout queue keeps bank, verified name and last four; the
@@ -119,6 +119,29 @@ function bankDetailsFor(accountId) {
 const rooms = new Map(); // code -> room
 const sockets = new Map(); // code -> Set of {ws, playerId}
 const pendingNames = new Map();
+const presence = new Map(); // playerId -> Set of rec {ws, presenceId, presenceName}
+const challenges = new Map(); // id -> {id, fromId, fromName, toId, expiresAt}
+function presenceList() {
+  const out = [];
+  for (const [id, set] of presence) {
+    const rec = [...set][0];
+    if (!rec || !rec.presenceName) continue;
+    let inGame = false;
+    for (const room of rooms.values()) {
+      if (room.status === 'playing' && room.players.some((p) => p.id === id && !p.isBot)) { inGame = true; break; }
+    }
+    out.push({ id, name: rec.presenceName, inGame });
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+function broadcastPresence() {
+  const msg = { type: 'presence', players: presenceList() };
+  for (const set of presence.values()) for (const rec of set) sendTo(rec, msg);
+}
+function presenceSend(playerId, msg) {
+  const set = presence.get(playerId);
+  if (set) for (const rec of set) sendTo(rec, msg);
+}
 const adminMailOutbox = [];
 
 function newCode() {
@@ -141,6 +164,7 @@ function persistRooms() {
 function serializeRoom(room) {
   const copy = Object.assign({}, room);
   delete copy.botDueAt;
+  delete copy.pauseVote;
   return copy;
 }
 function loadRooms() {
@@ -148,8 +172,10 @@ function loadRooms() {
     if (!room || !room.code) continue;
     for (const p of room.players || []) {
       p.connected = false;
+      p.afkBot = false;
       if (room.status === 'playing' && !p.isBot) p.disconnectedAt = Date.now();
     }
+    if (room.pausedFor && !room.pauseKind) room.pauseKind = room.stakeNaira > 0 ? 'reconnect' : 'offline';
     room.botDueAt = 0;
     if (room.status === 'playing' && room.stakeNaira > 0) {
       // A restart must never crown a winner: hold the match until at
@@ -219,12 +245,23 @@ function roomView(room, viewerId) {
       eliminated: !!(room.game && (room.game.eliminated || []).includes(p.id)),
       isTurn: !!(room.game && room.status === 'playing' && engine.currentPlayerId(room.game) === p.id),
       isHost: room.hostId === p.id,
-      timeoutCount: p.timeoutCount || 0
+      timeoutCount: p.timeoutCount || 0,
+      joinedAt: p.joinedAt || null
     })),
     game,
     paused: !!room.pausedFor,
+    pauseKind: room.pausedFor ? (room.pauseKind || 'reconnect') : null,
     pauseUntil: room.pauseUntil || null,
     pausedForName: room.pausedFor ? ((playerById(room, room.pausedFor) || {}).name || 'A player') : null,
+    pauseVote: room.pauseVote ? {
+      byId: room.pauseVote.byId,
+      byName: room.pauseVote.byName,
+      mine: room.pauseVote.byId === viewerId,
+      awaitingYou: room.pauseVote.needed.includes(viewerId) && !room.pauseVote.approvals.includes(viewerId),
+      approvals: room.pauseVote.approvals.length,
+      needed: room.pauseVote.needed.length,
+      expiresAt: room.pauseVote.expiresAt
+    } : null,
     turnDeadline: room.turnDeadline || null,
     serverNow: Date.now(),
     winnerId: room.winnerId || null,
@@ -339,8 +376,37 @@ function clientIp(req) {
 }
 
 // ---- game flow ---------------------------------------------------------
+// Freeze the turn clock and remember how much was left. Kinds:
+// 'reconnect' staked pause with a forfeit deadline, 'offline' free
+// table freeze while the active player is away, 'vote' agreed pause.
+function freezeTurn(room, playerId, kind) {
+  room.pausedFor = playerId;
+  room.pauseKind = kind;
+  room.pauseUntil = kind === 'reconnect' ? Date.now() + RECONNECT_MS : null;
+  room.turnRemainingMs = room.turnDeadline
+    ? Math.max(1000, room.turnDeadline - Date.now())
+    : (room.turnRemainingMs || TURN_MS);
+  room.turnDeadline = null;
+}
+function resumeTurn(room) {
+  room.pausedFor = null;
+  room.pauseKind = null;
+  room.pauseUntil = null;
+  room.turnDeadline = Date.now() + (room.turnRemainingMs || TURN_MS);
+  room.turnRemainingMs = null;
+  room.botDueAt = Date.now() + BOT_DELAY_MS;
+}
 function setTurnClock(room) {
   if (room.status !== 'playing' || room.pausedFor) return;
+  const current = room.game ? playerById(room, engine.currentPlayerId(room.game)) : null;
+  if (current && !current.isBot && !current.connected && room.stakeNaira === 0) {
+    // Active player is offline on a free table: hold their clock
+    // exactly where it is until they reconnect.
+    room.turnDeadline = null;
+    freezeTurn(room, current.id, 'offline');
+    announce(room, 'paused', current.name + ' is offline. Their turn timer is frozen until they reconnect.', current.id);
+    return;
+  }
   room.turnDeadline = Date.now() + TURN_MS;
   room.botDueAt = Date.now() + BOT_DELAY_MS;
 }
@@ -421,10 +487,40 @@ function startGame(room) {
   persistRooms();
   broadcast(room);
 }
+function recordLeaderboard(room) {
+  if (room.leaderboardRecorded) return;
+  const humans = room.players.filter((p) => !p.isBot);
+  if (!humans.length) return;
+  room.leaderboardRecorded = true;
+  const doc = leaderboardStore.doc;
+  if (!doc.players || typeof doc.players !== 'object') doc.players = {};
+  for (const p of humans) {
+    const row = doc.players[p.id] || {
+      id: p.id, name: p.name, games: 0, wins: 0, streak: 0, bestStreak: 0, wonKobo: 0, updatedAt: 0
+    };
+    row.name = p.name;
+    row.games += 1;
+    if (p.id === room.winnerId) {
+      row.wins += 1;
+      row.streak += 1;
+      row.bestStreak = Math.max(row.bestStreak, row.streak);
+      if (room.stakeNaira > 0 && !room.stakeTestMode) row.wonKobo += room.prizeKobo || 0;
+    } else {
+      row.streak = 0;
+    }
+    row.updatedAt = Date.now();
+    doc.players[p.id] = row;
+  }
+  leaderboardStore.save();
+}
 function finishRoom(room) {
   room.status = 'finished';
   room.winnerId = room.game.winnerId;
   room.turnDeadline = null;
+  room.pauseVote = null;
+  room.pausedFor = null;
+  room.pauseKind = null;
+  room.pauseUntil = null;
   const winner = playerById(room, room.winnerId);
   audit(room, 'finish', { winnerId: room.winnerId, reason: room.game.finishReason });
   if (room.stakeNaira > 0 && winner && !winner.isBot) {
@@ -451,6 +547,7 @@ function finishRoom(room) {
   } else {
     room.prizeKobo = 0;
   }
+  recordLeaderboard(room);
   announce(room, 'finished', winner ? winner.name + ' wins the table.' : 'The match is finished.', room.winnerId);
   persistRooms();
   broadcast(room);
@@ -689,7 +786,7 @@ function createRoom(who, body) {
     stakeNaira,
     rules: engine.normalizeRules(body.rules || {}),
     rulesLocked: false,
-    players: [{ id: who.id, name: who.name, email: who.email || null, isBot: false, paid: false, connected: false, afkBot: false, timeoutCount: 0 }],
+    players: [{ id: who.id, name: who.name, email: who.email || null, isBot: false, paid: false, connected: false, afkBot: false, timeoutCount: 0, joinedAt: Date.now() }],
     game: null,
     gameKey: null,
     winnerId: null,
@@ -723,7 +820,7 @@ function joinRoom(room, who) {
   if (room.stakeNaira > 0 && !who.account) {
     return { status: 401, body: { ok: false, error: 'auth', message: 'Sign in with your email to join a staked table.' } };
   }
-  room.players.push({ id: who.id, name: who.name, email: who.email || null, isBot: false, paid: false, connected: false, afkBot: false, timeoutCount: 0 });
+  room.players.push({ id: who.id, name: who.name, email: who.email || null, isBot: false, paid: false, connected: false, afkBot: false, timeoutCount: 0, joinedAt: Date.now() });
   audit(room, 'joined', { playerId: who.id });
   persistRooms();
   broadcast(room);
@@ -751,13 +848,13 @@ function leaveRoom(room, playerId, explicit) {
       doForfeit(room, playerId, 'left-staked-match');
       return { ok: true, forfeited: true };
     }
-    player.afkBot = true;
     player.connected = false;
-    announce(room, 'afk', player.name + ' stepped away. A bot is holding the seat.', playerId);
+    player.disconnectedAt = Date.now();
+    announce(room, 'away', player.name + ' stepped away. The seat stays theirs.', playerId);
     setTurnClock(room);
     persistRooms();
     broadcast(room);
-    return { ok: true, afkBot: true };
+    return { ok: true };
   }
   return { ok: true };
 }
@@ -788,6 +885,11 @@ function rematch(room, playerId) {
   room.rulesLocked = false;
   room.adminMailed = false;
   room.adminMail = null;
+  room.leaderboardRecorded = false;
+  room.pausedFor = null;
+  room.pauseKind = null;
+  room.pauseUntil = null;
+  room.pauseVote = null;
   room.testClaimed = false;
   room.testPaid = false;
   room.stakeTestMode = false;
@@ -933,6 +1035,17 @@ const server = http.createServer((req, res) => {
       const made = createRoom(who, body);
       json(res, made.status, made.body);
     });
+    return;
+  }
+  if (pathname === '/api/leaderboard' && req.method === 'GET') {
+    const players = Object.values(leaderboardStore.doc.players || {})
+      .sort((a, b) => (b.wins - a.wins) || (b.wonKobo - a.wonKobo) || (a.games - b.games))
+      .slice(0, 20)
+      .map((r) => ({
+        id: r.id, name: r.name, games: r.games, wins: r.wins,
+        streak: r.streak, bestStreak: r.bestStreak, wonKobo: r.wonKobo
+      }));
+    json(res, 200, { ok: true, players });
     return;
   }
   const joinRoute = pathname.match(/^\/api\/rooms\/([A-Za-z0-9]+)\/join$/);
@@ -1231,6 +1344,67 @@ wss.on('connection', (ws) => {
   ws.on('message', (raw) => {
     let msg;
     try { msg = JSON.parse(String(raw)); } catch (e) { return; }
+    if (msg.type === 'presence') {
+      const who = identity({ headers: {} }, msg);
+      if (!who) { sendTo(rec, { type: 'error', message: 'Enter your name first.' }); return; }
+      clearTimeout(helloTimer);
+      if (rec.presenceId && rec.presenceId !== who.id) {
+        const old = presence.get(rec.presenceId);
+        if (old) { old.delete(rec); if (!old.size) presence.delete(rec.presenceId); }
+      }
+      rec.presenceId = who.id;
+      rec.presenceName = who.name || '';
+      if (!presence.has(who.id)) presence.set(who.id, new Set());
+      presence.get(who.id).add(rec);
+      sendTo(rec, { type: 'presence', players: presenceList(), youId: who.id });
+      broadcastPresence();
+      return;
+    }
+    if (rec.presenceId && !rec.room) {
+      if (msg.type === 'challenge') {
+        const targetId = String(msg.targetId || '');
+        const meName = rec.presenceName;
+        if (!meName) { sendTo(rec, { type: 'error', message: 'Enter your name first.' }); return; }
+        if (!targetId || targetId === rec.presenceId || !presence.has(targetId)) {
+          sendTo(rec, { type: 'error', message: 'That player is not online now.' });
+          return;
+        }
+        const target = presenceList().find((p) => p.id === targetId);
+        if (!target || target.inGame) { sendTo(rec, { type: 'error', message: 'That player is in a game now.' }); return; }
+        if (!allow('challenge:' + rec.presenceId, 10, 5 * 60 * 1000)) {
+          sendTo(rec, { type: 'error', message: 'Too many challenges. Wait a bit.' });
+          return;
+        }
+        const id = crypto.randomBytes(6).toString('hex');
+        challenges.set(id, { id, fromId: rec.presenceId, fromName: meName, toId: targetId, expiresAt: Date.now() + 30000 });
+        presenceSend(targetId, { type: 'challenge_incoming', id, fromName: meName, stakeNaira: 0 });
+        sendTo(rec, { type: 'challenge_sent', id, toName: target.name });
+        return;
+      }
+      if (msg.type === 'challenge_accept' || msg.type === 'challenge_decline') {
+        const ch = challenges.get(String(msg.id || ''));
+        if (!ch || ch.toId !== rec.presenceId) { sendTo(rec, { type: 'error', message: 'That challenge is no longer open.' }); return; }
+        challenges.delete(ch.id);
+        if (msg.type === 'challenge_decline' || Date.now() > ch.expiresAt) {
+          presenceSend(ch.fromId, { type: 'challenge_declined', byName: rec.presenceName || 'That player' });
+          return;
+        }
+        const hostRec = [...(presence.get(ch.fromId) || [])][0];
+        if (!hostRec) { sendTo(rec, { type: 'error', message: 'The challenger went offline.' }); return; }
+        const host = { id: ch.fromId, name: ch.fromName, email: null, account: !String(ch.fromId).startsWith('g_') };
+        const guest = { id: rec.presenceId, name: rec.presenceName, email: null, account: !String(rec.presenceId).startsWith('g_') };
+        const made = createRoom(host, { stakeNaira: 0, maxPlayers: 2, isPrivate: true, rules: { mode: 'standard' } });
+        if (!made.room) { sendTo(rec, { type: 'error', message: 'The table could not be created.' }); return; }
+        const joined = joinRoom(made.room, guest);
+        if (joined.status !== 200) { sendTo(rec, { type: 'error', message: joined.body.message }); return; }
+        presenceSend(ch.fromId, { type: 'challenge_accepted', code: made.room.code });
+        sendTo(rec, { type: 'challenge_accepted', code: made.room.code });
+        broadcastPresence();
+        return;
+      }
+      sendTo(rec, { type: 'error', message: 'Unknown message.' });
+      return;
+    }
     if (!rec.room) {
       if (msg.type !== 'hello') { sendTo(rec, { type: 'error', message: 'Say hello first.' }); return; }
       clearTimeout(helloTimer);
@@ -1252,26 +1426,24 @@ wss.on('connection', (ws) => {
         announce(room, 'reclaim', player.name + ' is back and holding the seat again.', player.id);
       }
       room.bootHold = false;
-      if (room.pausedFor === who.id) {
-        room.pausedFor = null;
-        room.pauseUntil = null;
-        room.turnDeadline = Date.now() + (room.turnRemainingMs || TURN_MS);
-        room.turnRemainingMs = null;
-        room.botDueAt = Date.now() + BOT_DELAY_MS;
+      if (room.pausedFor === who.id && room.pauseKind !== 'vote') {
+        resumeTurn(room);
         announce(room, 'resumed', player.name + ' reconnected. The match continues.', player.id);
       }
-      if (room.status === 'playing' && room.stakeNaira > 0 && !room.pausedFor && room.game) {
-        const away = room.players.find((pl) => !pl.isBot && !pl.connected && !(room.game.eliminated || []).includes(pl.id));
-        if (away) {
-          room.pausedFor = away.id;
-          room.pauseUntil = Date.now() + RECONNECT_MS;
-          room.turnRemainingMs = room.turnDeadline ? Math.max(3000, room.turnDeadline - Date.now()) : TURN_MS;
-          room.turnDeadline = null;
-          announce(room, 'paused', away.name + ' is still away. The match is paused for reconnect.', away.id);
+      if (room.status === 'playing' && !room.pausedFor && room.game) {
+        if (room.stakeNaira > 0) {
+          const away = room.players.find((pl) => !pl.isBot && !pl.connected && !(room.game.eliminated || []).includes(pl.id));
+          if (away) {
+            freezeTurn(room, away.id, 'reconnect');
+            announce(room, 'paused', away.name + ' is still away. The match is paused for reconnect.', away.id);
+          }
+        } else {
+          setTurnClock(room);
         }
       }
       audit(room, 'connected', { playerId: who.id });
       persistRooms();
+      broadcastPresence();
       sendTo(rec, { type: 'room', room: roomView(room, who.id) });
       broadcast(room);
       return;
@@ -1311,7 +1483,7 @@ wss.on('connection', (ws) => {
       }
       case 'play': {
         if (room.status !== 'playing' || !room.game) { fail('The match is not running.'); break; }
-        if (room.pausedFor) { fail('The match is paused while a player reconnects.'); break; }
+        if (room.pausedFor) { fail('The match is paused.'); break; }
         const player = playerById(room, playerId);
         if (player && player.afkBot) player.afkBot = false;
         const out = doPlay(room, playerId, String(msg.cardId || ''), msg.calledShape ? String(msg.calledShape) : null);
@@ -1320,11 +1492,68 @@ wss.on('connection', (ws) => {
       }
       case 'draw': {
         if (room.status !== 'playing' || !room.game) { fail('The match is not running.'); break; }
-        if (room.pausedFor) { fail('The match is paused while a player reconnects.'); break; }
+        if (room.pausedFor) { fail('The match is paused.'); break; }
         const player = playerById(room, playerId);
         if (player && player.afkBot) player.afkBot = false;
         const out = doDraw(room, playerId);
         if (!out.ok) fail(out.message || 'You cannot pick from the Market now.');
+        break;
+      }
+      case 'pause_request': {
+        if (room.status !== 'playing' || !room.game) { fail('The match is not running.'); break; }
+        if (room.pausedFor) { fail('The match is already paused.'); break; }
+        if (room.pauseVote) { fail('A pause request is already open.'); break; }
+        const requester = playerById(room, playerId);
+        const others = room.players.filter((p) => !p.isBot && p.id !== playerId && p.connected &&
+          !(room.game.eliminated || []).includes(p.id));
+        if (!others.length) {
+          freezeTurn(room, playerId, 'vote');
+          announce(room, 'paused', 'Game paused by ' + (requester ? requester.name : 'a player') + '.', playerId);
+          persistRooms();
+          broadcast(room);
+          break;
+        }
+        room.pauseVote = {
+          byId: playerId,
+          byName: requester ? requester.name : 'A player',
+          needed: others.map((p) => p.id),
+          approvals: [],
+          expiresAt: Date.now() + 20000
+        };
+        announce(room, 'pause-request', room.pauseVote.byName + ' wants to pause the game.', playerId);
+        persistRooms();
+        broadcast(room);
+        break;
+      }
+      case 'pause_vote': {
+        const vote = room.pauseVote;
+        if (!vote) { fail('No pause request is open.'); break; }
+        if (!vote.needed.includes(playerId)) { fail('This pause request is not waiting on you.'); break; }
+        if (msg.approve !== true) {
+          room.pauseVote = null;
+          announce(room, 'pause-declined', 'Pause declined. Keep playing.', playerId);
+          persistRooms();
+          broadcast(room);
+          break;
+        }
+        if (!vote.approvals.includes(playerId)) vote.approvals.push(playerId);
+        if (vote.approvals.length >= vote.needed.length) {
+          const byId = vote.byId;
+          const byName = vote.byName;
+          room.pauseVote = null;
+          freezeTurn(room, byId, 'vote');
+          announce(room, 'paused', 'Game paused. ' + byName + ' asked for the break.', byId);
+        }
+        persistRooms();
+        broadcast(room);
+        break;
+      }
+      case 'resume': {
+        if (!room.pausedFor || room.pauseKind !== 'vote') { fail('The game is not on an agreed pause.'); break; }
+        resumeTurn(room);
+        announce(room, 'resumed', 'Game resumed. Good luck.', playerId);
+        persistRooms();
+        broadcast(room);
         break;
       }
       case 'reclaim': {
@@ -1370,6 +1599,11 @@ wss.on('connection', (ws) => {
   });
   ws.on('close', () => {
     clearTimeout(helloTimer);
+    if (rec.presenceId) {
+      const set = presence.get(rec.presenceId);
+      if (set) { set.delete(rec); if (!set.size) presence.delete(rec.presenceId); }
+      broadcastPresence();
+    }
     const room = rec.room;
     if (!room) return;
     const set = sockets.get(room.code);
@@ -1381,14 +1615,17 @@ wss.on('connection', (ws) => {
     player.connected = false;
     player.disconnectedAt = Date.now();
     audit(room, 'disconnected', { playerId: rec.playerId, status: room.status });
-    if (room.status === 'playing' && room.stakeNaira > 0 && !room.pausedFor) {
-      room.pausedFor = rec.playerId;
-      room.pauseUntil = Date.now() + RECONNECT_MS;
-      room.turnRemainingMs = room.turnDeadline ? Math.max(3000, room.turnDeadline - Date.now()) : TURN_MS;
-      room.turnDeadline = null;
-      announce(room, 'paused', player.name + ' disconnected. The match is paused for reconnect.', rec.playerId);
-    } else if (room.status === 'playing') {
-      announce(room, 'away', player.name + ' disconnected. A bot will hold the seat shortly.', rec.playerId);
+    if (room.status === 'playing' && !room.pausedFor && room.game) {
+      const isCurrent = engine.currentPlayerId(room.game) === rec.playerId;
+      if (room.stakeNaira > 0) {
+        freezeTurn(room, rec.playerId, 'reconnect');
+        announce(room, 'paused', player.name + ' disconnected. The match is paused for reconnect.', rec.playerId);
+      } else if (isCurrent) {
+        freezeTurn(room, rec.playerId, 'offline');
+        announce(room, 'paused', player.name + ' disconnected. Their turn timer is frozen until they reconnect.', rec.playerId);
+      } else {
+        announce(room, 'away', player.name + ' disconnected.', rec.playerId);
+      }
     }
     persistRooms();
     broadcast(room);
@@ -1410,7 +1647,15 @@ function tickRoom(room) {
     return;
   }
   if (room.status !== 'playing' || !room.game || room.game.finished) return;
+  if (room.pauseVote && now > room.pauseVote.expiresAt) {
+    const byName = room.pauseVote.byName;
+    room.pauseVote = null;
+    announce(room, 'pause-declined', 'Pause request from ' + byName + ' timed out. Keep playing.', null);
+    persistRooms();
+    broadcast(room);
+  }
   if (room.pausedFor) {
+    if (room.pauseKind === 'vote' || room.pauseKind === 'offline') return;
     if (room.bootHold) {
       if (!room.pauseUntil || now > room.pauseUntil) {
         room.pauseUntil = now + RECONNECT_MS;
@@ -1426,13 +1671,11 @@ function tickRoom(room) {
       announce(room, 'forfeit', ((playerById(room, gone) || {}).name || 'A player') + ' did not reconnect in time.', gone);
       doForfeit(room, gone, 'reconnect-timeout');
       // Another staked player still away: pause again for them.
-      if (room.status === 'playing') {
+      if (room.status === 'playing' && room.stakeNaira > 0) {
         const away = room.players.find((p) => !p.isBot && !p.connected && !(room.game.eliminated || []).includes(p.id));
         if (away) {
-          room.pausedFor = away.id;
-          room.pauseUntil = now + RECONNECT_MS;
           room.turnRemainingMs = TURN_MS;
-          room.turnDeadline = null;
+          freezeTurn(room, away.id, 'reconnect');
           persistRooms();
           broadcast(room);
         }
@@ -1440,22 +1683,19 @@ function tickRoom(room) {
     }
     return;
   }
-  // Free tables: a disconnected seat goes to a bot after the grace.
-  if (room.stakeNaira === 0) {
-    let changed = false;
-    for (const p of room.players) {
-      if (!p.isBot && !p.connected && !p.afkBot && p.disconnectedAt && now - p.disconnectedAt > FREE_GRACE_MS) {
-        p.afkBot = true;
-        changed = true;
-        announce(room, 'afk', 'A bot is now holding ' + p.name + ' seat. Reconnect to take it back.', p.id);
-      }
-    }
-    if (changed) { setTurnClock(room); persistRooms(); broadcast(room); }
-  }
+  // Automatic AFK bot takeover is off: human seats stay human, and an
+  // offline active player's clock is frozen instead (see setTurnClock).
   const currentId = engine.currentPlayerId(room.game);
   const current = playerById(room, currentId);
   if (!current) return;
-  const botControlled = current.isBot || (room.stakeNaira === 0 && current.afkBot);
+  if (!current.isBot && !current.connected && room.stakeNaira === 0) {
+    freezeTurn(room, currentId, 'offline');
+    announce(room, 'paused', current.name + ' is offline. Their turn timer is frozen until they reconnect.', currentId);
+    persistRooms();
+    broadcast(room);
+    return;
+  }
+  const botControlled = current.isBot;
   if (botControlled) {
     if (room.botDueAt && now < room.botDueAt) return;
     const move = bot.chooseMove(room.game, currentId);
@@ -1469,12 +1709,9 @@ function tickRoom(room) {
   }
   if (room.turnDeadline && now > room.turnDeadline) {
     if (room.stakeNaira === 0) {
-      current.afkBot = true;
-      audit(room, 'afk-timeout', { playerId: currentId });
-      announce(room, 'afk', current.name + ' took too long. A bot is holding the seat. Tap Reclaim seat to take it back.', currentId);
-      room.botDueAt = now;
-      persistRooms();
-      broadcast(room);
+      audit(room, 'turn-timeout', { playerId: currentId });
+      announce(room, 'timeout', current.name + ' ran out of time and picks from the Market.', currentId);
+      doDraw(room, currentId);
     } else {
       current.timeoutCount = (current.timeoutCount || 0) + 1;
       audit(room, 'turn-timeout', { playerId: currentId, count: current.timeoutCount });
