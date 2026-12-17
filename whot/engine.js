@@ -24,15 +24,18 @@ function isActionCard(card) {
   return !!card && ACTION_VALUES.includes(card.value);
 }
 
-function buildDeck() {
+function buildDeck(rules) {
   const deck = [];
   for (const shape of SHAPES) {
     for (const value of DECK_VALUES[shape]) {
       deck.push({ id: shape + '-' + value, shape, value });
     }
   }
-  for (let i = 1; i <= WHOT_COUNT; i++) {
-    deck.push({ id: 'whot-20-' + i, shape: 'whot', value: 20 });
+  // Custom rule No Whot 20 deals a 49 card deck with no wild cards.
+  if (!(rules && rules.noWhot20 === true)) {
+    for (let i = 1; i <= WHOT_COUNT; i++) {
+      deck.push({ id: 'whot-20-' + i, shape: 'whot', value: 20 });
+    }
   }
   return deck;
 }
@@ -45,13 +48,14 @@ function normalizeRules(input) {
   const toggles = {
     noPick3: src.noPick3 === true,
     noBlockPick2: src.noBlockPick2 === true,
-    eightHoldOn: src.eightHoldOn === true
+    eightHoldOn: src.eightHoldOn === true,
+    noWhot20: src.noWhot20 === true
   };
   let mode = 'standard';
   if (src.mode === 'custom') mode = 'custom';
-  else if (src.mode == null && (toggles.noPick3 || toggles.noBlockPick2 || toggles.eightHoldOn)) mode = 'custom';
+  else if (src.mode == null && (toggles.noPick3 || toggles.noBlockPick2 || toggles.eightHoldOn || toggles.noWhot20)) mode = 'custom';
   if (mode === 'standard') {
-    return { mode, noPick3: false, noBlockPick2: false, eightHoldOn: false };
+    return { mode, noPick3: false, noBlockPick2: false, eightHoldOn: false, noWhot20: false };
   }
   return { mode, ...toggles };
 }
@@ -100,11 +104,13 @@ function createGame(opts) {
     throw new Error('Whot player ids must be unique.');
   }
   const rng = typeof options.rng === 'function' ? options.rng : Math.random;
+  const rules = normalizeRules(options.rules);
   let pile;
   if (Array.isArray(options.deck)) {
     pile = options.deck.map(copyCard);
+    if (rules.noWhot20) pile = pile.filter((card) => card.shape !== 'whot' && card.value !== 20);
   } else {
-    pile = shuffle(buildDeck(), rng);
+    pile = shuffle(buildDeck(rules), rng);
   }
   if (pile.length < playerIds.length * 5 + 1) {
     throw new Error('Not enough cards to deal this Whot game.');
@@ -121,7 +127,7 @@ function createGame(opts) {
 
   const state = {
     playerIds,
-    rules: normalizeRules(options.rules),
+    rules,
     hands,
     market: pile,
     discard: [starting],

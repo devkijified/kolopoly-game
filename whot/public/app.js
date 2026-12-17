@@ -97,7 +97,7 @@ const state = {
   create: {
     staked: false, stake: 500, customStake: '', maxPlayers: 4,
     isPrivate: false, mode: 'standard',
-    noPick3: false, noBlockPick2: false, eightHoldOn: false,
+    noPick3: false, noBlockPick2: false, eightHoldOn: false, noWhot20: false,
   },
   auth: { step: 'form', email: '', devCode: '', error: '', busy: false },
   joinBusy: false,
@@ -179,12 +179,12 @@ function callout(text) {
 /* ---------------- Toasts ---------------- */
 function toast(text, big) {
   const root = $('#toast-root');
+  root.innerHTML = '';
   const el = document.createElement('div');
   el.className = 'toast' + (big ? ' big' : '');
   el.textContent = text;
   root.appendChild(el);
   setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 320); }, big ? 2600 : 3400);
-  while (root.children.length > 3) root.firstChild.remove();
 }
 
 /* ---------------- API ---------------- */
@@ -234,6 +234,7 @@ function ruleChipsHtml(rules, small) {
   if (rules.noPick3) chips.push('<span class="chip">No Pick 3</span>');
   if (rules.noBlockPick2) chips.push('<span class="chip">No blocking Pick 2</span>');
   if (rules.eightHoldOn) chips.push('<span class="chip">8 and 1 are Hold On</span>');
+  if (rules.noWhot20) chips.push('<span class="chip">No Whot 20</span>');
   if (chips.length === 1) chips.push('<span class="chip">Same as Standard</span>');
   return '<div class="chip-row' + (small ? ' table-rules' : '') + '">' + chips.join('') + '</div>';
 }
@@ -242,6 +243,7 @@ const RULE_TOGGLES = [
   { key: 'noPick3', title: 'No Pick 3 (5 is a normal card)', sub: 'Playing 5 does not make the next player pick 3.' },
   { key: 'noBlockPick2', title: 'No blocking Pick 2', sub: 'If you are hit with 2, you must pick 2 from Market. You cannot block with your own 2.' },
   { key: 'eightHoldOn', title: '8 and 1 are Hold On', sub: 'Both 8 and 1 let you play again at once. 8 does not suspend anyone.' },
+  { key: 'noWhot20', title: 'No Whot 20', sub: 'Deal a 49-card deck with no Whot 20 wild cards.' },
 ];
 function toggleRowHtml(t, on, action) {
   return '<button type="button" class="toggle-row" role="switch" aria-checked="' + (on ? 'true' : 'false') + '" ' +
@@ -1044,6 +1046,7 @@ async function createRoom() {
           noPick3: c.mode === 'custom' && c.noPick3,
           noBlockPick2: c.mode === 'custom' && c.noBlockPick2,
           eightHoldOn: c.mode === 'custom' && c.eightHoldOn,
+          noWhot20: c.mode === 'custom' && c.noWhot20,
         },
       },
     });
@@ -1487,7 +1490,7 @@ function startDemo() {
     Object.assign(state.create, {
       staked: true, stake: 500, customStake: '', maxPlayers: 4,
       isPrivate: false, mode: 'custom',
-      noPick3: true, noBlockPick2: true, eightHoldOn: true,
+      noPick3: true, noBlockPick2: true, eightHoldOn: true, noWhot20: true,
     });
     openSheet(createSheetHtml());
     bindCustomStake();

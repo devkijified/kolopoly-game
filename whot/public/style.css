@@ -950,7 +950,7 @@ input::placeholder { color: #9db0a8; font-weight: 400; }
     0 14px 24px rgba(0,0,0,.5),
     0 0 22px rgba(255,184,0,.8);
 }
-.hand-card.dim { opacity: .74; }
+.hand-card.dim { filter: brightness(0.86); }
 .hand-card:active.playable { transform: translateY(calc(var(--arc, 0px) - 9px)) rotate(var(--rot, 0deg)) scale(.97); }
 .hand-card:focus-visible { z-index: 40 !important; }
 .hand-card.deal-in { animation: deal-in .42s cubic-bezier(.2,1.15,.4,1) both; }
@@ -1040,8 +1040,16 @@ input::placeholder { color: #9db0a8; font-weight: 400; }
   padding: 0 16px;
 }
 body[data-view='table'] #toast-root {
-  top: auto;
-  bottom: clamp(330px, 40dvh, 356px);
+  top: clamp(158px, 22.5dvh, 196px);
+  bottom: auto;
+}
+body[data-view='table'] .toast {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 94vw;
+  padding: 5px 13px;
+  font-size: 12.5px;
 }
 .toast {
   background: rgba(16,32,28,.94); color: var(--cream);
@@ -1115,7 +1123,6 @@ body[data-view='table'] #toast-root {
 
 /* Short phones: keep the whole table on one screen */
 @media (max-height: 700px) {
-  body[data-view='table'] #toast-root { top: 166px; bottom: auto; }
   .table-topbar { margin-bottom: 2px; }
   .opp { padding-top: 4px; padding-bottom: 3px; }
   .opp-fan { height: 42px; }

@@ -136,6 +136,15 @@ if printf '%s\n' "$CHANGED" | grep -Eq '^(whot/|auth\.js$|mailer\.js$|paystack\.
 fi
 ```
 
+Kolopoly's own restart check must skip both service folders, so a
+Whot-only or Onile-only merge never restarts live Kolopoly tables:
+
+```bash
+if [ -n "$CHANGED" ] && printf '%s\n' "$CHANGED" | grep -qvE '^(onile/|whot/)'; then
+  systemctl restart kolopoly
+fi
+```
+
 If the script already computes a changed-file list for Kolopoly and
 Onile, reuse that list in the `grep` instead of adding a second one.
 A Whot-only merge must not restart Kolopoly or Onile, and a

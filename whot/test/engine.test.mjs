@@ -90,17 +90,36 @@ test('deck is the standard 54 with per-shape counts and 5 whots', () => {
 });
 
 test('normalizeRules: standard forces toggles off, custom keeps them', () => {
-  assert.deepEqual(normalizeRules(null), { mode: 'standard', noPick3: false, noBlockPick2: false, eightHoldOn: false });
+  assert.deepEqual(normalizeRules(null), { mode: 'standard', noPick3: false, noBlockPick2: false, eightHoldOn: false, noWhot20: false });
   assert.deepEqual(
-    normalizeRules({ mode: 'standard', noPick3: true, noBlockPick2: true, eightHoldOn: true }),
-    { mode: 'standard', noPick3: false, noBlockPick2: false, eightHoldOn: false }
+    normalizeRules({ mode: 'standard', noPick3: true, noBlockPick2: true, eightHoldOn: true, noWhot20: true }),
+    { mode: 'standard', noPick3: false, noBlockPick2: false, eightHoldOn: false, noWhot20: false }
   );
   assert.deepEqual(
     normalizeRules({ mode: 'custom', noPick3: true, eightHoldOn: true }),
-    { mode: 'custom', noPick3: true, noBlockPick2: false, eightHoldOn: true }
+    { mode: 'custom', noPick3: true, noBlockPick2: false, eightHoldOn: true, noWhot20: false }
   );
   assert.equal(normalizeRules({ noPick3: true }).mode, 'custom');
+  assert.equal(normalizeRules({ noWhot20: true }).mode, 'custom');
   assert.equal(normalizeRules({ mode: 'custom' }).noPick3, false);
+});
+
+test('noWhot20: 49 card deck with zero Whot 20 cards', () => {
+  const rules = normalizeRules({ mode: 'custom', noWhot20: true });
+  assert.equal(rules.noWhot20, true);
+  const deck = buildDeck(rules);
+  assert.equal(deck.length, 49);
+  assert.equal(deck.filter((c) => c.shape === 'whot' || c.value === 20).length, 0);
+  assert.equal(new Set(deck.map((c) => c.id)).size, 49);
+  // Standard deck is untouched.
+  assert.equal(buildDeck().length, 54);
+  assert.equal(buildDeck(normalizeRules({ mode: 'standard', noWhot20: true })).length, 54);
+  // A dealt game holds 49 cards in total and no wild card anywhere.
+  const game = createGame({ playerIds: ['a', 'b', 'c', 'd', 'e', 'f'], rules, rng: seededRng(7) });
+  const all = Object.values(game.hands).flat().concat(game.market, game.discard);
+  assert.equal(all.length, 49);
+  assert.equal(all.filter((c) => c.shape === 'whot' || c.value === 20).length, 0);
+  assert.equal(game.rules.noWhot20, true);
 });
 
 test('handValue: star counts double, whot counts 20', () => {
