@@ -1,0 +1,1520 @@
+'use strict';
+// Whot HTTP + WebSocket service. A separate process from Kolopoly and
+// Onile, on its own port with its own data directory. Sign-in, mail,
+// Paystack and the payout queue are the same shared modules the game
+// uses, so one email is one account everywhere. The engine is
+// server-authoritative: clients send moves, never state, and no
+// payload ever carries another player's hand. Secrets stay in the
+// environment.
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { WebSocketServer } = require('ws');
+const { createAuth } = require('../auth');
+const { createMailer } = require('../mailer');
+const { createPaystack, createPaymentStore } = require('../paystack');
+const { createPayProvider } = require('../pay-provider');
+const { createPayouts } = require('../payouts');
+const engine = require('./engine');
+const bot = require('./bot');
+
+const PUBLIC = path.join(__dirname, 'public');
+const FONT_DIR = path.join(__dirname, '..', 'public', 'fonts');
+const DATA_DIR = process.env.WHOT_DATA_DIR || path.join(__dirname, '..', 'data', 'whot');
+const PORT = Number(process.env.PORT) || 4380;
+const HOST = process.env.WHOT_HOST || '0.0.0.0';
+const PUBLIC_URL = String(process.env.WHOT_PUBLIC_URL || 'https://whot.kolopoly.fun').replace(/\/+$/, '');
+const HOUSE = clampPercent(process.env.WHOT_HOUSE_PERCENT == null || process.env.WHOT_HOUSE_PERCENT === '' ? 10 : process.env.WHOT_HOUSE_PERCENT);
+const ADMIN_EMAIL = cleanEmail(process.env.WHOT_ADMIN_EMAIL) || 'kijified@gmail.com';
+const TURN_MS = Math.max(3, Number(process.env.WHOT_TURN_SECONDS) || 30) * 1000;
+const RECONNECT_MS = Math.max(5, Number(process.env.WHOT_RECONNECT_SECONDS) || 120) * 1000;
+const FREE_GRACE_MS = Math.max(1, Number(process.env.WHOT_FREE_GRACE_SECONDS) || 15) * 1000;
+const BOT_DELAY_MS = Math.max(50, Number(process.env.WHOT_BOT_DELAY_MS) || 900);
+const TEST = process.env.KP_TEST === '1';
+const MAX_STAKE_NAIRA = 50000;
+const MIN_STAKE_NAIRA = 100;
+const BOT_NAMES = ['Ada Bot', 'Tunde Bot', 'Funmi Bot', 'Chidi Bot', 'Bola Bot'];
+
+function clampPercent(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 10;
+  return Math.min(50, Math.max(0, Math.round(n)));
+}
+function cleanEmail(v) {
+  const s = String(v == null ? '' : v).trim().toLowerCase();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(s) && s.length <= 120 ? s : null;
+}
+function displayName(v) {
+  const t = String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+  if (t.length < 2 || t.length > 40 || /[\u0000-\u001f]/.test(t)) return null;
+  return t;
+}
+function naira(kobo) {
+  const whole = Math.floor(Math.abs(Math.round(Number(kobo) || 0)) / 100);
+  return '₦' + String(whole).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+const auth = createAuth({});
+const mailer = createMailer({});
+if (auth.ephemeral) console.log('Whot sign-in uses a boot secret. Set KP_AUTH_SECRET so a Kolopoly account is the same person here.');
+if (mailer.testMode) console.log('Sign-in mail uses the test transport. Set RESEND_API_KEY to send real codes.');
+
+const paystack = createPaystack({});
+const payMode = ['test', 'redirect', 'off'].includes(process.env.WHOT_PAY_MODE)
+  ? process.env.WHOT_PAY_MODE
+  : (TEST ? 'test' : (paystack.enabled ? 'redirect' : 'off'));
+const payProvider = createPayProvider({ mode: payMode, delayMs: 60 });
+const payments = createPaymentStore({ file: path.join(DATA_DIR, 'payments.json') });
+const payouts = createPayouts({
+  file: path.join(DATA_DIR, 'payouts.json'),
+  paystack,
+  payments,
+  mode: process.env.KP_PAYOUT_MODE || 'manual'
+});
+
+// ---- small JSON stores in the Whot data dir ---------------------------
+function jsonStore(file, fallback) {
+  let doc = fallback;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (parsed && typeof parsed === 'object') doc = parsed;
+  } catch (e) { /* first boot */ }
+  return {
+    get doc() { return doc; },
+    save() {
+      try {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        const tmp = file + '.tmp';
+        fs.writeFileSync(tmp, JSON.stringify(doc));
+        fs.renameSync(tmp, file);
+      } catch (e) { console.log('Whot store could not be saved: ' + path.basename(file)); }
+    }
+  };
+}
+const namesStore = jsonStore(path.join(DATA_DIR, 'names.json'), { names: {} });
+const detailsStore = jsonStore(path.join(DATA_DIR, 'payout-details.json'), { accounts: {} });
+const roomsStore = jsonStore(path.join(DATA_DIR, 'rooms.json'), { rooms: [] });
+
+// Full account numbers for the house desk only, same pattern as Onile:
+// the shared payout queue keeps bank, verified name and last four; the
+// full number lives here and the admin API is the only reader.
+function rememberBank(accountId, bank) {
+  const accountNumber = String((bank && bank.accountNumber) || '').replace(/\s+/g, '');
+  if (!accountId || !/^\d{10}$/.test(accountNumber)) return;
+  detailsStore.doc.accounts[accountId] = {
+    bankName: String(bank.bankName || '').slice(0, 80),
+    accountName: String(bank.accountName || '').slice(0, 80),
+    accountNumber,
+    at: Date.now()
+  };
+  detailsStore.save();
+}
+function bankDetailsFor(accountId) {
+  const row = detailsStore.doc.accounts[String(accountId || '')];
+  return row && /^\d{10}$/.test(row.accountNumber || '') ? row : null;
+}
+
+// ---- rooms -------------------------------------------------------------
+const rooms = new Map(); // code -> room
+const sockets = new Map(); // code -> Set of {ws, playerId}
+const pendingNames = new Map();
+const adminMailOutbox = [];
+
+function newCode() {
+  const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  for (let tries = 0; tries < 50; tries++) {
+    let code = '';
+    for (let i = 0; i < 6; i++) code += alphabet[crypto.randomInt(alphabet.length)];
+    if (!rooms.has(code)) return code;
+  }
+  return crypto.randomBytes(4).toString('hex').toUpperCase();
+}
+function audit(room, kind, detail) {
+  room.audit.push(Object.assign({ at: Date.now(), kind }, detail || {}));
+  if (room.audit.length > 200) room.audit = room.audit.slice(-200);
+}
+function persistRooms() {
+  roomsStore.doc.rooms = [...rooms.values()].map(serializeRoom);
+  roomsStore.save();
+}
+function serializeRoom(room) {
+  const copy = Object.assign({}, room);
+  delete copy.botDueAt;
+  return copy;
+}
+function loadRooms() {
+  for (const room of roomsStore.doc.rooms || []) {
+    if (!room || !room.code) continue;
+    for (const p of room.players || []) {
+      p.connected = false;
+      if (room.status === 'playing' && !p.isBot) p.disconnectedAt = Date.now();
+    }
+    room.botDueAt = 0;
+    if (room.status === 'playing' && room.stakeNaira > 0) {
+      // A restart must never crown a winner: hold the match until at
+      // least one player is back, then run the normal countdown.
+      room.bootHold = true;
+      if (!room.pausedFor) {
+        const away = (room.players || []).find((pl) => !pl.isBot);
+        if (away) room.pausedFor = away.id;
+      }
+      if (room.pausedFor) {
+        room.pauseUntil = Date.now() + RECONNECT_MS;
+        room.turnRemainingMs = room.turnRemainingMs || TURN_MS;
+        room.turnDeadline = null;
+      }
+    }
+    rooms.set(room.code, room);
+  }
+}
+loadRooms();
+
+function stakeKobo(room) { return room.stakeNaira * 100; }
+function paidHumans(room) { return room.players.filter((p) => !p.isBot && p.paid); }
+function moneyView(room) {
+  const expected = Math.min(room.maxPlayers, Math.max(2, paidHumans(room).length, room.players.filter((p) => !p.isBot).length));
+  const potKobo = room.stakeNaira > 0 ? stakeKobo(room) * expected : 0;
+  const houseKobo = Math.round(potKobo * HOUSE / 100);
+  return { potKobo, houseKobo, prizeKobo: potKobo - houseKobo };
+}
+function playerById(room, id) { return room.players.find((p) => p.id === id) || null; }
+
+function roomView(room, viewerId) {
+  const money = moneyView(room);
+  const game = room.game ? engine.publicState(room.game, viewerId) : null;
+  if (game) game.lastEvent = room.lastEvent || null;
+  const winner = room.winnerId ? playerById(room, room.winnerId) : null;
+  let bank = null;
+  let payoutStatus = null;
+  if (viewerId && !String(viewerId).startsWith('g_')) {
+    const mine = payouts.mine(viewerId);
+    bank = mine.bank ? { bankName: mine.bank.bankName, accountName: mine.bank.accountName, last4: mine.bank.last4 } : null;
+    const row = (mine.payouts || []).find((p) => p.gameKey === room.gameKey);
+    payoutStatus = row ? row.status : null;
+  }
+  return {
+    code: room.code,
+    status: room.status,
+    hostId: room.hostId,
+    youId: viewerId || null,
+    isPrivate: !!room.isPrivate,
+    maxPlayers: room.maxPlayers,
+    stakeNaira: room.stakeNaira,
+    potKobo: money.potKobo,
+    housePercent: HOUSE,
+    houseKobo: money.houseKobo,
+    prizeKobo: room.prizeKobo != null ? room.prizeKobo : money.prizeKobo,
+    rules: room.rules,
+    rulesLocked: !!room.rulesLocked,
+    players: room.players.map((p) => ({
+      id: p.id,
+      name: p.name,
+      isBot: !!p.isBot,
+      paid: !!p.paid,
+      connected: !!p.connected,
+      afkBot: !!p.afkBot,
+      cardCount: room.game && room.game.hands[p.id] ? room.game.hands[p.id].length : 0,
+      lastCard: !!(room.game && room.game.hands[p.id] && room.game.hands[p.id].length === 1 && room.status === 'playing'),
+      eliminated: !!(room.game && (room.game.eliminated || []).includes(p.id)),
+      isTurn: !!(room.game && room.status === 'playing' && engine.currentPlayerId(room.game) === p.id),
+      isHost: room.hostId === p.id,
+      timeoutCount: p.timeoutCount || 0
+    })),
+    game,
+    paused: !!room.pausedFor,
+    pauseUntil: room.pauseUntil || null,
+    pausedForName: room.pausedFor ? ((playerById(room, room.pausedFor) || {}).name || 'A player') : null,
+    turnDeadline: room.turnDeadline || null,
+    serverNow: Date.now(),
+    winnerId: room.winnerId || null,
+    winnerName: winner ? winner.name : null,
+    gameKey: room.gameKey,
+    payoutStatus,
+    bank,
+    payMode
+  };
+}
+
+function sendTo(socketRec, msg) {
+  try { if (socketRec.ws.readyState === 1) socketRec.ws.send(JSON.stringify(msg)); } catch (e) { /* gone */ }
+}
+function broadcast(room) {
+  const set = sockets.get(room.code);
+  if (!set) return;
+  for (const rec of set) sendTo(rec, { type: 'room', room: roomView(room, rec.playerId) });
+}
+function announce(room, kind, text, playerId) {
+  room.lastEvent = { kind, text, playerId: playerId || null, at: Date.now() };
+  const set = sockets.get(room.code);
+  if (set) for (const rec of set) sendTo(rec, { type: 'announce', kind, text, playerId: playerId || null });
+}
+
+// ---- identity ----------------------------------------------------------
+function bearerOf(req) {
+  const m = /^Bearer\s+(\S+)$/i.exec(String(req.headers.authorization || ''));
+  return m ? m[1] : '';
+}
+function cookies(req) {
+  const out = {};
+  for (const part of String(req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i < 1) continue;
+    try { out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim()); } catch (e) { /* skip */ }
+  }
+  return out;
+}
+function accountOf(req, token) {
+  return auth.verifyToken(token || bearerOf(req) || cookies(req).whot_session || '');
+}
+function identity(req, body) {
+  const acct = accountOf(req, body && body.token);
+  if (acct) {
+    const name = displayName(body && body.name) || namesStore.doc.names[acct.accountId] || '';
+    return { id: acct.accountId, email: acct.email, name, account: true };
+  }
+  const guestId = String((body && body.guestId) || '');
+  if (/^[A-Za-z0-9_-]{8,64}$/.test(guestId)) {
+    return { id: 'g_' + crypto.createHash('sha256').update(guestId).digest('hex').slice(0, 24), email: null, name: displayName(body && body.name) || '', account: false };
+  }
+  return null;
+}
+function sessionCookie(token) {
+  const secure = PUBLIC_URL.startsWith('https://') ? '; Secure' : '';
+  return 'whot_session=' + token + '; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000' + secure;
+}
+
+// ---- admin -------------------------------------------------------------
+function adminToken() { return String(process.env.KP_ADMIN_TOKEN || '').trim() || null; }
+function tokenMatches(given) {
+  const secret = adminToken() || '';
+  const a = crypto.createHash('sha256').update(secret, 'utf8').digest();
+  const b = crypto.createHash('sha256').update(String(given == null ? '' : given), 'utf8').digest();
+  return !!secret && crypto.timingSafeEqual(a, b);
+}
+function adminKey() { return crypto.createHash('sha256').update(adminToken() || '', 'utf8').digest(); }
+function adminCookie() {
+  const body = Buffer.from(JSON.stringify({ exp: Date.now() + 4 * 60 * 60 * 1000, v: 1 })).toString('base64url');
+  const sig = crypto.createHmac('sha256', adminKey()).update(body).digest('base64url');
+  return body + '.' + sig;
+}
+function adminOk(req) {
+  if (!adminToken()) return false;
+  const raw = cookies(req).whot_admin;
+  if (!raw || !raw.includes('.')) return false;
+  const i = raw.indexOf('.');
+  const body = raw.slice(0, i);
+  const sig = raw.slice(i + 1);
+  const expected = crypto.createHmac('sha256', adminKey()).update(body).digest('base64url');
+  const a = Buffer.from(expected);
+  const b = Buffer.from(sig);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+  try { return JSON.parse(Buffer.from(body, 'base64url').toString('utf8')).exp > Date.now(); } catch (e) { return false; }
+}
+function adminSetCookie() {
+  return 'whot_admin=' + adminCookie() + '; HttpOnly; SameSite=Strict; Path=/; Max-Age=14400' + (PUBLIC_URL.startsWith('https://') ? '; Secure' : '');
+}
+
+// ---- rate limits -------------------------------------------------------
+const LIMITS = new Map();
+const ADMIN_FAILS = new Map();
+const BANK_TRIES = new Map();
+function allow(key, max, windowMs) {
+  const t = Date.now();
+  const prev = (LIMITS.get(key) || []).filter((x) => t - x < windowMs);
+  if (prev.length >= max) { LIMITS.set(key, prev); return false; }
+  prev.push(t);
+  LIMITS.set(key, prev);
+  return true;
+}
+function clientIp(req) {
+  const sock = String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
+  // Behind Caddy on this box every socket is loopback; only then trust
+  // the forwarded address, so rate limits stay per person.
+  if (sock === '127.0.0.1' || sock === '::1') {
+    const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    if (/^[0-9a-fA-F.:]{3,45}$/.test(fwd)) return fwd.slice(0, 64);
+  }
+  return sock.slice(0, 64) || 'unknown';
+}
+
+// ---- game flow ---------------------------------------------------------
+function setTurnClock(room) {
+  if (room.status !== 'playing' || room.pausedFor) return;
+  room.turnDeadline = Date.now() + TURN_MS;
+  room.botDueAt = Date.now() + BOT_DELAY_MS;
+}
+function shapeLabel(shape) {
+  return { circle: 'Circle', triangle: 'Triangle', cross: 'Cross', square: 'Square', star: 'Star', whot: 'Whot' }[shape] || shape;
+}
+function cardLabel(card) {
+  if (!card) return 'a card';
+  return card.shape === 'whot' ? 'Whot 20' : shapeLabel(card.shape) + ' ' + card.value;
+}
+function eventText(room, ev) {
+  const who = (playerById(room, ev.playerId) || {}).name || 'A player';
+  if (ev.kind === 'last-card') return who + ': Last Card!';
+  if (ev.kind === 'check-up') return who + ': Check Up!';
+  if (ev.text) return ev.playerId ? who + ': ' + ev.text : ev.text;
+  switch (ev.kind) {
+    case 'play': return who + ' played ' + cardLabel(ev.card) + '.';
+    case 'hold-on': return who + ' holds on and plays again.';
+    case 'pick-two': return who + ' played Pick Two.';
+    case 'pick-three': return who + ' played Pick Three.';
+    case 'suspension': return who + ' played Suspension.';
+    case 'general-market': return who + ' played General Market. Everyone else picks one.';
+    case 'whot-called': return who + ' called ' + shapeLabel(ev.calledShape || room.game.calledShape) + '.';
+    case 'draw': return who + ' picked from the Market.';
+    case 'reshuffle': return 'The Market was reshuffled.';
+    case 'last-card': return who + ': Last Card!';
+    case 'check-up': return who + ': Check Up!';
+    case 'count-finish': return 'The Market finished. Lowest hand wins.';
+    case 'forfeit': return who + ' left the match.';
+    default: return who + ' moved.';
+  }
+}
+function applyEvents(room, events) {
+  for (const ev of events || []) {
+    audit(room, 'event', { eventKind: ev.kind, playerId: ev.playerId || null });
+    announce(room, ev.kind, eventText(room, ev), ev.playerId);
+  }
+  if (room.game && room.game.finished && room.status === 'playing') {
+    finishRoom(room);
+    return;
+  }
+  setTurnClock(room);
+  persistRooms();
+  broadcast(room);
+}
+function doPlay(room, playerId, cardId, calledShape) {
+  const out = engine.playCard(room.game, playerId, cardId, calledShape);
+  if (!out.ok) return out;
+  applyEvents(room, out.events);
+  return out;
+}
+function doDraw(room, playerId) {
+  const out = engine.drawCards(room.game, playerId);
+  if (!out.ok) return out;
+  applyEvents(room, out.events && out.events.length ? out.events : [{ kind: 'draw', playerId }]);
+  return out;
+}
+function doForfeit(room, playerId, why) {
+  if (!room.game || room.game.finished) return { ok: false };
+  audit(room, 'forfeit', { playerId, why });
+  const out = engine.forfeit(room.game, playerId);
+  if (room.pausedFor === playerId) { room.pausedFor = null; room.pauseUntil = null; }
+  if (out && out.events && out.events.length) applyEvents(room, out.events);
+  else applyEvents(room, [{ kind: 'forfeit', playerId }]);
+  return out;
+}
+function startGame(room) {
+  room.game = engine.createGame({ playerIds: room.players.map((p) => p.id), rules: room.rules });
+  room.status = 'playing';
+  room.winnerId = null;
+  room.prizeKobo = null;
+  room.pausedFor = null;
+  room.pauseUntil = null;
+  for (const p of room.players) { p.timeoutCount = 0; p.afkBot = false; }
+  audit(room, 'start', { players: room.players.map((p) => p.id), stakeNaira: room.stakeNaira, rules: room.rules });
+  announce(room, 'start', 'The game has started. Good luck.', null);
+  setTurnClock(room);
+  persistRooms();
+  broadcast(room);
+}
+function finishRoom(room) {
+  room.status = 'finished';
+  room.winnerId = room.game.winnerId;
+  room.turnDeadline = null;
+  const winner = playerById(room, room.winnerId);
+  audit(room, 'finish', { winnerId: room.winnerId, reason: room.game.finishReason });
+  if (room.stakeNaira > 0 && winner && !winner.isBot) {
+    const potKobo = stakeKobo(room) * paidHumans(room).length;
+    const houseKobo = Math.round(potKobo * HOUSE / 100);
+    room.potKoboFinal = potKobo;
+    room.houseKoboFinal = houseKobo;
+    room.prizeKobo = potKobo - houseKobo;
+    const row = payouts.fromLedger({
+      kind: 'prize',
+      roomCode: room.code,
+      gameKey: room.gameKey,
+      playerId: room.players.indexOf(winner) + 1,
+      name: winner.name,
+      accountId: winner.id,
+      email: winner.email || null,
+      amountKobo: room.prizeKobo,
+      testMode: !!room.stakeTestMode,
+      why: 'Whot winner, table ' + room.code
+    });
+    room.payoutId = row ? row.id : null;
+    audit(room, 'prize-queued', { payoutId: room.payoutId, prizeKobo: room.prizeKobo, potKobo, houseKobo });
+    sendAdminMail(room).catch(() => {});
+  } else {
+    room.prizeKobo = 0;
+  }
+  announce(room, 'finished', winner ? winner.name + ' wins the table.' : 'The match is finished.', room.winnerId);
+  persistRooms();
+  broadcast(room);
+}
+function queueRefund(room, player, reference, why) {
+  if (!reference) return null;
+  const row = payouts.fromLedger({
+    kind: 'refund-due',
+    roomCode: room.code,
+    gameKey: room.gameKey,
+    playerId: Math.max(1, room.players.indexOf(player) + 1),
+    name: player ? player.name : 'Player',
+    accountId: player ? player.id : null,
+    email: player ? player.email : null,
+    amountKobo: stakeKobo(room),
+    reference,
+    testMode: !!room.stakeTestMode,
+    why
+  });
+  sendHouseMail('Whot: refund queued · ' + room.code + ' · ' + naira(stakeKobo(room)),
+    ['Table ' + room.code + ': a refund of ' + naira(stakeKobo(room)) + ' is queued.',
+     'Player: ' + (player ? player.name : 'Unknown'),
+     'Reason: ' + why,
+     'Open the Whot desk: ' + PUBLIC_URL + '/admin']).catch(() => {});
+  audit(room, 'refund-queued', { playerId: player && player.id, reference, why, payoutId: row && row.id });
+  return row;
+}
+
+// ---- admin mail --------------------------------------------------------
+async function sendHouseMail(subject, lines) {
+  const key = String(process.env.RESEND_API_KEY || '').trim();
+  if (!key) {
+    adminMailOutbox.push({ to: ADMIN_EMAIL, subject, text: lines.join('\n'), at: Date.now(), test: true });
+    return { ok: TEST, test: true };
+  }
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: process.env.KP_MAIL_FROM || 'onboarding@resend.dev', to: [ADMIN_EMAIL], subject, text: lines.join('\n') })
+    });
+    return { ok: !!res.ok };
+  } catch (e) { return { ok: false }; }
+}
+async function sendAdminMail(room) {
+  if (room.adminMailed) return { ok: true, already: true };
+  const winner = playerById(room, room.winnerId);
+  const subject = 'Whot: staked match finished · ' + room.code + ' · ' + naira(room.prizeKobo);
+  const lines = [
+    'Table ' + room.code + ' finished.',
+    'Stake each: ' + naira(stakeKobo(room)),
+    'Players: ' + room.players.map((p) => p.name).join(', '),
+    'Winner: ' + (winner ? winner.name : 'Unknown'),
+    'Pot: ' + naira(room.potKoboFinal || 0),
+    'House cut (' + HOUSE + '%): ' + naira(room.houseKoboFinal || 0),
+    'Prize to pay: ' + naira(room.prizeKobo),
+    'Open the Whot desk: ' + PUBLIC_URL + '/admin'
+  ];
+  const key = String(process.env.RESEND_API_KEY || '').trim();
+  if (!key) {
+    adminMailOutbox.push({ to: ADMIN_EMAIL, subject, text: lines.join('\n'), at: Date.now(), test: true });
+    room.adminMail = { to: ADMIN_EMAIL, at: Date.now(), ok: TEST, test: true };
+    if (TEST) room.adminMailed = true;
+    persistRooms();
+    if (!TEST) console.log('Whot winner mail not sent for ' + room.code + ': no RESEND_API_KEY.');
+    return { ok: TEST, test: true };
+  }
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: process.env.KP_MAIL_FROM || 'onboarding@resend.dev', to: [ADMIN_EMAIL], subject, text: lines.join('\n') })
+    });
+    room.adminMail = { to: ADMIN_EMAIL, at: Date.now(), ok: !!res.ok };
+    if (res.ok) room.adminMailed = true;
+    persistRooms();
+    return { ok: !!res.ok };
+  } catch (e) {
+    room.adminMail = { to: ADMIN_EMAIL, at: Date.now(), ok: false };
+    persistRooms();
+    return { ok: false };
+  }
+}
+
+// ---- payments ----------------------------------------------------------
+function settlePayment(rec, outcome, via) {
+  // One reference settles once. Concurrent witnesses (webhook plus
+  // verify plus sweep) must never refund a seat they just paid for.
+  if (rec.status === 'paid') return { ok: true, duplicate: true };
+  const room = rooms.get(rec.roomCode);
+  if (!room) {
+    if (outcome.status === 'success') {
+      payments.update(rec.reference, { status: 'paid', seat: 'refund-due' }, { kind: 'settled-refund', via });
+      payouts.fromLedger({
+        kind: 'refund-due', roomCode: rec.roomCode, playerId: 1, name: 'Player',
+        accountId: rec.accountId, email: rec.email, amountKobo: rec.amountKobo,
+        reference: rec.reference, testMode: false, why: 'Payment for a table record that no longer exists'
+      });
+      sendHouseMail('Whot: refund queued · ' + rec.roomCode + ' · ' + naira(rec.amountKobo),
+        ['A payment landed for a table record that no longer exists.',
+         'Refund of ' + naira(rec.amountKobo) + ' is queued.',
+         'Open the Whot desk: ' + PUBLIC_URL + '/admin']).catch(() => {});
+      return { ok: true, refundQueued: true };
+    }
+    return { ok: false, error: 'unknown-room' };
+  }
+  const player = playerById(room, rec.accountId);
+  if (player && player.paid && player.paymentRef === rec.reference) {
+    payments.update(rec.reference, { status: 'paid', seat: 'held' }, { kind: 'settled', via });
+    return { ok: true, duplicate: true };
+  }
+  const amountOk = Number(outcome.amountKobo) === stakeKobo(room) && String(outcome.currency || 'NGN').toUpperCase() === 'NGN';
+  if (outcome.status !== 'success') {
+    const terminal = ['failed', 'abandoned', 'reversed'].includes(String(outcome.status || ''));
+    if (!terminal) {
+      // Bank transfers sit at ongoing or pending before they land.
+      // Keep the record pending so verify and the sweep ask again.
+      payments.touch(rec.reference);
+      audit(room, 'payment-pending', { reference: rec.reference, playerId: rec.accountId, via, status: outcome.status });
+      persistRooms();
+      return { ok: false, error: 'pending', status: outcome.status };
+    }
+    payments.update(rec.reference, { status: 'failed' }, { kind: 'rejected', via, status: outcome.status });
+    audit(room, 'payment-rejected', { reference: rec.reference, playerId: rec.accountId, via });
+    persistRooms();
+    return { ok: false, error: 'rejected' };
+  }
+  if (!amountOk || !player || room.status !== 'lobby' || player.paid) {
+    payments.update(rec.reference, { status: 'paid', seat: 'refund-due' }, { kind: 'settled-refund', via });
+    queueRefund(room, player || { id: rec.accountId, name: 'Player', email: rec.email }, rec.reference,
+      !amountOk ? 'Paid amount did not match the stake'
+        : !player ? 'Paid after leaving the table'
+        : player.paid ? 'Second payment for one seat' : 'Paid after the match started');
+    persistRooms();
+    broadcast(room);
+    return { ok: true, refundQueued: true };
+  }
+  player.paid = true;
+  player.paymentRef = rec.reference;
+  room.rulesLocked = true;
+  if (paidHumans(room).length === 1) room.stakeTestMode = payMode === 'test';
+  audit(room, 'payment', { reference: rec.reference, playerId: player.id, via, amountKobo: stakeKobo(room) });
+  // Room first, payment record second: a crash between the two is
+  // healed by the same-reference guard above, never by a refund.
+  persistRooms();
+  payments.update(rec.reference, { status: 'paid', seat: 'held' }, { kind: 'settled', via });
+  announce(room, 'paid', player.name + ' has paid the stake.', player.id);
+  broadcast(room);
+  return { ok: true, paid: true };
+}
+async function confirmReference(reference, via) {
+  const rec = payments.get(reference);
+  if (!rec) return { ok: false, error: 'unknown' };
+  if (rec.status === 'paid') return { ok: true, duplicate: true };
+  if (!paystack.enabled) return { ok: false, error: 'not-set-up' };
+  payments.touch(reference);
+  const v = await paystack.verify(reference);
+  if (!v.ok) return { ok: false, error: 'verify' };
+  return settlePayment(rec, v, via);
+}
+async function initializePayment(room, who) {
+  const player = playerById(room, who.id);
+  if (!player) return { status: 403, body: { ok: false, error: 'player', message: 'You are not at this table.' } };
+  if (room.stakeNaira <= 0) return { status: 400, body: { ok: false, error: 'free', message: 'This is a free table. No stake to pay.' } };
+  if (player.paid) return { status: 200, body: { ok: true, alreadyPaid: true, room: roomView(room, who.id) } };
+  if (room.status !== 'lobby') return { status: 400, body: { ok: false, error: 'state', message: 'This match has already started.' } };
+  if (payMode === 'off') {
+    return { status: 503, body: { ok: false, error: 'not-set-up', message: 'Payments are not set up on this host yet.' } };
+  }
+  if (payMode === 'test') {
+    const out = await payProvider.paySeat({ amount: room.stakeNaira, roomCode: room.code, playerId: who.id });
+    if (!out.ok) return { status: 502, body: { ok: false, error: 'test', message: 'Test payment did not confirm.' } };
+    const rec = payments.create({
+      reference: out.ref, roomCode: room.code, playerId: room.players.indexOf(player) + 1,
+      accountId: who.id, email: who.email, amountKobo: stakeKobo(room), via: 'test'
+    });
+    settlePayment(rec, { status: 'success', amountKobo: stakeKobo(room), currency: 'NGN' }, 'test');
+    return { status: 200, body: { ok: true, testMode: true, reference: out.ref, room: roomView(room, who.id) } };
+  }
+  const existing = payments.findPending(room.code, who.id);
+  if (existing && existing.authorizationUrl) {
+    if (Date.now() - existing.createdAt > 20000) {
+      await confirmReference(existing.reference, 'reopen');
+      const fresh = payments.get(existing.reference);
+      if (fresh && fresh.status === 'paid') {
+        return { status: 200, body: { ok: true, alreadyPaid: true, room: roomView(room, who.id) } };
+      }
+      if (fresh && fresh.status === 'pending' && Date.now() - existing.createdAt < 20 * 60 * 1000) {
+        return { status: 200, body: { ok: true, reference: existing.reference, authorizationUrl: existing.authorizationUrl } };
+      }
+      if (fresh && fresh.status === 'pending') {
+        payments.update(existing.reference, { status: 'failed' }, { kind: 'replaced', via: 'reopen' });
+      }
+    } else {
+      return { status: 200, body: { ok: true, reference: existing.reference, authorizationUrl: existing.authorizationUrl } };
+    }
+  }
+  const reference = 'whot' + Date.now().toString(36) + crypto.randomBytes(6).toString('hex');
+  const init = await paystack.initialize({
+    email: who.email,
+    amountKobo: stakeKobo(room),
+    reference,
+    callbackUrl: PUBLIC_URL + '/r/' + room.code,
+    metadata: { product: 'whot', code: room.code, playerId: who.id }
+  });
+  if (!init.ok) return { status: 502, body: { ok: false, error: 'initialize', message: init.message || 'Paystack could not open the payment.' } };
+  payments.create({
+    reference, roomCode: room.code, playerId: room.players.indexOf(player) + 1,
+    accountId: who.id, email: who.email, amountKobo: stakeKobo(room),
+    authorizationUrl: init.authorizationUrl
+  });
+  room.rulesLocked = true;
+  audit(room, 'payment-opened', { reference, playerId: who.id });
+  persistRooms();
+  broadcast(room);
+  return { status: 200, body: { ok: true, reference, authorizationUrl: init.authorizationUrl } };
+}
+
+// ---- room lifecycle ----------------------------------------------------
+function createRoom(who, body) {
+  const stakeNaira = Math.round(Number(body.stakeNaira) || 0);
+  if (stakeNaira !== 0 && (stakeNaira < MIN_STAKE_NAIRA || stakeNaira > MAX_STAKE_NAIRA)) {
+    return { status: 400, body: { ok: false, error: 'stake', message: 'Stake must be free, or between ₦100 and ₦50,000.' } };
+  }
+  if (stakeNaira > 0 && !who.account) {
+    return { status: 401, body: { ok: false, error: 'auth', message: 'Sign in with your email to open a staked table.' } };
+  }
+  if (!who.name) return { status: 400, body: { ok: false, error: 'name', message: 'Enter a display name (2 to 40 characters).' } };
+  const maxPlayers = Math.min(6, Math.max(2, Math.round(Number(body.maxPlayers) || 2)));
+  const room = {
+    code: newCode(),
+    hostId: who.id,
+    status: 'lobby',
+    isPrivate: !!body.isPrivate,
+    maxPlayers,
+    stakeNaira,
+    rules: engine.normalizeRules(body.rules || {}),
+    rulesLocked: false,
+    players: [{ id: who.id, name: who.name, email: who.email || null, isBot: false, paid: false, connected: false, afkBot: false, timeoutCount: 0 }],
+    game: null,
+    gameKey: null,
+    winnerId: null,
+    prizeKobo: null,
+    pausedFor: null,
+    pauseUntil: null,
+    turnDeadline: null,
+    turnRemainingMs: null,
+    lastEvent: null,
+    audit: [],
+    createdAt: Date.now(),
+    adminMailed: false
+  };
+  room.gameKey = room.code + '-' + crypto.randomBytes(4).toString('hex');
+  rooms.set(room.code, room);
+  audit(room, 'created', { hostId: who.id, stakeNaira, maxPlayers, rules: room.rules });
+  persistRooms();
+  return { status: 200, body: { ok: true, room: roomView(room, who.id) }, room };
+}
+function joinRoom(room, who) {
+  if (!who.name) return { status: 400, body: { ok: false, error: 'name', message: 'Enter a display name (2 to 40 characters).' } };
+  const seated = playerById(room, who.id);
+  if (seated) {
+    seated.name = who.name;
+    if (who.email) seated.email = who.email;
+    persistRooms();
+    return { status: 200, body: { ok: true, room: roomView(room, who.id) } };
+  }
+  if (room.status !== 'lobby') return { status: 400, body: { ok: false, error: 'state', message: 'This match has already started.' } };
+  if (room.players.length >= room.maxPlayers) return { status: 400, body: { ok: false, error: 'full', message: 'This table is full.' } };
+  if (room.stakeNaira > 0 && !who.account) {
+    return { status: 401, body: { ok: false, error: 'auth', message: 'Sign in with your email to join a staked table.' } };
+  }
+  room.players.push({ id: who.id, name: who.name, email: who.email || null, isBot: false, paid: false, connected: false, afkBot: false, timeoutCount: 0 });
+  audit(room, 'joined', { playerId: who.id });
+  persistRooms();
+  broadcast(room);
+  return { status: 200, body: { ok: true, room: roomView(room, who.id) } };
+}
+function leaveRoom(room, playerId, explicit) {
+  const player = playerById(room, playerId);
+  if (!player) return { ok: false, message: 'You are not at this table.' };
+  if (room.status === 'lobby') {
+    if (player.paid && player.paymentRef) queueRefund(room, player, player.paymentRef, 'Left before the match started');
+    room.players = room.players.filter((p) => p.id !== playerId);
+    audit(room, 'left-lobby', { playerId, explicit: !!explicit });
+    if (!room.players.some((p) => !p.isBot)) {
+      for (const p of room.players) if (p.paid && p.paymentRef) queueRefund(room, p, p.paymentRef, 'Table closed before the match started');
+      room.status = 'cancelled';
+    } else if (room.hostId === playerId) {
+      room.hostId = room.players.find((p) => !p.isBot).id;
+    }
+    persistRooms();
+    broadcast(room);
+    return { ok: true };
+  }
+  if (room.status === 'playing') {
+    if (room.stakeNaira > 0) {
+      doForfeit(room, playerId, 'left-staked-match');
+      return { ok: true, forfeited: true };
+    }
+    player.afkBot = true;
+    player.connected = false;
+    announce(room, 'afk', player.name + ' stepped away. A bot is holding the seat.', playerId);
+    setTurnClock(room);
+    persistRooms();
+    broadcast(room);
+    return { ok: true, afkBot: true };
+  }
+  return { ok: true };
+}
+function tryStart(room, playerId) {
+  if (room.hostId !== playerId) return { ok: false, message: 'Only the host can start the game.' };
+  if (room.status !== 'lobby') return { ok: false, message: 'This match has already started.' };
+  if (room.players.length < 2) return { ok: false, message: 'You need at least 2 players. Invite a friend or add a bot.' };
+  if (room.stakeNaira > 0) {
+    if (room.players.some((p) => p.isBot)) return { ok: false, message: 'Bots cannot sit at a staked table.' };
+    const unpaid = room.players.filter((p) => !p.paid);
+    if (unpaid.length) return { ok: false, message: 'Waiting for payment from: ' + unpaid.map((p) => p.name).join(', ') + '.' };
+    const away = room.players.filter((p) => !p.connected);
+    if (away.length) return { ok: false, message: 'Waiting for: ' + away.map((p) => p.name).join(', ') + ' to reconnect.' };
+  }
+  startGame(room);
+  return { ok: true };
+}
+function rematch(room, playerId) {
+  if (room.hostId !== playerId) return { ok: false, message: 'Only the host can set up a rematch.' };
+  if (room.status !== 'finished' && room.status !== 'cancelled') return { ok: false, message: 'Finish this match first.' };
+  room.status = 'lobby';
+  room.game = null;
+  room.winnerId = null;
+  room.prizeKobo = null;
+  room.potKoboFinal = null;
+  room.houseKoboFinal = null;
+  room.payoutId = null;
+  room.rulesLocked = false;
+  room.adminMailed = false;
+  room.adminMail = null;
+  room.testClaimed = false;
+  room.testPaid = false;
+  room.stakeTestMode = false;
+  room.createdAt = Date.now();
+  room.gameKey = room.code + '-' + crypto.randomBytes(4).toString('hex');
+  for (const p of room.players) { p.paid = false; p.paymentRef = null; p.afkBot = false; p.timeoutCount = 0; }
+  audit(room, 'rematch', { hostId: playerId });
+  announce(room, 'rematch', 'Rematch table is open. ' + (room.stakeNaira > 0 ? 'Pay the stake to play again.' : 'The host can start when ready.'), null);
+  persistRooms();
+  broadcast(room);
+  return { ok: true };
+}
+
+// ---- HTTP --------------------------------------------------------------
+function readRaw(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let n = 0;
+    req.on('data', (c) => {
+      n += c.length;
+      if (n > limit) { reject(new Error('too-big')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+async function readJson(req) {
+  const raw = await readRaw(req, 32 * 1024);
+  if (!raw.length) return {};
+  return JSON.parse(raw.toString('utf8'));
+}
+function json(res, status, body, extra) {
+  res.writeHead(status, Object.assign({
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff'
+  }, extra || {}));
+  res.end(JSON.stringify(body));
+}
+function contentType(file) {
+  if (file.endsWith('.css')) return 'text/css; charset=utf-8';
+  if (file.endsWith('.js')) return 'text/javascript; charset=utf-8';
+  if (file.endsWith('.woff2')) return 'font/woff2';
+  if (file.endsWith('.woff')) return 'font/woff';
+  if (file.endsWith('.html')) return 'text/html; charset=utf-8';
+  return 'application/octet-stream';
+}
+function sendFile(res, file, cache) {
+  try {
+    const buf = fs.readFileSync(file);
+    res.writeHead(200, { 'Content-Type': contentType(file), 'Cache-Control': cache, 'X-Content-Type': 'nosniff' });
+    res.end(buf);
+  } catch (e) {
+    res.writeHead(404, { 'Content-Type': 'text/plain' });
+    res.end('Not found');
+  }
+}
+function queryHasSecret(url) {
+  return ['token', 'key', 'password', 'secret', 'kp_admin_token'].some((k) => url.searchParams.has(k));
+}
+
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url || '/', 'http://localhost');
+  if (queryHasSecret(url)) { json(res, 400, { ok: false, error: 'query', message: 'Put the desk key in the form, not the address.' }); return; }
+  const pathname = url.pathname.length > 1 && url.pathname.endsWith('/') ? url.pathname.slice(0, -1) : url.pathname;
+  const guard = (fn) => fn().catch((err) => { console.log('Whot request failed: ' + (err && err.stack ? err.stack.split('\n')[0] : err)); if (!res.headersSent) json(res, 500, { ok: false, error: 'server', message: 'Something went wrong. Try again.' }); });
+
+  if (pathname === '/api/health' && req.method === 'GET') {
+    json(res, 200, { ok: true, service: 'whot', payments: payMode !== 'off', payMode, payoutMode: process.env.KP_PAYOUT_MODE === 'auto' ? 'auto' : 'manual', housePercent: HOUSE });
+    return;
+  }
+  if (pathname === '/api/config' && req.method === 'GET') {
+    json(res, 200, { ok: true, housePercent: HOUSE, payMode, paymentsReady: payMode !== 'off', payoutMode: process.env.KP_PAYOUT_MODE === 'auto' ? 'auto' : 'manual' });
+    return;
+  }
+  if (pathname === '/api/me' && req.method === 'GET') {
+    const acct = accountOf(req);
+    if (!acct) { json(res, 401, { ok: false, error: 'auth', message: 'Sign in with your email first.' }); return; }
+    json(res, 200, { ok: true, player: { id: acct.accountId, email: acct.email, name: namesStore.doc.names[acct.accountId] || '' } });
+    return;
+  }
+  if (pathname === '/api/auth/request' && req.method === 'POST') {
+    guard(async () => {
+      if (mailer.testMode && !TEST) { json(res, 503, { ok: false, error: 'mail', message: 'Sign-in mail is not set up yet. Nothing was sent.' }); return; }
+      if (!allow('auth:' + clientIp(req), 30, 60 * 60 * 1000)) { json(res, 429, { ok: false, error: 'rate', message: 'Too many sign-in codes from this network. Wait a bit.' }); return; }
+      let body;
+      try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body', message: 'That request was not valid.' }); return; }
+      const name = displayName(body.name);
+      if (!name) { json(res, 400, { ok: false, error: 'name', message: 'Enter a display name (2 to 40 characters).' }); return; }
+      const out = auth.requestCode(body.email);
+      if (!out.ok) { json(res, out.error === 'rate' ? 429 : 400, { ok: false, error: out.error, message: 'Check the email address and try again.' }); return; }
+      pendingNames.set(out.email, { name, at: Date.now() });
+      const sent = await mailer.sendCode(out.email, out.code, { product: 'Whot' });
+      if (!sent.ok) { json(res, mailer.testMode ? 503 : 502, { ok: false, error: 'mail', message: 'The code did not send. Nothing was sent. Try again.' }); return; }
+      const reply = { ok: true };
+      if (TEST && mailer.testMode && payMode === 'test') reply.devCode = out.code;
+      json(res, 200, reply);
+    });
+    return;
+  }
+  if (pathname === '/api/auth/verify' && req.method === 'POST') {
+    guard(async () => {
+      let body;
+      try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body', message: 'That request was not valid.' }); return; }
+      const email = auth.cleanEmail(body.email);
+      const pending = email && pendingNames.get(email);
+      const name = displayName(body.name) || (pending && Date.now() - pending.at < 10 * 60 * 1000 ? pending.name : null);
+      if (!name) { json(res, 400, { ok: false, error: 'name', message: 'Enter a display name (2 to 40 characters).' }); return; }
+      const out = auth.verifyCode(body.email, body.code);
+      if (!out.ok) { json(res, 400, { ok: false, error: out.error, message: 'That code is not correct, or it has expired. Ask for a new code.' }); return; }
+      namesStore.doc.names[out.accountId] = name;
+      namesStore.save();
+      if (email) pendingNames.delete(email);
+      json(res, 200, { ok: true, token: out.token, player: { id: out.accountId, email: out.email, name } }, { 'Set-Cookie': sessionCookie(out.token) });
+    });
+    return;
+  }
+  if (pathname === '/api/rooms/open' && req.method === 'GET') {
+    const open = [...rooms.values()]
+      .filter((r) => r.status === 'lobby' && !r.isPrivate && r.players.length < r.maxPlayers)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 30)
+      .map((r) => ({
+        code: r.code,
+        hostName: (playerById(r, r.hostId) || {}).name || 'Host',
+        stakeNaira: r.stakeNaira,
+        players: r.players.length,
+        maxPlayers: r.maxPlayers,
+        rules: r.rules,
+        status: r.status
+      }));
+    json(res, 200, { ok: true, rooms: open });
+    return;
+  }
+  if (pathname === '/api/rooms' && req.method === 'POST') {
+    guard(async () => {
+      if (!allow('create:' + clientIp(req), 30, 60 * 60 * 1000)) { json(res, 429, { ok: false, error: 'rate', message: 'Too many tables from here. Wait a bit.' }); return; }
+      let body;
+      try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body', message: 'That request was not valid.' }); return; }
+      const who = identity(req, body);
+      if (!who) { json(res, 401, { ok: false, error: 'auth', message: 'Enter your name, or sign in with your email.' }); return; }
+      const made = createRoom(who, body);
+      json(res, made.status, made.body);
+    });
+    return;
+  }
+  const joinRoute = pathname.match(/^\/api\/rooms\/([A-Za-z0-9]+)\/join$/);
+  if (joinRoute && req.method === 'POST') {
+    guard(async () => {
+      let body;
+      try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body', message: 'That request was not valid.' }); return; }
+      const room = rooms.get(joinRoute[1].toUpperCase());
+      if (!room) { json(res, 404, { ok: false, error: 'unknown', message: 'No table with that code.' }); return; }
+      const who = identity(req, body);
+      if (!who) { json(res, 401, { ok: false, error: 'auth', message: 'Enter your name, or sign in with your email.' }); return; }
+      const joined = joinRoom(room, who);
+      json(res, joined.status, joined.body);
+    });
+    return;
+  }
+  const roomRoute = pathname.match(/^\/api\/rooms\/([A-Za-z0-9]+)$/);
+  if (roomRoute && req.method === 'GET') {
+    const room = rooms.get(roomRoute[1].toUpperCase());
+    if (!room) { json(res, 404, { ok: false, error: 'unknown', message: 'No table with that code.' }); return; }
+    const who = identity(req, {});
+    json(res, 200, { ok: true, room: roomView(room, who && who.id) });
+    return;
+  }
+  if (pathname === '/api/payments/initialize' && req.method === 'POST') {
+    guard(async () => {
+      const acct = accountOf(req);
+      if (!acct) { json(res, 401, { ok: false, error: 'auth', message: 'Sign in with your email to pay a stake.' }); return; }
+      if (!allow('pay:' + acct.accountId, 20, 60 * 60 * 1000)) { json(res, 429, { ok: false, error: 'rate', message: 'Too many payment attempts. Wait a bit.' }); return; }
+      let body;
+      try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body', message: 'That request was not valid.' }); return; }
+      const room = rooms.get(String(body.code || '').toUpperCase());
+      if (!room) { json(res, 404, { ok: false, error: 'unknown', message: 'No table with that code.' }); return; }
+      const who = { id: acct.accountId, email: acct.email, name: namesStore.doc.names[acct.accountId] || '', account: true };
+      const out = await initializePayment(room, who);
+      json(res, out.status, out.body);
+    });
+    return;
+  }
+  if (pathname === '/api/payments/status' && req.method === 'GET') {
+    guard(async () => {
+      const reference = url.searchParams.get('reference') || '';
+      const rec = payments.get(reference);
+      if (!rec) { json(res, 404, { ok: false, error: 'unknown', message: 'That payment is not one of ours.' }); return; }
+      if (rec.status === 'pending' || rec.status === 'failed') await confirmReference(reference, 'verify');
+      const fresh = payments.get(reference);
+      const who = identity(req, {});
+      const room = rooms.get(fresh.roomCode);
+      json(res, 200, { ok: true, reference, status: fresh.status, room: room ? roomView(room, who && who.id) : null });
+    });
+    return;
+  }
+  if (pathname === '/api/paystack/webhook' && req.method === 'POST') {
+    readRaw(req, 256 * 1024).then(async (raw) => {
+      if (!paystack.verifySignature(raw, req.headers['x-paystack-signature'])) {
+        json(res, 401, { ok: false, error: 'signature' });
+        return;
+      }
+      let body;
+      try { body = JSON.parse(raw.toString('utf8')); } catch (e) { json(res, 400, { ok: false, error: 'body' }); return; }
+      const event = String((body && body.event) || '');
+      if (event === 'charge.success' && body.data && body.data.reference) {
+        const reference = String(body.data.reference);
+        const rec = payments.get(reference);
+        if (rec && rec.status !== 'paid') {
+          let outcome = { status: body.data.status, amountKobo: Number(body.data.amount) || 0, currency: body.data.currency };
+          if (paystack.enabled) {
+            const v = await paystack.verify(reference);
+            if (v.ok) outcome = { status: v.status, amountKobo: v.amountKobo, currency: v.currency };
+          }
+          settlePayment(rec, outcome, 'webhook');
+        }
+      } else if (/^(transfer|refund)\./.test(event)) {
+        payouts.onWebhook(event, body.data || {});
+      }
+      if (!res.headersSent) json(res, 200, { ok: true });
+    }).catch(() => { if (!res.headersSent) json(res, 400, { ok: false }); });
+    return;
+  }
+  if (pathname === '/api/banks' && req.method === 'GET') {
+    guard(async () => {
+      const acct = accountOf(req);
+      if (!acct) { json(res, 401, { ok: false, error: 'auth', message: 'Sign in first.' }); return; }
+      if (payMode === 'test') {
+        json(res, 200, { ok: true, banks: [{ code: '058', name: 'Test Bank' }, { code: '011', name: 'First Test Bank' }] });
+        return;
+      }
+      if (!paystack.enabled) { json(res, 503, { ok: false, error: 'not-set-up', message: 'Payouts are not set up on this host yet.' }); return; }
+      const out = await paystack.listBanks();
+      if (!out.ok) { json(res, 502, { ok: false, error: 'banks', message: 'The bank list did not load. Try again.' }); return; }
+      json(res, 200, { ok: true, banks: out.banks });
+    });
+    return;
+  }
+  if (pathname === '/api/bank' && req.method === 'POST') {
+    guard(async () => {
+      const acct = accountOf(req);
+      if (!acct) { json(res, 401, { ok: false, error: 'auth', message: 'Sign in first.' }); return; }
+      const t = BANK_TRIES.get(acct.accountId) || { n: 0, until: Date.now() + 10 * 60 * 1000 };
+      if (Date.now() > t.until) { t.n = 0; t.until = Date.now() + 10 * 60 * 1000; }
+      t.n += 1;
+      BANK_TRIES.set(acct.accountId, t);
+      if (t.n > 6) { json(res, 429, { ok: false, error: 'rate', message: 'Too many tries. Wait, then try again.' }); return; }
+      let body;
+      try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body', message: 'That request was not valid.' }); return; }
+      if (payMode === 'test') {
+        const accountNumber = String(body.accountNumber || '').replace(/\s+/g, '');
+        if (!/^\d{10}$/.test(accountNumber)) { json(res, 400, { ok: false, error: 'account', message: 'Account number is 10 digits.' }); return; }
+        const bank = { bankName: body.bankCode === '011' ? 'First Test Bank' : 'Test Bank', accountName: 'TEST WINNER', last4: accountNumber.slice(-4) };
+        rememberBank(acct.accountId, { bankName: bank.bankName, accountName: bank.accountName, accountNumber });
+        json(res, 200, { ok: true, bank, testMode: true });
+        return;
+      }
+      const out = await payouts.setBank({ accountId: acct.accountId }, body || {});
+      if (out.ok && out.bank) {
+        const accountNumber = String(body.accountNumber || '').replace(/\s+/g, '');
+        if (accountNumber.slice(-4) === out.bank.last4) {
+          rememberBank(acct.accountId, { bankName: out.bank.bankName, accountName: out.bank.accountName, accountNumber });
+        }
+      }
+      json(res, out.ok ? 200 : (out.status || 400),
+        out.ok ? { ok: true, bank: { bankName: out.bank.bankName, accountName: out.bank.accountName, last4: out.bank.last4 } }
+          : { ok: false, error: out.error, message: 'That bank account could not be verified. Check the bank and number.' });
+    });
+    return;
+  }
+  if (pathname === '/api/payouts/mine' && req.method === 'GET') {
+    const acct = accountOf(req);
+    if (!acct) { json(res, 401, { ok: false, error: 'auth', message: 'Sign in first.' }); return; }
+    const mine = payouts.mine(acct.accountId);
+    const details = bankDetailsFor(acct.accountId);
+    json(res, 200, {
+      ok: true,
+      bank: mine.bank ? { bankName: mine.bank.bankName, accountName: mine.bank.accountName, last4: mine.bank.last4 }
+        : (details ? { bankName: details.bankName, accountName: details.accountName, last4: details.accountNumber.slice(-4) } : null),
+      payouts: mine.payouts
+    });
+    return;
+  }
+  if (pathname === '/api/payouts/collect' && req.method === 'POST') {
+    guard(async () => {
+      const acct = accountOf(req);
+      if (!acct) { json(res, 401, { ok: false, error: 'auth', message: 'Sign in first.' }); return; }
+      let body;
+      try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body', message: 'That request was not valid.' }); return; }
+      const room = rooms.get(String(body.code || '').toUpperCase());
+      const gameKey = String(body.gameKey || (room && room.gameKey) || '');
+      // In test mode the prize row is a test row and the shared queue
+      // refuses collect; record the claim on the room instead so the
+      // full flow can be exercised with no real money.
+      if (payMode === 'test') {
+        if (!room || room.winnerId !== acct.accountId) { json(res, 404, { ok: false, error: 'missing', message: 'No prize is queued for this table.' }); return; }
+        if (!bankDetailsFor(acct.accountId)) { json(res, 409, { ok: false, error: 'bank', message: 'Add your bank, then collect again. The prize stays queued.' }); return; }
+        room.testClaimed = true;
+        audit(room, 'test-claim', { playerId: acct.accountId });
+        persistRooms();
+        broadcast(room);
+        json(res, 200, { ok: true, status: 'claimed', testMode: true, message: 'Claimed. The house sends it to your bank soon. (Test mode: no real money.)' });
+        return;
+      }
+      const out = await payouts.collect(acct.accountId, { roomCode: String(body.code || '').toUpperCase(), gameKey });
+      if (out.ok && room) { audit(room, 'collect', { playerId: acct.accountId, status: out.status }); persistRooms(); broadcast(room); }
+      json(res, out.ok ? 200 : (out.status || 400), out.ok
+        ? { ok: true, status: out.status, message: out.message || 'Claimed. The house sends it to your bank soon.' }
+        : { ok: false, error: out.error, message: out.message || 'Collect did not go through.' });
+    });
+    return;
+  }
+
+  // ---- admin desk ------------------------------------------------------
+  if (pathname === '/api/admin/unlock' && req.method === 'POST') {
+    guard(async () => {
+      if (!adminToken()) { json(res, 503, { ok: false, error: 'locked', message: 'Admin is locked until KP_ADMIN_TOKEN is set.' }); return; }
+      const ip = clientIp(req);
+      const fail = ADMIN_FAILS.get(ip) || { n: 0, until: Date.now() + 15 * 60 * 1000 };
+      if (Date.now() > fail.until) { fail.n = 0; fail.until = Date.now() + 15 * 60 * 1000; }
+      if (fail.n >= 5) { json(res, 429, { ok: false, error: 'rate', message: 'Too many tries. Wait, then try again.' }); return; }
+      let body;
+      try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body' }); return; }
+      if (!tokenMatches(body.token)) {
+        fail.n += 1;
+        ADMIN_FAILS.set(ip, fail);
+        json(res, 401, { ok: false, error: 'auth', message: 'That key does not open the desk.' });
+        return;
+      }
+      ADMIN_FAILS.delete(ip);
+      json(res, 200, { ok: true }, { 'Set-Cookie': adminSetCookie() });
+    });
+    return;
+  }
+  if (pathname === '/api/admin/queue' && req.method === 'GET') {
+    if (!adminToken()) { json(res, 503, { ok: false, error: 'locked', message: 'Admin is locked until KP_ADMIN_TOKEN is set.' }); return; }
+    if (!adminOk(req)) { json(res, 401, { ok: false, error: 'auth', message: 'Open the desk first.' }); return; }
+    const view = payouts.view();
+    const payoutRows = view.payouts.map((p) => {
+      const details = p.accountId ? bankDetailsFor(p.accountId) : null;
+      const masked = p.bank || p.claimedBank || null;
+      const bank = masked || details ? {
+        bankName: (masked && masked.bankName) || (details && details.bankName) || '',
+        accountName: (masked && masked.accountName) || (details && details.accountName) || '',
+        last4: (masked && masked.last4) || (details ? details.accountNumber.slice(-4) : ''),
+        accountNumber: details && (!masked || details.accountNumber.slice(-4) === masked.last4) ? details.accountNumber : null
+      } : null;
+      return {
+        id: p.id, kind: p.kind, roomCode: p.roomCode, amountKobo: p.amountKobo,
+        status: p.status, name: p.name, email: p.email || null, note: p.note || null,
+        testMode: !!p.testMode, bank, createdAt: p.createdAt, updatedAt: p.updatedAt
+      };
+    });
+    // Test-mode claims live on the room; surface them so the desk flow
+    // can be proven end to end with no real money.
+    for (const room of rooms.values()) {
+      if (room.testClaimed && room.payoutId && !payoutRows.some((r) => r.id === room.payoutId && r.status === 'claimed')) {
+        const row = payoutRows.find((r) => r.id === room.payoutId);
+        if (row) row.status = 'claimed';
+      }
+    }
+    for (const room of rooms.values()) {
+      if (room.testPaid && room.payoutId) {
+        const row = payoutRows.find((r) => r.id === room.payoutId);
+        if (row) row.status = 'paid-manual';
+      }
+    }
+    json(res, 200, {
+      ok: true,
+      housePercent: HOUSE,
+      payoutMode: view.mode,
+      payMode,
+      payouts: payoutRows,
+      rooms: [...rooms.values()].sort((a, b) => b.createdAt - a.createdAt).slice(0, 50).map((r) => ({
+        code: r.code, status: r.status, stakeNaira: r.stakeNaira, rules: r.rules, rulesLocked: !!r.rulesLocked,
+        players: r.players.map((p) => ({ name: p.name, isBot: !!p.isBot, paid: !!p.paid, connected: !!p.connected })),
+        winnerName: r.winnerId ? ((playerById(r, r.winnerId) || {}).name || null) : null,
+        prizeKobo: r.prizeKobo || 0,
+        adminMail: r.adminMail || null,
+        audit: r.audit.slice(-12),
+        createdAt: r.createdAt
+      })),
+      adminMailOutbox: TEST ? adminMailOutbox.slice(-10) : undefined
+    });
+    return;
+  }
+  if (pathname === '/api/admin/payouts/manual' && req.method === 'POST') {
+    guard(async () => {
+      if (!adminOk(req)) { json(res, 401, { ok: false, error: 'auth', message: 'Open the desk first.' }); return; }
+      let body;
+      try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body' }); return; }
+      const id = String(body.id || '');
+      const room = [...rooms.values()].find((r) => r.payoutId === id);
+      if (payMode === 'test' && room && room.testClaimed) {
+        room.testClaimed = false;
+        room.testPaid = true;
+        audit(room, 'test-mark-paid', {});
+        persistRooms();
+        json(res, 200, { ok: true, status: 'paid-manual', testMode: true });
+        return;
+      }
+      const out = payouts.markManual(id, body.note || 'paid by hand');
+      json(res, out.ok ? 200 : 400, out.ok ? { ok: true, status: out.status } : { ok: false, error: out.error, message: out.message });
+    });
+    return;
+  }
+  if (pathname === '/api/admin/payouts/send' && req.method === 'POST') {
+    guard(async () => {
+      if (!adminOk(req)) { json(res, 401, { ok: false, error: 'auth', message: 'Open the desk first.' }); return; }
+      let body;
+      try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body' }); return; }
+      const out = await payouts.send(String(body.id || ''), 'desk');
+      json(res, out.ok ? 200 : 400, out.ok ? { ok: true, status: out.status } : { ok: false, error: out.error, message: out.message });
+    });
+    return;
+  }
+
+  if (pathname.startsWith('/fonts/')) {
+    const base = path.basename(pathname);
+    if (!/^[\w.-]+$/.test(base)) { res.writeHead(404); res.end(); return; }
+    sendFile(res, path.join(FONT_DIR, base), 'public, max-age=604800');
+    return;
+  }
+  if (pathname === '/style.css' || pathname === '/app.js') {
+    sendFile(res, path.join(PUBLIC, pathname.slice(1)), 'no-cache');
+    return;
+  }
+  if (pathname.startsWith('/api/')) { json(res, 404, { ok: false, error: 'unknown' }); return; }
+  const headers = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Content-Type': 'nosniff' };
+  if (pathname === '/admin') headers['X-Robots-Tag'] = 'noindex';
+  res.writeHead(200, headers);
+  res.end(fs.readFileSync(path.join(PUBLIC, 'index.html')));
+});
+
+// ---- WebSocket ---------------------------------------------------------
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 });
+wss.on('connection', (ws) => {
+  const rec = { ws, room: null, playerId: null };
+  const helloTimer = setTimeout(() => { try { ws.close(4001, 'hello timeout'); } catch (e) { /* gone */ } }, 15000);
+  ws.on('message', (raw) => {
+    let msg;
+    try { msg = JSON.parse(String(raw)); } catch (e) { return; }
+    if (!rec.room) {
+      if (msg.type !== 'hello') { sendTo(rec, { type: 'error', message: 'Say hello first.' }); return; }
+      clearTimeout(helloTimer);
+      const room = rooms.get(String(msg.code || '').toUpperCase());
+      if (!room) { sendTo(rec, { type: 'error', message: 'No table with that code.' }); return; }
+      const who = identity({ headers: {} }, msg);
+      if (!who || !who.name) { sendTo(rec, { type: 'error', message: 'Enter your name, or sign in with your email.' }); return; }
+      const joined = joinRoom(room, who);
+      if (joined.status !== 200) { sendTo(rec, { type: 'error', message: joined.body.message }); return; }
+      rec.room = room;
+      rec.playerId = who.id;
+      if (!sockets.has(room.code)) sockets.set(room.code, new Set());
+      sockets.get(room.code).add(rec);
+      const player = playerById(room, who.id);
+      player.connected = true;
+      player.disconnectedAt = null;
+      if (player.afkBot) {
+        player.afkBot = false;
+        announce(room, 'reclaim', player.name + ' is back and holding the seat again.', player.id);
+      }
+      room.bootHold = false;
+      if (room.pausedFor === who.id) {
+        room.pausedFor = null;
+        room.pauseUntil = null;
+        room.turnDeadline = Date.now() + (room.turnRemainingMs || TURN_MS);
+        room.turnRemainingMs = null;
+        room.botDueAt = Date.now() + BOT_DELAY_MS;
+        announce(room, 'resumed', player.name + ' reconnected. The match continues.', player.id);
+      }
+      if (room.status === 'playing' && room.stakeNaira > 0 && !room.pausedFor && room.game) {
+        const away = room.players.find((pl) => !pl.isBot && !pl.connected && !(room.game.eliminated || []).includes(pl.id));
+        if (away) {
+          room.pausedFor = away.id;
+          room.pauseUntil = Date.now() + RECONNECT_MS;
+          room.turnRemainingMs = room.turnDeadline ? Math.max(3000, room.turnDeadline - Date.now()) : TURN_MS;
+          room.turnDeadline = null;
+          announce(room, 'paused', away.name + ' is still away. The match is paused for reconnect.', away.id);
+        }
+      }
+      audit(room, 'connected', { playerId: who.id });
+      persistRooms();
+      sendTo(rec, { type: 'room', room: roomView(room, who.id) });
+      broadcast(room);
+      return;
+    }
+    const room = rec.room;
+    const playerId = rec.playerId;
+    const fail = (message) => sendTo(rec, { type: 'error', message });
+    switch (msg.type) {
+      case 'start': {
+        const out = tryStart(room, playerId);
+        if (!out.ok) fail(out.message);
+        break;
+      }
+      case 'add_bot': {
+        if (room.hostId !== playerId) { fail('Only the host can add a bot.'); break; }
+        if (room.stakeNaira > 0) { fail('Bots cannot sit at a staked table.'); break; }
+        if (room.status !== 'lobby') { fail('The match has already started.'); break; }
+        if (room.players.length >= room.maxPlayers) { fail('This table is full.'); break; }
+        const used = new Set(room.players.map((p) => p.name));
+        const name = BOT_NAMES.find((n) => !used.has(n)) || 'Bot ' + (room.players.length + 1);
+        room.players.push({ id: 'bot_' + crypto.randomBytes(4).toString('hex'), name, email: null, isBot: true, paid: false, connected: true, afkBot: false, timeoutCount: 0 });
+        audit(room, 'bot-added', { name });
+        persistRooms();
+        broadcast(room);
+        break;
+      }
+      case 'set_rules': {
+        if (room.hostId !== playerId) { fail('Only the host can change the rules.'); break; }
+        if (room.status !== 'lobby') { fail('The match has already started.'); break; }
+        if (room.rulesLocked) { fail('Rules are locked. A stake has been paid at this table.'); break; }
+        room.rules = engine.normalizeRules(msg.rules || {});
+        audit(room, 'rules', { rules: room.rules });
+        announce(room, 'rules', 'Table rules updated.', null);
+        persistRooms();
+        broadcast(room);
+        break;
+      }
+      case 'play': {
+        if (room.status !== 'playing' || !room.game) { fail('The match is not running.'); break; }
+        if (room.pausedFor) { fail('The match is paused while a player reconnects.'); break; }
+        const player = playerById(room, playerId);
+        if (player && player.afkBot) player.afkBot = false;
+        const out = doPlay(room, playerId, String(msg.cardId || ''), msg.calledShape ? String(msg.calledShape) : null);
+        if (!out.ok) fail(out.message || 'That card cannot be played now.');
+        break;
+      }
+      case 'draw': {
+        if (room.status !== 'playing' || !room.game) { fail('The match is not running.'); break; }
+        if (room.pausedFor) { fail('The match is paused while a player reconnects.'); break; }
+        const player = playerById(room, playerId);
+        if (player && player.afkBot) player.afkBot = false;
+        const out = doDraw(room, playerId);
+        if (!out.ok) fail(out.message || 'You cannot pick from the Market now.');
+        break;
+      }
+      case 'reclaim': {
+        const player = playerById(room, playerId);
+        if (player && player.afkBot) {
+          player.afkBot = false;
+          announce(room, 'reclaim', player.name + ' is holding the seat again.', playerId);
+          setTurnClock(room);
+          persistRooms();
+          broadcast(room);
+        }
+        break;
+      }
+      case 'kick': {
+        if (room.hostId !== playerId) { fail('Only the host can remove a player.'); break; }
+        if (room.status !== 'lobby') { fail('Players can only be removed before the match starts.'); break; }
+        const targetId = String(msg.playerId || '');
+        if (!targetId || targetId === playerId) { fail('Pick another player to remove.'); break; }
+        const target = playerById(room, targetId);
+        if (!target) { fail('That player is not at this table.'); break; }
+        if (target.paid && target.paymentRef) queueRefund(room, target, target.paymentRef, 'Removed by the host before the match started');
+        room.players = room.players.filter((pl) => pl.id !== targetId);
+        audit(room, 'kicked', { playerId: targetId, by: playerId });
+        announce(room, 'kicked', target.name + ' was removed from the table.', targetId);
+        persistRooms();
+        broadcast(room);
+        break;
+      }
+      case 'leave': {
+        const out = leaveRoom(room, playerId, true);
+        if (!out.ok) fail(out.message);
+        else sendTo(rec, { type: 'left' });
+        break;
+      }
+      case 'rematch': {
+        const out = rematch(room, playerId);
+        if (!out.ok) fail(out.message);
+        break;
+      }
+      default:
+        fail('Unknown message.');
+    }
+  });
+  ws.on('close', () => {
+    clearTimeout(helloTimer);
+    const room = rec.room;
+    if (!room) return;
+    const set = sockets.get(room.code);
+    if (set) set.delete(rec);
+    const stillHere = set && [...set].some((r) => r.playerId === rec.playerId);
+    if (stillHere) return;
+    const player = playerById(room, rec.playerId);
+    if (!player || player.isBot) return;
+    player.connected = false;
+    player.disconnectedAt = Date.now();
+    audit(room, 'disconnected', { playerId: rec.playerId, status: room.status });
+    if (room.status === 'playing' && room.stakeNaira > 0 && !room.pausedFor) {
+      room.pausedFor = rec.playerId;
+      room.pauseUntil = Date.now() + RECONNECT_MS;
+      room.turnRemainingMs = room.turnDeadline ? Math.max(3000, room.turnDeadline - Date.now()) : TURN_MS;
+      room.turnDeadline = null;
+      announce(room, 'paused', player.name + ' disconnected. The match is paused for reconnect.', rec.playerId);
+    } else if (room.status === 'playing') {
+      announce(room, 'away', player.name + ' disconnected. A bot will hold the seat shortly.', rec.playerId);
+    }
+    persistRooms();
+    broadcast(room);
+  });
+});
+
+// ---- timers, bots, sweep ----------------------------------------------
+function tickRoom(room) {
+  const now = Date.now();
+  if (room.status === 'lobby') {
+    // A staked lobby nobody finished after 2 hours closes and refunds.
+    if (room.stakeNaira > 0 && now - room.createdAt > 2 * 60 * 60 * 1000 && paidHumans(room).length) {
+      for (const p of paidHumans(room)) if (p.paymentRef) queueRefund(room, p, p.paymentRef, 'Table did not start in time');
+      room.status = 'cancelled';
+      audit(room, 'lobby-expired', {});
+      persistRooms();
+      broadcast(room);
+    }
+    return;
+  }
+  if (room.status !== 'playing' || !room.game || room.game.finished) return;
+  if (room.pausedFor) {
+    if (room.bootHold) {
+      if (!room.pauseUntil || now > room.pauseUntil) {
+        room.pauseUntil = now + RECONNECT_MS;
+        persistRooms();
+        broadcast(room);
+      }
+      return;
+    }
+    if (room.pauseUntil && now > room.pauseUntil) {
+      const gone = room.pausedFor;
+      room.pausedFor = null;
+      room.pauseUntil = null;
+      announce(room, 'forfeit', ((playerById(room, gone) || {}).name || 'A player') + ' did not reconnect in time.', gone);
+      doForfeit(room, gone, 'reconnect-timeout');
+      // Another staked player still away: pause again for them.
+      if (room.status === 'playing') {
+        const away = room.players.find((p) => !p.isBot && !p.connected && !(room.game.eliminated || []).includes(p.id));
+        if (away) {
+          room.pausedFor = away.id;
+          room.pauseUntil = now + RECONNECT_MS;
+          room.turnRemainingMs = TURN_MS;
+          room.turnDeadline = null;
+          persistRooms();
+          broadcast(room);
+        }
+      }
+    }
+    return;
+  }
+  // Free tables: a disconnected seat goes to a bot after the grace.
+  if (room.stakeNaira === 0) {
+    let changed = false;
+    for (const p of room.players) {
+      if (!p.isBot && !p.connected && !p.afkBot && p.disconnectedAt && now - p.disconnectedAt > FREE_GRACE_MS) {
+        p.afkBot = true;
+        changed = true;
+        announce(room, 'afk', 'A bot is now holding ' + p.name + ' seat. Reconnect to take it back.', p.id);
+      }
+    }
+    if (changed) { setTurnClock(room); persistRooms(); broadcast(room); }
+  }
+  const currentId = engine.currentPlayerId(room.game);
+  const current = playerById(room, currentId);
+  if (!current) return;
+  const botControlled = current.isBot || (room.stakeNaira === 0 && current.afkBot);
+  if (botControlled) {
+    if (room.botDueAt && now < room.botDueAt) return;
+    const move = bot.chooseMove(room.game, currentId);
+    if (move && move.type === 'play') {
+      const out = doPlay(room, currentId, move.cardId, move.calledShape || null);
+      if (!out.ok) doDraw(room, currentId);
+    } else {
+      doDraw(room, currentId);
+    }
+    return;
+  }
+  if (room.turnDeadline && now > room.turnDeadline) {
+    if (room.stakeNaira === 0) {
+      current.afkBot = true;
+      audit(room, 'afk-timeout', { playerId: currentId });
+      announce(room, 'afk', current.name + ' took too long. A bot is holding the seat. Tap Reclaim seat to take it back.', currentId);
+      room.botDueAt = now;
+      persistRooms();
+      broadcast(room);
+    } else {
+      current.timeoutCount = (current.timeoutCount || 0) + 1;
+      audit(room, 'turn-timeout', { playerId: currentId, count: current.timeoutCount });
+      if (current.timeoutCount >= 3) {
+        announce(room, 'forfeit', current.name + ' timed out three times and forfeits the match.', currentId);
+        doForfeit(room, currentId, 'three-timeouts');
+      } else {
+        announce(room, 'timeout', current.name + ' ran out of time and picks from the Market. Timeout ' + current.timeoutCount + ' of 3.', currentId);
+        doDraw(room, currentId);
+      }
+    }
+  }
+}
+function sweep() {
+  for (const room of rooms.values()) {
+    try { tickRoom(room); } catch (e) { console.log('Whot tick failed for ' + room.code + '.'); }
+    if (room.status === 'finished' && room.stakeNaira > 0 && !room.adminMailed && process.env.RESEND_API_KEY) {
+      if (!room.adminMail || Date.now() - room.adminMail.at > 5 * 60 * 1000) sendAdminMail(room).catch(() => {});
+    }
+  }
+}
+const tickTimer = setInterval(sweep, 400);
+if (tickTimer.unref) tickTimer.unref();
+const moneyTimer = setInterval(() => {
+  if (!paystack.enabled) return;
+  payments.pendingOlderThan(Number(process.env.KP_SWEEP_AGE_MS) || 60000).slice(0, 5).forEach((rec) => {
+    confirmReference(rec.reference, 'sweep').catch(() => {});
+  });
+  payouts.sweep(Number(process.env.KP_SWEEP_AGE_MS) || 60000).catch(() => {});
+}, Number(process.env.KP_SWEEP_INTERVAL_MS) || 30000);
+if (moneyTimer.unref) moneyTimer.unref();
+
+if (require.main === module) {
+  server.listen(PORT, HOST, () => {
+    console.log('Whot listening on ' + HOST + ':' + PORT + ' (house ' + HOUSE + '%, payments ' + payMode + ', payouts ' + (process.env.KP_PAYOUT_MODE === 'auto' ? 'auto' : 'manual') + ').');
+    console.log(payMode === 'redirect'
+      ? 'Paystack is set up. Payments settle from the signed webhook, verify calls, and the reconcile sweep.'
+      : payMode === 'test'
+        ? 'Payments run in test mode. No real money moves.'
+        : 'Payments are not set up on this host. Free tables work; staked tables cannot collect.');
+  });
+}
+module.exports = { server, rooms, roomView };
