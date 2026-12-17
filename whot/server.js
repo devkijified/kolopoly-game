@@ -1471,7 +1471,7 @@ function tickRoom(room) {
     if (room.stakeNaira === 0) {
       current.afkBot = true;
       audit(room, 'afk-timeout', { playerId: currentId });
-      announce(room, 'afk', current.name + ' took too long. A bot is holding the seat. Tap Reclaim to take it back.', currentId);
+      announce(room, 'afk', current.name + ' took too long. A bot is holding the seat. Tap Reclaim seat to take it back.', currentId);
       room.botDueAt = now;
       persistRooms();
       broadcast(room);

@@ -39,18 +39,21 @@ function shapeSvg(shape, size) {
 function cardHtml(card, extraClass) {
   const cls = 'card shape-' + esc(card.shape) + (extraClass ? ' ' + extraClass : '');
   if (card.shape === 'whot') {
-    return '<div class="' + cls + '" aria-hidden="true">' +
-      '<div class="corner tl"><span class="v">20</span>' + shapeSvg('whot', 14) + '</div>' +
-      '<div class="centre"><span class="whot-word">WHOT</span><span class="big-v">20</span></div>' +
-      '<div class="corner br"><span class="v">20</span>' + shapeSvg('whot', 14) + '</div></div>';
+    const crest = SHAPES.map((sh) => shapeSvg(sh, 13)).join('');
+    return '<div class="' + cls + '" aria-hidden="true"><span class="card-frame"></span>' +
+      '<div class="corner tl"><span class="v">20</span></div>' +
+      '<div class="centre whot-centre"><span class="whot-word">WHOT</span>' +
+      '<span class="whot-crest">' + crest + '</span></div>' +
+      '<div class="corner br"><span class="v">20</span></div></div>';
   }
-  return '<div class="' + cls + '" aria-hidden="true">' +
-    '<div class="corner tl"><span class="v">' + esc(card.value) + '</span>' + shapeSvg(card.shape, 14) + '</div>' +
-    '<div class="centre">' + shapeSvg(card.shape, 44) + '<span class="big-v">' + esc(card.value) + '</span></div>' +
-    '<div class="corner br"><span class="v">' + esc(card.value) + '</span>' + shapeSvg(card.shape, 14) + '</div></div>';
+  return '<div class="' + cls + '" aria-hidden="true"><span class="card-frame"></span>' +
+    '<div class="corner tl"><span class="v">' + esc(card.value) + '</span>' + shapeSvg(card.shape, 15) + '</div>' +
+    '<div class="centre"><span class="emblem">' + shapeSvg(card.shape, 64) + '</span></div>' +
+    '<div class="corner br"><span class="v">' + esc(card.value) + '</span>' + shapeSvg(card.shape, 15) + '</div></div>';
 }
 function cardBackHtml(extraClass) {
-  return '<div class="card card-back' + (extraClass ? ' ' + extraClass : '') + '" aria-hidden="true"><span class="back-word">WHOT</span></div>';
+  return '<div class="card card-back' + (extraClass ? ' ' + extraClass : '') + '" aria-hidden="true">' +
+    '<span class="back-medal"><span class="back-word">WHOT</span></span></div>';
 }
 function cardName(card) {
   return card.shape === 'whot' ? 'Whot 20' : SHAPE_LABEL[card.shape] + ' ' + card.value;
@@ -104,7 +107,7 @@ if (!state.guestId) { state.guestId = newGuestId(); store.set('whot_guest', stat
 
 const isLocal = ['localhost', '127.0.0.1'].includes(location.hostname);
 const demoParam = new URLSearchParams(location.search).get('demo');
-if (isLocal && ['lobby', 'custom', 'table', 'shape', 'win'].includes(demoParam)) state.demo = demoParam;
+if (isLocal && ['lobby', 'custom', 'table', 'shape', 'win', 'toast', 'afk'].includes(demoParam)) state.demo = demoParam;
 
 /* ---------------- Audio ---------------- */
 let audioCtx = null;
@@ -124,14 +127,53 @@ function beep(freq, dur, delay, type) {
     osc.start(t); osc.stop(t + dur + 0.02);
   } catch (e) {}
 }
+function cardSnap() {
+  if (state.muted) return;
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const t = audioCtx.currentTime;
+    const len = Math.floor(audioCtx.sampleRate * 0.045);
+    const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    const src = audioCtx.createBufferSource(); src.buffer = buf;
+    const filter = audioCtx.createBiquadFilter(); filter.type = 'bandpass'; filter.frequency.value = 1900; filter.Q.value = 0.8;
+    const gain = audioCtx.createGain(); gain.gain.value = 0.22;
+    src.connect(filter).connect(gain).connect(audioCtx.destination);
+    src.start(t);
+  } catch (e) {}
+}
 function sfx(kind) {
-  if (kind === 'play') { beep(520, 0.09, 0, 'triangle'); beep(780, 0.1, 0.06, 'triangle'); }
-  else if (kind === 'draw') beep(330, 0.1, 0, 'triangle');
-  else if (kind === 'last') { beep(880, 0.12, 0); beep(880, 0.12, 0.16); }
+  if (kind === 'play') { cardSnap(); beep(520, 0.09, 0.02, 'triangle'); beep(780, 0.1, 0.08, 'triangle'); }
+  else if (kind === 'draw') { cardSnap(); beep(330, 0.1, 0.03, 'triangle'); }
+  else if (kind === 'hold') { cardSnap(); beep(587, 0.1, 0.02, 'triangle'); beep(880, 0.16, 0.11, 'triangle'); }
+  else if (kind === 'suspension') { cardSnap(); beep(392, 0.14, 0.02, 'sine'); beep(262, 0.22, 0.14, 'sine'); }
+  else if (kind === 'general') { cardSnap(); [440, 554, 659, 880].forEach((f, i) => beep(f, 0.13, 0.03 + i * 0.07, 'triangle')); }
+  else if (kind === 'pick3') { cardSnap(); [330, 262, 196].forEach((f, i) => beep(f, 0.15, 0.03 + i * 0.11, 'square')); }
+  else if (kind === 'last') { beep(880, 0.12, 0); beep(880, 0.12, 0.16); beep(1175, 0.2, 0.32); }
   else if (kind === 'win') { [523, 659, 784, 1047].forEach((f, i) => beep(f, 0.22, i * 0.13, 'triangle')); }
-  else if (kind === 'pick') { beep(220, 0.16, 0, 'square'); beep(185, 0.2, 0.14, 'square'); }
+  else if (kind === 'pick') { cardSnap(); beep(220, 0.16, 0.02, 'square'); beep(185, 0.2, 0.16, 'square'); }
   else if (kind === 'turn') beep(660, 0.09, 0, 'sine');
   else if (kind === 'error') beep(196, 0.16, 0, 'square');
+}
+
+/* Centre-table action callout burst. Non-blocking, fades on its own. */
+const CALLOUTS = {
+  'hold-on': ['HOLD ON!', 'hold'],
+  'pick-two': ['PICK TWO! +2', 'pick'],
+  'pick-three': ['PICK THREE! +3', 'pick3'],
+  'suspension': ['SUSPENSION!', 'suspension'],
+  'general-market': ['GENERAL MARKET!', 'general'],
+  'last-card': ['LAST CARD!', 'last'],
+  'check-up': ['CHECK UP!', 'win'],
+};
+function callout(text) {
+  const rootEl = $('#callout-root');
+  if (!rootEl) return;
+  rootEl.innerHTML = '<div class="callout">' + esc(text) + '</div>';
+  const el = rootEl.firstChild;
+  setTimeout(() => { if (el.parentNode) el.remove(); }, 1250);
 }
 
 /* ---------------- Toasts ---------------- */
@@ -514,7 +556,7 @@ function renderRoomLobby(room) {
       '<p class="muted small" style="text-align:center">You pay by card or transfer. If the game never starts, your stake comes back.</p>';
   }
   if (mySeat && mySeat.afkBot) {
-    actions += '<button class="btn btn-green btn-big btn-block" data-action="reclaim">Take my seat back</button>';
+    actions += '<button class="btn btn-green btn-big btn-block" data-action="reclaim">Reclaim seat</button>';
   }
   if (host) {
     if (!staked && emptySeats > 0) {
@@ -572,6 +614,12 @@ function pendingText(room) {
   return kindWord + '! Tap Market to pick ' + g.pendingPick + ' cards.';
 }
 
+function discardTilt(card) {
+  const id = String((card && card.id) || '');
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) % 997;
+  return ((h % 81) / 10 - 4).toFixed(1);
+}
 function renderTable(room) {
   const g = room.game || {};
   const mySeat = me(room);
@@ -582,11 +630,23 @@ function renderTable(room) {
   const topChanged = state.lastTopId !== null && g.topCard && state.lastTopId !== g.topCard.id;
   const hand = g.yourHand || [];
 
+  const n = hand.length;
+  const cardW = window.innerHeight <= 700 ? 62 : 74;
+  const avail = Math.min(window.innerWidth, 480) - 58;
+  const fits = n <= 7;
+  const step = n > 1
+    ? (fits ? Math.min(cardW + 7, (avail - cardW) / (n - 1)) : Math.round(cardW * 0.6))
+    : cardW;
+  const overlap = Math.round(step - cardW);
+  const mid = (n - 1) / 2;
   const handHtml = hand.map((card, i) => {
     const can = myTurn && playable.has(card.id);
     const isNew = !state.knownHandIds.has(card.id);
+    const rot = ((i - mid) * (fits ? 3.4 : 2)).toFixed(1);
+    const arc = Math.round(Math.abs(i - mid) * Math.abs(i - mid) * 1.6);
     return '<button type="button" class="hand-card' + (can ? ' playable' : myTurn ? ' dim' : '') + (isNew ? ' deal-in' : '') + '"' +
-      ' style="animation-delay:' + (isNew ? Math.min(i * 60, 420) : 0) + 'ms"' +
+      ' style="margin-left:' + (i === 0 ? 0 : overlap) + 'px;--rot:' + rot + 'deg;--arc:' + arc + 'px;z-index:' + (can ? 20 + i : i + 1) +
+      ';animation-delay:' + (isNew ? Math.min(i * 60, 420) : 0) + 'ms"' +
       ' data-action="play-card" data-card-id="' + esc(card.id) + '"' +
       ' aria-label="Play ' + esc(cardName(card)) + (can ? '' : ' (not playable now)') + '"' +
       (can ? '' : ' aria-disabled="true"') + '>' + cardHtml(card) + '</button>';
@@ -620,7 +680,8 @@ function renderTable(room) {
     'aria-label="Market, ' + esc(g.marketCount == null ? '' : g.marketCount) + ' cards. ' + (myTurn ? 'Tap to pick a card.' : '') + '">' +
     cardBackHtml() + '<span class="market-count">' + esc(g.marketCount == null ? '?' : g.marketCount) + '</span></button>' +
     '<div class="pile-label">Market</div></div>' +
-    '<div class="pile"><div class="discard-slot">' + cardHtml(top, topChanged ? 'pop' : '') + called + '</div>' +
+    '<div class="pile"><div class="discard-slot"><div class="discard-tilt" style="transform:rotate(' + discardTilt(top) + 'deg)">' +
+    cardHtml(top, topChanged ? 'pop' : '') + '</div>' + called + '</div>' +
     '<div class="pile-label">Play on this</div></div>' +
     '</div></div>' +
 
@@ -635,10 +696,11 @@ function renderTable(room) {
     '<span class="you-name">' + esc(mySeat ? mySeat.name : state.name) + ' (you)</span>' +
     (mySeat && mySeat.lastCard ? '<span class="badge last">Last Card!</span>' : '') +
     '<span class="spacer"></span>' +
-    '<span class="chip dark">' + hand.length + (hand.length === 1 ? ' card' : ' cards') + '</span>' +
-    (mySeat && mySeat.afkBot ? '<button class="btn btn-sm btn-gold" data-action="reclaim">Take my seat back</button>' : '') +
+    (mySeat && mySeat.afkBot
+      ? '<button class="btn btn-sm btn-gold reclaim-pill" data-action="reclaim">Reclaim seat</button>'
+      : '<span class="chip dark">' + hand.length + (hand.length === 1 ? ' card' : ' cards') + '</span>') +
     '</div>' +
-    '<div class="hand-scroll" id="hand-scroll">' + (handHtml || '<div class="hand-hint">No cards in hand.</div>') + '</div>' +
+    '<div class="hand-scroll' + (fits ? ' fits' : ' scrolls') + '" id="hand-scroll">' + (handHtml || '<div class="hand-hint">No cards in hand.</div>') + '</div>' +
     '<div class="hand-hint">' + (myTurn
       ? (g.pendingPick ? 'Block with a 2, or tap Market to pick.' : 'Tap a glowing card to play it.')
       : 'Your cards glow when it is your turn.') + '</div>' +
@@ -811,6 +873,7 @@ async function loadAdminQueue() {
 
 /* ---------------- Render dispatch ---------------- */
 function render() {
+  document.body.dataset.view = state.room && state.room.status !== 'lobby' ? 'table' : 'page';
   if (location.pathname === '/admin' && !state.demo) { renderAdmin(); return; }
   const room = state.room;
   if (!room) { renderHome(); return; }
@@ -866,15 +929,19 @@ let lastAnnounceAt = 0;
 function onAnnounce(msg) {
   const text = msg.text || '';
   if (!text) return;
+  const kind = msg.kind || '';
+  const burst = CALLOUTS[kind];
+  if (burst) {
+    callout(burst[0]);
+    sfx(burst[1]);
+    lastAnnounceAt = Date.now();
+    return;
+  }
   const now = Date.now();
   if (now - lastAnnounceAt < 250) return;
   lastAnnounceAt = now;
-  const kind = msg.kind || '';
-  const big = kind === 'last_card' || kind === 'check_up' || /last card|check up/i.test(text);
-  toast(text, big);
-  if (kind === 'check_up' || /check up/i.test(text)) sfx('win');
-  else if (kind === 'last_card' || /last card/i.test(text)) sfx('last');
-  else if (/pick/i.test(text)) sfx('pick');
+  toast(text);
+  if (/pick/i.test(text)) sfx('pick');
   else sfx('play');
 }
 
@@ -1207,7 +1274,8 @@ document.addEventListener('click', async (ev) => {
     }
     if (card.shape === 'whot') { openShapePicker(card.id); return; }
     sfx('play');
-    wsSend({ type: 'play', cardId: card.id });
+    flyCard(el, $('.discard-slot'));
+    setTimeout(() => wsSend({ type: 'play', cardId: card.id }), 150);
     return;
   }
   if (action === 'pick-shape') {
@@ -1224,7 +1292,8 @@ document.addEventListener('click', async (ev) => {
     if (roomPaused()) { toast('Game is paused. Waiting for a player to reconnect.'); return; }
     if (g.currentPlayerId !== state.room.youId) { toast('Wait for your turn to pick from Market.'); return; }
     sfx('draw');
-    wsSend({ type: 'draw' });
+    flyCard(el, $('.hand-scroll'), true);
+    setTimeout(() => wsSend({ type: 'draw' }), 150);
     return;
   }
 
@@ -1311,6 +1380,31 @@ document.addEventListener('input', (ev) => {
     ev.target.value = ev.target.value.replace(/\D/g, '').slice(0, 10);
   }
 });
+
+function flyCard(fromEl, toEl, shrink) {
+  if (!fromEl || !toEl || !fromEl.animate) return;
+  try {
+    const a = fromEl.getBoundingClientRect();
+    const b = toEl.getBoundingClientRect();
+    const clone = fromEl.cloneNode(true);
+    clone.className = 'fly-clone';
+    clone.removeAttribute('data-action');
+    clone.style.left = a.left + 'px';
+    clone.style.top = a.top + 'px';
+    clone.style.width = a.width + 'px';
+    clone.style.height = a.height + 'px';
+    document.body.appendChild(clone);
+    const dx = (b.left + b.width / 2) - (a.left + a.width / 2);
+    const dy = (b.top + b.height / 2) - (a.top + a.height / 2);
+    const scale = shrink ? 0.78 : Math.min(1.28, (b.width || a.width) / a.width);
+    const anim = clone.animate([
+      { transform: 'translate(0,0) rotate(0deg) scale(1)', opacity: 1 },
+      { transform: 'translate(' + dx + 'px,' + dy + 'px) rotate(' + (shrink ? -6 : 3) + 'deg) scale(' + scale + ')', opacity: 0.92 },
+    ], { duration: 300, easing: 'cubic-bezier(.25,.8,.35,1)' });
+    anim.onfinish = () => clone.remove();
+    setTimeout(() => clone.remove(), 450);
+  } catch (e) {}
+}
 
 /* ---------------- Demo mode (localhost screenshots only) ---------------- */
 function demoPlayer(id, name, extra) {
@@ -1421,6 +1515,26 @@ function startDemo() {
     state.turnTotalMs = 30000;
     render();
     openShapePicker('c6');
+    return;
+  }
+  if (state.demo === 'toast' || state.demo === 'afk') {
+    state.room = demoRoom('playing');
+    if (state.demo === 'afk') {
+      state.room.players[0].afkBot = true;
+      state.room.game.currentPlayerId = 'p2';
+      state.room.game.pendingPick = 0;
+      state.room.game.pendingKind = null;
+      state.room.game.playableIds = [];
+    }
+    state.serverOffset = 0;
+    state.turnTotalMs = 30000;
+    render();
+    if (state.demo === 'toast') {
+      callout('PICK TWO! +2');
+      toast('Funke played Triangle 2. Pick Two!');
+    } else {
+      toast('A bot is holding your seat. Tap Reclaim seat to take it back.');
+    }
     return;
   }
   if (state.demo === 'win') {

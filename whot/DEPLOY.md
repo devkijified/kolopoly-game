@@ -44,7 +44,7 @@ Description=Whot multiplayer card game
 After=network.target
 
 [Service]
-WorkingDirectory=/opt/kolopoly-game
+WorkingDirectory=/opt/kolopoly/app
 EnvironmentFile=/etc/kolopoly/env
 EnvironmentFile=/etc/whot/env
 ExecStart=/usr/bin/node whot/server.js
@@ -110,22 +110,36 @@ import /etc/caddy/sites/whot.caddy
 
 ## 4. Deploy script
 
-The box deploy timer pulls `main` and restarts services selectively.
-Add `whot/` to `/opt/kolopoly/deploy.sh` beside the existing
-Kolopoly and Onile paths, so a change under `whot/` (or a shared
-module Whot imports: `auth.js`, `mailer.js`, `paystack.js`,
-`pay-provider.js`, `payouts.js`) restarts only the Whot service:
+The box deploy timer runs `/opt/kolopoly/deploy.sh` every 5 minutes:
+it fetches `main`, fast-forwards the checkout in `/opt/kolopoly/app`,
+runs `npm install`, and restarts the services whose code changed.
+Add Whot to that selective restart so a change under `whot/` (or a
+shared module Whot imports: `auth.js`, `mailer.js`, `paystack.js`,
+`pay-provider.js`, `payouts.js`) restarts only the Whot service.
 
+Capture the revision before the fast-forward, then compare after it.
+In `/opt/kolopoly/deploy.sh`, before the pull:
+
+```bash
+cd /opt/kolopoly/app
+OLD_REV="$(git rev-parse HEAD)"
+# ... existing fetch, fast-forward and npm install steps ...
+NEW_REV="$(git rev-parse HEAD)"
+CHANGED="$(git diff --name-only "$OLD_REV" "$NEW_REV")"
 ```
-# in /opt/kolopoly/deploy.sh, with the other selective restarts
-if changed_paths_match 'whot/' 'auth.js' 'mailer.js' 'paystack.js' 'pay-provider.js' 'payouts.js'; then
+
+Then with the other selective restarts:
+
+```bash
+if printf '%s\n' "$CHANGED" | grep -Eq '^(whot/|auth\.js$|mailer\.js$|paystack\.js$|pay-provider\.js$|payouts\.js$)'; then
   systemctl restart whot
 fi
 ```
 
-Match the exact helper the script already uses for Onile. A Whot-only
-change must not restart Kolopoly or Onile, and a Kolopoly-only change
-must not restart Whot mid-match.
+If the script already computes a changed-file list for Kolopoly and
+Onile, reuse that list in the `grep` instead of adding a second one.
+A Whot-only merge must not restart Kolopoly or Onile, and a
+Kolopoly-only merge must not restart Whot mid-match.
 
 ## 5. Paystack
 
