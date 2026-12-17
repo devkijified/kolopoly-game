@@ -1,0 +1,513 @@
+'use strict';
+// Nigerian Whot engine. Pure game state and rules, no I/O. The server
+// owns rooms, sockets, timers and money; this module owns the cards.
+// Every move is validated here, and publicState is the only view a
+// client should ever receive, because it never carries other hands.
+
+const SHAPES = ['circle', 'triangle', 'cross', 'square', 'star'];
+
+// The standard 54 card deck, shape by shape.
+const DECK_VALUES = {
+  circle: [1, 2, 3, 4, 5, 7, 8, 10, 11, 12, 13, 14],
+  triangle: [1, 2, 3, 4, 5, 7, 8, 10, 11, 12, 13, 14],
+  cross: [1, 2, 3, 5, 7, 10, 11, 13, 14],
+  square: [1, 2, 3, 5, 7, 10, 11, 13, 14],
+  star: [1, 2, 3, 4, 5, 7, 8]
+};
+const WHOT_COUNT = 5;
+
+// Values that do something beyond matching. A starting card is never
+// one of these, so the first player faces a plain match.
+const ACTION_VALUES = [1, 2, 5, 8, 14, 20];
+
+function isActionCard(card) {
+  return !!card && ACTION_VALUES.includes(card.value);
+}
+
+function buildDeck() {
+  const deck = [];
+  for (const shape of SHAPES) {
+    for (const value of DECK_VALUES[shape]) {
+      deck.push({ id: shape + '-' + value, shape, value });
+    }
+  }
+  for (let i = 1; i <= WHOT_COUNT; i++) {
+    deck.push({ id: 'whot-20-' + i, shape: 'whot', value: 20 });
+  }
+  return deck;
+}
+
+// Rules always come out in one shape. Standard mode forces every
+// toggle off, whatever was passed in. If mode is missing but a toggle
+// is on, the room is treated as custom so a host choice is not lost.
+function normalizeRules(input) {
+  const src = input && typeof input === 'object' ? input : {};
+  const toggles = {
+    noPick3: src.noPick3 === true,
+    noBlockPick2: src.noBlockPick2 === true,
+    eightHoldOn: src.eightHoldOn === true
+  };
+  let mode = 'standard';
+  if (src.mode === 'custom') mode = 'custom';
+  else if (src.mode == null && (toggles.noPick3 || toggles.noBlockPick2 || toggles.eightHoldOn)) mode = 'custom';
+  if (mode === 'standard') {
+    return { mode, noPick3: false, noBlockPick2: false, eightHoldOn: false };
+  }
+  return { mode, ...toggles };
+}
+
+// Hand count value: a Star counts double its face, Whot counts 20,
+// everything else counts its face.
+function cardValue(card) {
+  if (!card) return 0;
+  if (card.shape === 'whot' || card.value === 20) return 20;
+  if (card.shape === 'star') return card.value * 2;
+  return card.value;
+}
+
+function handValue(cards) {
+  return (cards || []).reduce((sum, card) => sum + cardValue(card), 0);
+}
+
+function shuffle(cards, rng) {
+  const out = cards.slice();
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = out[i];
+    out[i] = out[j];
+    out[j] = tmp;
+  }
+  return out;
+}
+
+function copyCard(card) {
+  return card ? { id: card.id, shape: card.shape, value: card.value } : null;
+}
+
+// createGame({ playerIds, rules, rng, deck })
+// Deals 5 cards each, flips 1 non-action starting card to the discard
+// pile, and leaves the rest as the Market. A supplied deck is used in
+// order (deal from the front, then the first non-action card starts),
+// which is how tests build exact tables. Without one, a fresh deck
+// is shuffled with rng.
+function createGame(opts) {
+  const options = opts || {};
+  const playerIds = Array.isArray(options.playerIds) ? options.playerIds.slice() : [];
+  if (playerIds.length < 2 || playerIds.length > 6) {
+    throw new Error('Whot needs 2 to 6 players.');
+  }
+  if (new Set(playerIds).size !== playerIds.length) {
+    throw new Error('Whot player ids must be unique.');
+  }
+  const rng = typeof options.rng === 'function' ? options.rng : Math.random;
+  let pile;
+  if (Array.isArray(options.deck)) {
+    pile = options.deck.map(copyCard);
+  } else {
+    pile = shuffle(buildDeck(), rng);
+  }
+  if (pile.length < playerIds.length * 5 + 1) {
+    throw new Error('Not enough cards to deal this Whot game.');
+  }
+
+  const hands = {};
+  for (const id of playerIds) hands[id] = [];
+  for (let round = 0; round < 5; round++) {
+    for (const id of playerIds) hands[id].push(pile.shift());
+  }
+  let startAt = pile.findIndex((card) => !isActionCard(card));
+  if (startAt === -1) startAt = 0; // a hand-built deck with no plain card still starts
+  const starting = pile.splice(startAt, 1)[0];
+
+  const state = {
+    playerIds,
+    rules: normalizeRules(options.rules),
+    hands,
+    market: pile,
+    discard: [starting],
+    currentIndex: 0,
+    calledShape: null,
+    pendingPick: 0,
+    pendingKind: null,
+    winnerId: null,
+    finished: false,
+    finishReason: null,
+    eliminated: [],
+    turnCount: 0,
+    lastEvent: null
+  };
+  // Kept off the enumerable surface so a serialized state stays plain
+  // data. If a state is reloaded without it, shuffles fall back to
+  // Math.random.
+  Object.defineProperty(state, 'rng', { value: rng, writable: true, enumerable: false });
+  return state;
+}
+
+function currentPlayerId(state) {
+  if (!state || !Array.isArray(state.playerIds) || state.playerIds.length === 0) return null;
+  return state.playerIds[state.currentIndex] != null ? state.playerIds[state.currentIndex] : null;
+}
+
+function topCard(state) {
+  if (!state || !Array.isArray(state.discard) || state.discard.length === 0) return null;
+  return state.discard[state.discard.length - 1];
+}
+
+function activeIds(state) {
+  return state.playerIds.filter((id) => !state.eliminated.includes(id));
+}
+
+function isPlayable(state, card) {
+  if (state.pendingPick > 0) {
+    return state.pendingKind === 2 && !state.rules.noBlockPick2 && card.value === 2;
+  }
+  if (card.shape === 'whot' || card.value === 20) return true;
+  const top = topCard(state);
+  if (!top) return true;
+  if (state.calledShape) return card.shape === state.calledShape;
+  return card.shape === top.shape || card.value === top.value;
+}
+
+function playableCards(state, playerId) {
+  if (!state || state.finished) return [];
+  if (!state.playerIds.includes(playerId)) return [];
+  if (state.eliminated.includes(playerId)) return [];
+  if (currentPlayerId(state) !== playerId) return [];
+  return (state.hands[playerId] || []).filter((card) => isPlayable(state, card));
+}
+
+// Move the turn forward by a number of active seats, skipping anyone
+// who has forfeited. Two steps in a 2 player game lands back on the
+// same player, which is exactly how Suspension plays there.
+function advance(state, steps) {
+  const total = state.playerIds.length;
+  let left = steps;
+  let index = state.currentIndex;
+  let guard = 0;
+  while (left > 0 && guard < total * 4 + 4) {
+    index = (index + 1) % total;
+    guard++;
+    if (!state.eliminated.includes(state.playerIds[index])) left--;
+  }
+  state.currentIndex = index;
+}
+
+function fail(error, message) {
+  return { ok: false, error, message };
+}
+
+function recordEvents(state, events) {
+  if (events.length > 0) state.lastEvent = events[events.length - 1];
+  return events;
+}
+
+function finish(state, winnerId, reason) {
+  state.winnerId = winnerId;
+  state.finished = true;
+  state.finishReason = reason;
+  state.pendingPick = 0;
+  state.pendingKind = null;
+  state.calledShape = null;
+}
+
+function handValuesOf(state) {
+  const values = {};
+  for (const id of activeIds(state)) values[id] = handValue(state.hands[id] || []);
+  return values;
+}
+
+// Lowest hand value wins, then fewest cards, then earliest seat.
+function countWinner(state) {
+  let best = null;
+  for (const id of activeIds(state)) {
+    const hand = state.hands[id] || [];
+    const value = handValue(hand);
+    if (
+      best === null ||
+      value < best.value ||
+      (value === best.value && hand.length < best.count)
+    ) {
+      best = { id, value, count: hand.length };
+    }
+  }
+  return best ? best.id : null;
+}
+
+function finishByCount(state, events) {
+  const winnerId = countWinner(state);
+  const values = handValuesOf(state);
+  finish(state, winnerId, 'count');
+  events.push({
+    kind: 'count-finish',
+    playerId: winnerId,
+    text: 'The Market is finished. Hands are counted.',
+    handValues: values
+  });
+  return winnerId;
+}
+
+// Cards the Market can still supply: what is in it, plus the discard
+// pile under the top card, which can be reshuffled back in.
+function marketSupply(state) {
+  return state.market.length + Math.max(0, state.discard.length - 1);
+}
+
+// Draw count cards into a hand. The caller checks supply first, so
+// this never draws part of a penalty and then gives up.
+function drawInto(state, playerId, count, events) {
+  let drawn = 0;
+  while (drawn < count) {
+    if (state.market.length === 0) {
+      const top = state.discard.pop();
+      const rng = typeof state.rng === 'function' ? state.rng : Math.random;
+      state.market = shuffle(state.discard, rng);
+      state.discard = top ? [top] : [];
+      events.push({
+        kind: 'reshuffle',
+        playerId,
+        text: 'The discard pile is shuffled back into the Market.'
+      });
+    }
+    const card = state.market.shift();
+    if (!card) break;
+    state.hands[playerId].push(card);
+    drawn++;
+  }
+  return drawn;
+}
+
+function shapeName(shape) {
+  return shape ? shape.charAt(0).toUpperCase() + shape.slice(1) : '';
+}
+
+function cardName(card) {
+  if (card.shape === 'whot') return 'Whot 20';
+  return shapeName(card.shape) + ' ' + card.value;
+}
+
+// playCard(state, playerId, cardId, calledShape)
+// Validates the turn, the card and the match, then applies the card
+// effect. A final card wins at once, even an action card, and no
+// penalty is left pending after the win.
+function playCard(state, playerId, cardId, calledShape) {
+  if (!state || state.finished) return fail('finished', 'This game is already finished.');
+  if (!state.playerIds.includes(playerId)) return fail('unknown-player', 'That player is not in this game.');
+  if (state.eliminated.includes(playerId)) return fail('eliminated', 'That player has left this game.');
+  if (currentPlayerId(state) !== playerId) return fail('not-your-turn', 'It is not your turn yet.');
+
+  const hand = state.hands[playerId] || [];
+  const at = hand.findIndex((card) => card.id === cardId);
+  if (at === -1) return fail('card-not-in-hand', 'That card is not in your hand.');
+  const card = hand[at];
+  if (!isPlayable(state, card)) {
+    if (state.pendingPick > 0) {
+      return fail('not-playable', 'You must pick ' + state.pendingPick + ' from the Market.');
+    }
+    return fail('not-playable', 'That card does not match the card on the table.');
+  }
+  const isWhot = card.shape === 'whot' || card.value === 20;
+  const isFinalCard = hand.length === 1;
+  if (isWhot && !isFinalCard && !SHAPES.includes(calledShape)) {
+    return fail('called-shape-required', 'Pick the shape you want: Circle, Triangle, Cross, Square or Star.');
+  }
+
+  hand.splice(at, 1);
+  state.discard.push(card);
+  state.turnCount++;
+  const events = [{ kind: 'play', playerId, text: 'Played ' + cardName(card) + '.', card: copyCard(card) }];
+
+  if (isFinalCard) {
+    finish(state, playerId, 'checkup');
+    events.push({ kind: 'check-up', playerId, text: 'Check Up!' });
+    recordEvents(state, events);
+    return { ok: true, events };
+  }
+
+  const wasDefending = state.pendingPick > 0 && state.pendingKind === 2 && card.value === 2;
+
+  if (isWhot) {
+    state.calledShape = calledShape;
+    events.push({
+      kind: 'whot-called',
+      playerId,
+      text: 'Whot! ' + shapeName(calledShape) + ' is called.',
+      card: copyCard(card),
+      calledShape
+    });
+    advance(state, 1);
+  } else {
+    state.calledShape = null;
+    if (card.value === 1) {
+      events.push({ kind: 'hold-on', playerId, text: 'Hold On. Play again.', card: copyCard(card) });
+      // Turn stays with this player.
+    } else if (card.value === 2) {
+      state.pendingPick = wasDefending ? state.pendingPick + 2 : 2;
+      state.pendingKind = 2;
+      events.push({
+        kind: 'pick-two',
+        playerId,
+        text: wasDefending
+          ? 'Blocked. Pick ' + state.pendingPick + ' moves to the next player.'
+          : 'Pick Two.',
+        card: copyCard(card),
+        pendingPick: state.pendingPick
+      });
+      advance(state, 1);
+    } else if (card.value === 5 && !state.rules.noPick3) {
+      state.pendingPick = 3;
+      state.pendingKind = 3;
+      events.push({
+        kind: 'pick-three',
+        playerId,
+        text: 'Pick Three.',
+        card: copyCard(card),
+        pendingPick: state.pendingPick
+      });
+      advance(state, 1);
+    } else if (card.value === 8 && state.rules.eightHoldOn) {
+      events.push({ kind: 'hold-on', playerId, text: 'Hold On. Play again.', card: copyCard(card) });
+      // Turn stays with this player at every table size.
+    } else if (card.value === 8) {
+      events.push({ kind: 'suspension', playerId, text: 'Suspension. Next player is skipped.', card: copyCard(card) });
+      advance(state, 2);
+    } else if (card.value === 14) {
+      const others = activeIds(state).filter((id) => id !== playerId);
+      if (marketSupply(state) < others.length) {
+        if (hand.length === 1) events.push({ kind: 'last-card', playerId, text: 'Last Card!' });
+        finishByCount(state, events);
+        recordEvents(state, events);
+        return { ok: true, events };
+      }
+      const draws = [];
+      for (const id of others) {
+        drawInto(state, id, 1, events);
+        draws.push({ playerId: id, count: 1 });
+      }
+      events.push({
+        kind: 'general-market',
+        playerId,
+        text: 'General Market. Everyone else picks one. Play again.',
+        card: copyCard(card),
+        draws
+      });
+      // Turn stays with this player.
+    } else {
+      advance(state, 1);
+    }
+  }
+
+  if (hand.length === 1) {
+    events.push({ kind: 'last-card', playerId, text: 'Last Card!' });
+  }
+  recordEvents(state, events);
+  return { ok: true, events };
+}
+
+// drawCards(state, playerId)
+// The current player picks from the Market: the full pending penalty
+// when one is aimed at them, otherwise one card. Either way the turn
+// passes. If the Market and the reshuffle together cannot supply the
+// full draw, nobody draws part of it; the round ends on hand count.
+function drawCards(state, playerId) {
+  if (!state || state.finished) return { ...fail('finished', 'This game is already finished.'), events: [], drawn: 0 };
+  if (!state.playerIds.includes(playerId)) return { ...fail('unknown-player', 'That player is not in this game.'), events: [], drawn: 0 };
+  if (state.eliminated.includes(playerId)) return { ...fail('eliminated', 'That player has left this game.'), events: [], drawn: 0 };
+  if (currentPlayerId(state) !== playerId) return { ...fail('not-your-turn', 'It is not your turn yet.'), events: [], drawn: 0 };
+
+  const need = state.pendingPick > 0 ? state.pendingPick : 1;
+  const events = [];
+  state.turnCount++;
+
+  if (marketSupply(state) < need) {
+    finishByCount(state, events);
+    recordEvents(state, events);
+    return { ok: true, events, drawn: 0 };
+  }
+
+  const wasPending = state.pendingPick > 0;
+  const drawn = drawInto(state, playerId, need, events);
+  state.pendingPick = 0;
+  state.pendingKind = null;
+  events.push({
+    kind: 'draw',
+    playerId,
+    text: wasPending ? 'Picked ' + drawn + ' from the Market.' : 'Picked one from the Market.',
+    count: drawn
+  });
+  advance(state, 1);
+  recordEvents(state, events);
+  return { ok: true, events, drawn };
+}
+
+// forfeit(state, playerId)
+// The player leaves the round. A penalty aimed at them is cleared,
+// the turn moves on if it was theirs, and one player left standing
+// wins the round.
+function forfeit(state, playerId) {
+  if (!state || state.finished) return { ...fail('finished', 'This game is already finished.'), events: [] };
+  if (!state.playerIds.includes(playerId)) return { ...fail('unknown-player', 'That player is not in this game.'), events: [] };
+  if (state.eliminated.includes(playerId)) return { ...fail('eliminated', 'That player has already left this game.'), events: [] };
+
+  const wasCurrent = currentPlayerId(state) === playerId;
+  state.eliminated.push(playerId);
+  const events = [{ kind: 'forfeit', playerId, text: 'Left the game.' }];
+
+  if (wasCurrent && state.pendingPick > 0) {
+    state.pendingPick = 0;
+    state.pendingKind = null;
+  }
+
+  const remaining = activeIds(state);
+  if (remaining.length === 1) {
+    finish(state, remaining[0], 'forfeit');
+    events.push({ kind: 'win', playerId: remaining[0], text: 'Wins the round.' });
+  } else if (wasCurrent) {
+    advance(state, 1);
+  }
+  recordEvents(state, events);
+  return { ok: true, events };
+}
+
+// The only state a client may see. The viewer's own hand, counts for
+// everyone else, and hand values only once the round is finished.
+function publicState(state, viewerId) {
+  const isPlayer = !!viewerId && state.playerIds.includes(viewerId);
+  const cardCounts = {};
+  for (const id of state.playerIds) cardCounts[id] = (state.hands[id] || []).length;
+  return {
+    yourHand: isPlayer ? (state.hands[viewerId] || []).map(copyCard) : [],
+    topCard: copyCard(topCard(state)),
+    calledShape: state.calledShape,
+    marketCount: state.market.length,
+    discardCount: state.discard.length,
+    currentPlayerId: currentPlayerId(state),
+    pendingPick: state.pendingPick,
+    pendingKind: state.pendingKind,
+    playableIds: isPlayer ? playableCards(state, viewerId).map((card) => card.id) : [],
+    winnerId: state.winnerId,
+    finished: state.finished,
+    finishReason: state.finishReason,
+    cardCounts,
+    lastCardIds: activeIds(state).filter((id) => (state.hands[id] || []).length === 1),
+    eliminated: state.eliminated.slice(),
+    handValues: state.finished ? handValuesOf(state) : null
+  };
+}
+
+module.exports = {
+  SHAPES,
+  ACTION_VALUES,
+  isActionCard,
+  buildDeck,
+  normalizeRules,
+  cardValue,
+  handValue,
+  createGame,
+  currentPlayerId,
+  topCard,
+  playableCards,
+  playCard,
+  drawCards,
+  forfeit,
+  publicState
+};

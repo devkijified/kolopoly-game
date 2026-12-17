@@ -1,0 +1,353 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const WebSocket = require('ws');
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const PORT = 4417;
+const BASE = 'http://127.0.0.1:' + PORT;
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'whot-test-'));
+let child = null;
+
+before(async () => {
+  child = spawn(process.execPath, ['whot/server.js'], {
+    cwd: root,
+    env: Object.assign({}, process.env, {
+      PORT: String(PORT),
+      KP_TEST: '1',
+      WHOT_PAY_MODE: 'test',
+      WHOT_DATA_DIR: dataDir,
+      WHOT_PUBLIC_URL: BASE,
+      KP_AUTH_SECRET: 'whot-test-secret',
+      KP_ADMIN_TOKEN: 'whot-test-admin',
+      WHOT_TURN_SECONDS: '30',
+      WHOT_RECONNECT_SECONDS: '30',
+      WHOT_FREE_GRACE_SECONDS: '1',
+      WHOT_BOT_DELAY_MS: '40'
+    }),
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  let log = '';
+  child.stdout.on('data', (d) => { log += d; });
+  child.stderr.on('data', (d) => { log += d; });
+  const deadline = Date.now() + 15000;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(BASE + '/api/health');
+      if (res.ok) return;
+    } catch (e) { /* not up yet */ }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error('Whot server did not start. Log: ' + log);
+});
+
+after(() => {
+  if (child) child.kill('SIGTERM');
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+async function api(method, route, body, token, cookie) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = 'Bearer ' + token;
+  if (cookie) headers.Cookie = cookie;
+  const res = await fetch(BASE + route, {
+    method,
+    headers,
+    body: body == null ? undefined : JSON.stringify(body)
+  });
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, data, setCookie: res.headers.get('set-cookie') || '' };
+}
+
+let userSeq = 0;
+async function signIn(name) {
+  userSeq += 1;
+  const email = 'player' + userSeq + '@example.com';
+  const req = await api('POST', '/api/auth/request', { name, email });
+  assert.equal(req.status, 200, JSON.stringify(req.data));
+  assert.ok(req.data.devCode, 'test mode returns the code');
+  const ver = await api('POST', '/api/auth/verify', { name, email, code: req.data.devCode });
+  assert.equal(ver.status, 200, JSON.stringify(ver.data));
+  return { token: ver.data.token, id: ver.data.player.id, email, name };
+}
+
+class Client {
+  constructor() {
+    this.rooms = [];
+    this.announces = [];
+    this.errors = [];
+    this.waiters = [];
+  }
+  connect(hello) {
+    return new Promise((resolve, reject) => {
+      this.ws = new WebSocket('ws://127.0.0.1:' + PORT + '/ws');
+      this.ws.on('open', () => this.ws.send(JSON.stringify(Object.assign({ type: 'hello' }, hello))));
+      this.ws.on('message', (raw) => {
+        const msg = JSON.parse(String(raw));
+        if (msg.type === 'room') this.rooms.push(msg.room);
+        if (msg.type === 'announce') this.announces.push(msg);
+        if (msg.type === 'error') this.errors.push(msg.message);
+        this.waiters = this.waiters.filter((w) => !w(msg));
+      });
+      this.ws.on('error', reject);
+      this.waitFor((m) => m.type === 'room' || m.type === 'error').then(resolve, reject);
+    });
+  }
+  get room() { return this.rooms[this.rooms.length - 1]; }
+  send(msg) { this.ws.send(JSON.stringify(msg)); }
+  waitFor(pred, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for a message. Errors: ' + this.errors.join('; '))), timeoutMs || 8000);
+      this.waiters.push((msg) => {
+        let hit = false;
+        try { hit = pred(msg); } catch (e) { hit = false; }
+        if (hit) { clearTimeout(timer); resolve(msg); return true; }
+        return false;
+      });
+    });
+  }
+  async waitRoom(pred, timeoutMs) {
+    if (this.room && pred(this.room)) return this.room;
+    const msg = await this.waitFor((m) => m.type === 'room' && pred(m.room), timeoutMs);
+    return msg.room;
+  }
+  close() { try { this.ws.close(); } catch (e) { /* gone */ } }
+}
+
+test('health and config report test payment mode', async () => {
+  const health = await api('GET', '/api/health');
+  assert.equal(health.data.service, 'whot');
+  assert.equal(health.data.payMode, 'test');
+  assert.equal(health.data.housePercent, 10);
+  const config = await api('GET', '/api/config');
+  assert.equal(config.data.paymentsReady, true);
+});
+
+test('stake validation and guest limits', async () => {
+  const guest = { name: 'Guest One', guestId: 'guest-one-1234' };
+  const staked = await api('POST', '/api/rooms', Object.assign({ stakeNaira: 200 }, guest));
+  assert.equal(staked.status, 401);
+  const user = await signIn('Stake Tester');
+  const tooSmall = await api('POST', '/api/rooms', { name: user.name, stakeNaira: 50 }, user.token);
+  assert.equal(tooSmall.status, 400);
+  const tooBig = await api('POST', '/api/rooms', { name: user.name, stakeNaira: 60000 }, user.token);
+  assert.equal(tooBig.status, 400);
+});
+
+test('free room lifecycle, bot seat, hidden hands, a real move', async () => {
+  const host = { name: 'Free Host', guestId: 'free-host-1234' };
+  const created = await api('POST', '/api/rooms', Object.assign({
+    stakeNaira: 0, maxPlayers: 4, isPrivate: false,
+    rules: { mode: 'custom', noPick3: true, noBlockPick2: false, eightHoldOn: true }
+  }, host));
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  const code = created.data.room.code;
+  assert.equal(created.data.room.rules.noPick3, true);
+  assert.equal(created.data.room.rules.eightHoldOn, true);
+
+  const open = await api('GET', '/api/rooms/open');
+  assert.ok(open.data.rooms.some((r) => r.code === code), 'open table is listed');
+
+  const a = new Client();
+  await a.connect(Object.assign({ code }, host));
+  a.send({ type: 'add_bot' });
+  await a.waitRoom((r) => r.players.length === 2 && r.players.some((p) => p.isBot));
+  a.send({ type: 'start' });
+  const started = await a.waitRoom((r) => r.status === 'playing');
+  assert.equal(started.game.yourHand.length, 5);
+  assert.ok(started.game.topCard, 'discard top is visible');
+  assert.equal(started.game.hands, undefined, 'no hands map leaks');
+  for (const p of started.players) assert.equal(p.hand, undefined, 'no player hand leaks');
+  const botSeat = started.players.find((p) => p.isBot);
+  assert.equal(botSeat.cardCount, 5);
+  assert.ok(started.youId.startsWith('g_') && !started.youId.includes('free-host-1234'), 'guest seat id cannot be replayed');
+  const payload = JSON.stringify(started);
+  assert.ok(!payload.includes('"hands"'), 'payload has no hands field');
+
+  // Play until the bot has also moved, or draw if nothing is playable.
+  const before = a.rooms.length;
+  if (started.game.currentPlayerId === started.youId) {
+    if (started.game.playableIds.length) {
+      const card = started.game.yourHand.find((c) => c.id === started.game.playableIds[0]);
+      a.send({ type: 'play', cardId: card.id, calledShape: card.shape === 'whot' ? 'circle' : undefined });
+    } else {
+      a.send({ type: 'draw' });
+    }
+  }
+  await new Promise((r) => setTimeout(r, 600));
+  assert.ok(a.rooms.length > before, 'state moved after the move or bot turn');
+  assert.deepEqual(a.errors, []);
+  a.close();
+});
+
+test('staked match: test payment, rule lock, pause, finish, collect, admin queue', async () => {
+  const host = await signIn('Staked Host');
+  const guest = await signIn('Staked Guest');
+  const created = await api('POST', '/api/rooms', {
+    name: host.name, stakeNaira: 200, maxPlayers: 2, isPrivate: true,
+    rules: { mode: 'custom', noPick3: true, noBlockPick2: true, eightHoldOn: true }
+  }, host.token);
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  const code = created.data.room.code;
+  assert.equal(created.data.room.prizeKobo, 36000, 'two 200 stakes, 10 percent house, 360 prize');
+  const open = await api('GET', '/api/rooms/open');
+  assert.ok(!open.data.rooms.some((r) => r.code === code), 'private table is not listed');
+
+  const joined = await api('POST', '/api/rooms/' + code + '/join', { name: guest.name }, guest.token);
+  assert.equal(joined.status, 200, JSON.stringify(joined.data));
+
+  const a = new Client();
+  const b = new Client();
+  await a.connect({ code, token: host.token, name: host.name });
+  await b.connect({ code, token: guest.token, name: guest.name });
+
+  // Bots are refused at a staked table.
+  a.send({ type: 'add_bot' });
+  await a.waitFor((m) => m.type === 'error' && /staked/.test(m.message));
+
+  // Rules can still change before anyone pays.
+  a.send({ type: 'set_rules', rules: { mode: 'custom', noPick3: false, noBlockPick2: true, eightHoldOn: true } });
+  await a.waitRoom((r) => r.rules.noPick3 === false);
+  a.send({ type: 'set_rules', rules: { mode: 'custom', noPick3: true, noBlockPick2: true, eightHoldOn: true } });
+  await a.waitRoom((r) => r.rules.noPick3 === true);
+
+  const payA = await api('POST', '/api/payments/initialize', { code }, host.token);
+  assert.equal(payA.status, 200, JSON.stringify(payA.data));
+  assert.equal(payA.data.testMode, true);
+  assert.equal(payA.data.room.rulesLocked, true, 'first payment locks the rules');
+
+  a.send({ type: 'set_rules', rules: { mode: 'standard' } });
+  await a.waitFor((m) => m.type === 'error' && /locked/.test(m.message));
+
+  const payB = await api('POST', '/api/payments/initialize', { code }, guest.token);
+  assert.equal(payB.status, 200, JSON.stringify(payB.data));
+  const again = await api('POST', '/api/payments/initialize', { code }, guest.token);
+  assert.equal(again.data.alreadyPaid, true);
+
+  a.send({ type: 'start' });
+  await a.waitRoom((r) => r.status === 'playing');
+  await b.waitRoom((r) => r.status === 'playing');
+
+  // Disconnect pauses a staked match, reconnect resumes it. No bot.
+  b.close();
+  const paused = await a.waitRoom((r) => r.paused === true);
+  assert.equal(paused.pausedForName, guest.name);
+  assert.ok(paused.pauseUntil > Date.now());
+  assert.ok(!paused.players.some((p) => p.isBot), 'no bot in a paid seat');
+  const b2 = new Client();
+  await b2.connect({ code, token: guest.token, name: guest.name });
+  await a.waitRoom((r) => r.paused === false && r.status === 'playing');
+
+  // Drive the match to a finish with simple legal moves.
+  const clients = { [host.id]: a, [guest.id]: b2 };
+  let guard = 0;
+  while (a.room.status === 'playing' && guard < 600) {
+    guard += 1;
+    const currentId = a.room.game.currentPlayerId;
+    const client = clients[currentId];
+    assert.ok(client, 'current player has a client');
+    const view = client.room;
+    assert.equal(view.game.currentPlayerId, currentId);
+    const roomCount = client.rooms.length;
+    if (view.game.playableIds.length) {
+      const card = view.game.yourHand.find((c) => c.id === view.game.playableIds[0]);
+      client.send({ type: 'play', cardId: card.id, calledShape: card.shape === 'whot' ? 'circle' : undefined });
+    } else {
+      client.send({ type: 'draw' });
+    }
+    await client.waitFor((m) => m.type === 'room' && client.rooms.length > roomCount, 8000);
+    // Let the other client catch up.
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(a.room.status, 'finished', 'match finished in ' + guard + ' moves');
+  assert.ok(a.room.winnerId === host.id || a.room.winnerId === guest.id);
+  assert.equal(a.room.prizeKobo, 36000);
+  const winner = a.room.winnerId === host.id ? host : guest;
+  const gameKey = a.room.gameKey;
+
+  // Winner saves a bank and collects.
+  const banks = await api('GET', '/api/banks', null, winner.token);
+  assert.ok(banks.data.banks.length >= 1);
+  const bank = await api('POST', '/api/bank', { bankCode: banks.data.banks[0].code, accountNumber: '0123456789' }, winner.token);
+  assert.equal(bank.status, 200, JSON.stringify(bank.data));
+  assert.equal(bank.data.bank.last4, '6789');
+  const collect = await api('POST', '/api/payouts/collect', { code, gameKey }, winner.token);
+  assert.equal(collect.status, 200, JSON.stringify(collect.data));
+  assert.equal(collect.data.status, 'claimed');
+
+  // Admin desk: unlock, see the claimed prize with copy-ready bank
+  // details and the winner mail, then mark paid.
+  const badUnlock = await api('POST', '/api/admin/unlock', { token: 'wrong' });
+  assert.equal(badUnlock.status, 401);
+  const unlock = await api('POST', '/api/admin/unlock', { token: 'whot-test-admin' });
+  assert.equal(unlock.status, 200);
+  const cookie = unlock.setCookie.split(';')[0];
+  const queue = await api('GET', '/api/admin/queue', null, null, cookie);
+  assert.equal(queue.status, 200, JSON.stringify(queue.data));
+  const row = queue.data.payouts.find((p) => p.roomCode === code && p.kind === 'prize');
+  assert.ok(row, 'prize row is queued');
+  assert.equal(row.amountKobo, 36000);
+  assert.equal(row.status, 'claimed');
+  assert.equal(row.bank.accountNumber, '0123456789');
+  assert.ok(row.bank.bankName);
+  assert.ok(row.bank.accountName);
+  assert.ok(queue.data.adminMailOutbox.some((m) => m.to === 'kijified@gmail.com' && m.subject.includes(code)), 'house was emailed');
+  const marked = await api('POST', '/api/admin/payouts/manual', { id: row.id }, null, cookie);
+  assert.equal(marked.status, 200, JSON.stringify(marked.data));
+  assert.equal(marked.data.status, 'paid-manual');
+
+  a.close();
+  b2.close();
+});
+
+test('paid seat leaving before start queues a refund', async () => {
+  const host = await signIn('Refund Host');
+  const guest = await signIn('Refund Guest');
+  const created = await api('POST', '/api/rooms', { name: host.name, stakeNaira: 100, maxPlayers: 2, isPrivate: true, rules: { mode: 'standard' } }, host.token);
+  const code = created.data.room.code;
+  await api('POST', '/api/rooms/' + code + '/join', { name: guest.name }, guest.token);
+  const pay = await api('POST', '/api/payments/initialize', { code }, guest.token);
+  assert.equal(pay.status, 200);
+  const b = new Client();
+  await b.connect({ code, token: guest.token, name: guest.name });
+  b.send({ type: 'leave' });
+  await b.waitFor((m) => m.type === 'left');
+  b.close();
+  const unlock = await api('POST', '/api/admin/unlock', { token: 'whot-test-admin' });
+  const cookie = unlock.setCookie.split(';')[0];
+  const queue = await api('GET', '/api/admin/queue', null, null, cookie);
+  const refund = queue.data.payouts.find((p) => p.roomCode === code && p.kind === 'refund');
+  assert.ok(refund, 'refund row queued');
+  assert.equal(refund.amountKobo, 10000);
+  const room = queue.data.rooms.find((r) => r.code === code);
+  assert.ok(room.audit.some((e) => e.kind === 'refund-queued'), 'audit record exists');
+  assert.ok(queue.data.adminMailOutbox.some((m) => m.subject.includes('refund queued') && m.subject.includes(code)), 'house was emailed about the refund');
+});
+
+test('host can remove a paid seat before start and the stake refunds', async () => {
+  const host = await signIn('Kick Host');
+  const guest = await signIn('Kick Guest');
+  const created = await api('POST', '/api/rooms', { name: host.name, stakeNaira: 100, maxPlayers: 4, isPrivate: true, rules: { mode: 'standard' } }, host.token);
+  const code = created.data.room.code;
+  await api('POST', '/api/rooms/' + code + '/join', { name: guest.name }, guest.token);
+  const pay = await api('POST', '/api/payments/initialize', { code }, guest.token);
+  assert.equal(pay.status, 200);
+  const a = new Client();
+  await a.connect({ code, token: host.token, name: host.name });
+  a.send({ type: 'kick', playerId: guest.id });
+  const after = await a.waitRoom((r) => r.players.length === 1);
+  assert.equal(after.players[0].id, host.id);
+  a.close();
+  const unlock = await api('POST', '/api/admin/unlock', { token: 'whot-test-admin' });
+  const cookie = unlock.setCookie.split(';')[0];
+  const queue = await api('GET', '/api/admin/queue', null, null, cookie);
+  const refund = queue.data.payouts.find((p) => p.roomCode === code && p.kind === 'refund');
+  assert.ok(refund, 'kicked paid seat refunds');
+  assert.equal(refund.amountKobo, 10000);
+});

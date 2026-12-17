@@ -1,0 +1,766 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const engine = require('../engine');
+const { chooseMove } = require('../bot');
+
+const {
+  SHAPES,
+  buildDeck,
+  normalizeRules,
+  handValue,
+  createGame,
+  currentPlayerId,
+  topCard,
+  playableCards,
+  playCard,
+  drawCards,
+  forfeit,
+  publicState
+} = engine;
+
+let seq = 0;
+function C(shape, value) {
+  seq += 1;
+  return { id: shape + '-' + value + '-t' + seq, shape, value };
+}
+function fillerMarket(n) {
+  const cards = [];
+  for (let i = 0; i < n; i++) cards.push(C('circle', 3));
+  return cards;
+}
+// Build a state object directly so each rule sits on an exact table.
+function makeState(opts) {
+  const hands = opts.hands;
+  const playerIds = Object.keys(hands);
+  const discard = (opts.discardBelow || []).concat([opts.top]);
+  return {
+    playerIds,
+    rules: normalizeRules(opts.rules),
+    hands,
+    market: opts.market != null ? opts.market : fillerMarket(20),
+    discard,
+    currentIndex: opts.current ? playerIds.indexOf(opts.current) : 0,
+    calledShape: opts.calledShape || null,
+    pendingPick: opts.pendingPick || 0,
+    pendingKind: opts.pendingKind || null,
+    winnerId: null,
+    finished: false,
+    finishReason: null,
+    eliminated: opts.eliminated || [],
+    turnCount: 0,
+    lastEvent: null
+  };
+}
+function kinds(result) {
+  return result.events.map((e) => e.kind);
+}
+function seededRng(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+test('deck is the standard 54 with per-shape counts and 5 whots', () => {
+  const deck = buildDeck();
+  assert.equal(deck.length, 54);
+  assert.equal(new Set(deck.map((c) => c.id)).size, 54);
+  const count = (shape) => deck.filter((c) => c.shape === shape).length;
+  assert.equal(count('circle'), 12);
+  assert.equal(count('triangle'), 12);
+  assert.equal(count('cross'), 9);
+  assert.equal(count('square'), 9);
+  assert.equal(count('star'), 7);
+  assert.equal(count('whot'), 5);
+  assert.ok(deck.filter((c) => c.shape === 'whot').every((c) => c.value === 20));
+  const values = (shape) => deck.filter((c) => c.shape === shape).map((c) => c.value);
+  assert.deepEqual(values('circle'), [1, 2, 3, 4, 5, 7, 8, 10, 11, 12, 13, 14]);
+  assert.deepEqual(values('triangle'), [1, 2, 3, 4, 5, 7, 8, 10, 11, 12, 13, 14]);
+  assert.deepEqual(values('cross'), [1, 2, 3, 5, 7, 10, 11, 13, 14]);
+  assert.deepEqual(values('square'), [1, 2, 3, 5, 7, 10, 11, 13, 14]);
+  assert.deepEqual(values('star'), [1, 2, 3, 4, 5, 7, 8]);
+  assert.deepEqual(SHAPES, ['circle', 'triangle', 'cross', 'square', 'star']);
+});
+
+test('normalizeRules: standard forces toggles off, custom keeps them', () => {
+  assert.deepEqual(normalizeRules(null), { mode: 'standard', noPick3: false, noBlockPick2: false, eightHoldOn: false });
+  assert.deepEqual(
+    normalizeRules({ mode: 'standard', noPick3: true, noBlockPick2: true, eightHoldOn: true }),
+    { mode: 'standard', noPick3: false, noBlockPick2: false, eightHoldOn: false }
+  );
+  assert.deepEqual(
+    normalizeRules({ mode: 'custom', noPick3: true, eightHoldOn: true }),
+    { mode: 'custom', noPick3: true, noBlockPick2: false, eightHoldOn: true }
+  );
+  assert.equal(normalizeRules({ noPick3: true }).mode, 'custom');
+  assert.equal(normalizeRules({ mode: 'custom' }).noPick3, false);
+});
+
+test('handValue: star counts double, whot counts 20', () => {
+  assert.equal(handValue([C('star', 8), C('circle', 3), C('whot', 20)]), 16 + 3 + 20);
+  assert.equal(handValue([]), 0);
+  assert.equal(handValue([C('triangle', 14)]), 14);
+});
+
+test('createGame deals 5 each, flips a non-action starter, rest is market', () => {
+  const state = createGame({ playerIds: ['a', 'b'], rng: seededRng(7) });
+  assert.equal(state.hands.a.length, 5);
+  assert.equal(state.hands.b.length, 5);
+  assert.equal(state.discard.length, 1);
+  assert.ok(![1, 2, 5, 8, 14, 20].includes(topCard(state).value));
+  assert.equal(state.market.length, 54 - 11);
+  assert.equal(currentPlayerId(state), 'a');
+  assert.equal(state.calledShape, null);
+  assert.equal(state.pendingPick, 0);
+  assert.equal(state.finished, false);
+  const all = [...state.hands.a, ...state.hands.b, ...state.market, ...state.discard];
+  assert.equal(new Set(all.map((c) => c.id)).size, 54);
+
+  const six = createGame({ playerIds: ['a', 'b', 'c', 'd', 'e', 'f'], rng: seededRng(9) });
+  assert.ok(Object.values(six.hands).every((h) => h.length === 5));
+  assert.equal(six.market.length, 54 - 31);
+  assert.ok(![1, 2, 5, 8, 14, 20].includes(topCard(six).value));
+});
+
+test('createGame with a supplied deck deals in order and skips action starters', () => {
+  const deck = [];
+  for (let i = 0; i < 10; i++) deck.push(C('circle', 3));
+  const action = C('triangle', 1);
+  const starter = C('square', 10);
+  const rest = C('cross', 7);
+  deck.push(action, starter, rest);
+  const state = createGame({ playerIds: ['a', 'b'], deck });
+  assert.equal(state.hands.a[0].id, deck[0].id);
+  assert.equal(state.hands.b[0].id, deck[1].id);
+  assert.equal(topCard(state).id, starter.id);
+  assert.deepEqual(state.market.map((c) => c.id), [action.id, rest.id]);
+});
+
+test('createGame rejects bad tables', () => {
+  assert.throws(() => createGame({ playerIds: ['a'] }));
+  assert.throws(() => createGame({ playerIds: ['a', 'b', 'c', 'd', 'e', 'f', 'g'] }));
+  assert.throws(() => createGame({ playerIds: ['a', 'a'] }));
+});
+
+test('match by shape or number; illegal and out of turn plays are rejected', () => {
+  const byShape = C('circle', 11);
+  const byNumber = C('triangle', 10);
+  const illegal = C('square', 7);
+  const state = makeState({
+    hands: { a: [byShape, byNumber, illegal], b: [C('cross', 3), C('cross', 7)] },
+    top: C('circle', 10)
+  });
+  assert.deepEqual(playableCards(state, 'a').map((c) => c.id), [byShape.id, byNumber.id]);
+  assert.deepEqual(playableCards(state, 'b'), []);
+
+  const bad = playCard(state, 'a', illegal.id);
+  assert.equal(bad.ok, false);
+  assert.equal(state.hands.a.length, 3);
+  assert.equal(currentPlayerId(state), 'a');
+
+  const early = playCard(state, 'b', state.hands.b[0].id);
+  assert.equal(early.ok, false);
+  assert.equal(early.error, 'not-your-turn');
+
+  const ghost = playCard(state, 'a', 'no-such-card');
+  assert.equal(ghost.ok, false);
+  assert.equal(ghost.error, 'card-not-in-hand');
+
+  const ok = playCard(state, 'a', byNumber.id);
+  assert.equal(ok.ok, true);
+  assert.equal(topCard(state).id, byNumber.id);
+  assert.equal(currentPlayerId(state), 'b');
+});
+
+test('drawing one card passes the turn', () => {
+  const state = makeState({
+    hands: { a: [C('square', 7)], b: [C('cross', 3)] },
+    top: C('circle', 10)
+  });
+  const before = state.market.length;
+  const result = drawCards(state, 'a');
+  assert.equal(result.ok, true);
+  assert.equal(result.drawn, 1);
+  assert.equal(state.hands.a.length, 2);
+  assert.equal(state.market.length, before - 1);
+  assert.equal(currentPlayerId(state), 'b');
+  assert.equal(drawCards(state, 'a').ok, false);
+});
+
+test('1 is Hold On: same player plays again', () => {
+  const one = C('circle', 1);
+  const next = C('circle', 11);
+  const state = makeState({
+    hands: { a: [one, next, C('square', 7)], b: [C('cross', 3), C('cross', 7)] },
+    top: C('circle', 10)
+  });
+  const result = playCard(state, 'a', one.id);
+  assert.equal(result.ok, true);
+  assert.ok(kinds(result).includes('hold-on'));
+  assert.equal(currentPlayerId(state), 'a');
+  assert.equal(playCard(state, 'a', next.id).ok, true);
+  assert.equal(currentPlayerId(state), 'b');
+});
+
+test('2 is Pick Two and can be defended, stacking to 4', () => {
+  const twoA = C('circle', 2);
+  const twoB = C('triangle', 2);
+  const state = makeState({
+    hands: {
+      a: [twoA, C('square', 7), C('square', 10)],
+      b: [twoB, C('cross', 3), C('cross', 7)],
+      c: [C('star', 3), C('star', 4)]
+    },
+    top: C('circle', 10)
+  });
+  const first = playCard(state, 'a', twoA.id);
+  assert.ok(kinds(first).includes('pick-two'));
+  assert.equal(state.pendingPick, 2);
+  assert.equal(state.pendingKind, 2);
+  assert.equal(currentPlayerId(state), 'b');
+  // Only a defending 2 is playable for b.
+  assert.deepEqual(playableCards(state, 'b').map((c) => c.id), [twoB.id]);
+  assert.equal(playCard(state, 'b', state.hands.b[1].id).ok, false);
+
+  const defend = playCard(state, 'b', twoB.id);
+  assert.equal(defend.ok, true);
+  assert.equal(state.pendingPick, 4);
+  assert.equal(currentPlayerId(state), 'c');
+
+  const drawn = drawCards(state, 'c');
+  assert.equal(drawn.drawn, 4);
+  assert.equal(state.hands.c.length, 6);
+  assert.equal(state.pendingPick, 0);
+  assert.equal(state.pendingKind, null);
+  assert.equal(currentPlayerId(state), 'a'); // c lost the turn to the pick
+});
+
+test('undefended Pick Two draws 2 and loses the turn', () => {
+  const two = C('circle', 2);
+  const state = makeState({
+    hands: { a: [two, C('square', 7)], b: [C('cross', 3), C('cross', 7)] },
+    top: C('circle', 10)
+  });
+  playCard(state, 'a', two.id);
+  const result = drawCards(state, 'b');
+  assert.equal(result.drawn, 2);
+  assert.equal(state.hands.b.length, 4);
+  assert.equal(currentPlayerId(state), 'a');
+});
+
+test('5 is Pick Three: no defence, draw 3, lose the turn', () => {
+  const five = C('circle', 5);
+  const state = makeState({
+    hands: {
+      a: [five, C('square', 7)],
+      b: [C('triangle', 5), C('cross', 3)]
+    },
+    top: C('circle', 10)
+  });
+  const result = playCard(state, 'a', five.id);
+  assert.ok(kinds(result).includes('pick-three'));
+  assert.equal(state.pendingPick, 3);
+  assert.equal(state.pendingKind, 3);
+  assert.deepEqual(playableCards(state, 'b'), []);
+  assert.equal(playCard(state, 'b', state.hands.b[0].id).ok, false);
+  assert.equal(drawCards(state, 'b').drawn, 3);
+  assert.equal(state.hands.b.length, 5);
+  assert.equal(currentPlayerId(state), 'a');
+});
+
+test('8 is Suspension: skips next in 3 players, play again in 2', () => {
+  const eight = C('circle', 8);
+  const three = makeState({
+    hands: {
+      a: [eight, C('square', 7)],
+      b: [C('cross', 3), C('cross', 7)],
+      c: [C('star', 3), C('star', 4)]
+    },
+    top: C('circle', 10)
+  });
+  const result = playCard(three, 'a', eight.id);
+  assert.ok(kinds(result).includes('suspension'));
+  assert.equal(currentPlayerId(three), 'c');
+
+  const eight2 = C('circle', 8);
+  const two = makeState({
+    hands: { a: [eight2, C('circle', 11)], b: [C('cross', 3), C('cross', 7)] },
+    top: C('circle', 10)
+  });
+  playCard(two, 'a', eight2.id);
+  assert.equal(currentPlayerId(two), 'a');
+});
+
+test('14 is General Market: others draw 1, player plays again', () => {
+  const fourteen = C('circle', 14);
+  const state = makeState({
+    hands: {
+      a: [fourteen, C('circle', 11), C('square', 7)],
+      b: [C('cross', 3), C('cross', 7)],
+      c: [C('star', 3), C('star', 4)]
+    },
+    top: C('circle', 10)
+  });
+  const result = playCard(state, 'a', fourteen.id);
+  assert.ok(kinds(result).includes('general-market'));
+  assert.equal(state.hands.b.length, 3);
+  assert.equal(state.hands.c.length, 3);
+  assert.equal(state.hands.a.length, 2);
+  assert.equal(currentPlayerId(state), 'a');
+});
+
+test('20 Whot needs a called shape and the call is enforced', () => {
+  const whot = C('whot', 20);
+  const state = makeState({
+    hands: {
+      a: [whot, C('square', 7)],
+      b: [C('triangle', 11), C('circle', 3), C('whot', 20)]
+    },
+    top: C('circle', 10)
+  });
+  assert.equal(playCard(state, 'a', whot.id).ok, false);
+  assert.equal(playCard(state, 'a', whot.id, 'banana').ok, false);
+  assert.equal(state.hands.a.length, 2); // rejected plays keep the card
+
+  const result = playCard(state, 'a', whot.id, 'triangle');
+  assert.equal(result.ok, true);
+  assert.ok(kinds(result).includes('whot-called'));
+  assert.equal(state.calledShape, 'triangle');
+  assert.equal(currentPlayerId(state), 'b');
+  // Only the called shape, or another Whot, answers the call.
+  assert.deepEqual(
+    playableCards(state, 'b').map((c) => c.id),
+    [state.hands.b[0].id, state.hands.b[2].id]
+  );
+  assert.equal(playCard(state, 'b', state.hands.b[1].id).ok, false);
+  assert.equal(playCard(state, 'b', state.hands.b[0].id).ok, true);
+  assert.equal(state.calledShape, null);
+});
+
+test('Last Card is announced at one card, Check Up wins the round', () => {
+  const first = C('circle', 11);
+  const last = C('circle', 12);
+  const state = makeState({
+    hands: { a: [first, last], b: [C('cross', 3), C('cross', 7)] },
+    top: C('circle', 10)
+  });
+  const result = playCard(state, 'a', first.id);
+  const lastCard = result.events.find((e) => e.kind === 'last-card');
+  assert.ok(lastCard);
+  assert.equal(lastCard.text, 'Last Card!');
+  assert.deepEqual(publicState(state, 'b').lastCardIds, ['a']);
+
+  drawCards(state, 'b');
+  const win = playCard(state, 'a', last.id);
+  assert.equal(win.ok, true);
+  const checkUp = win.events.find((e) => e.kind === 'check-up');
+  assert.ok(checkUp);
+  assert.equal(checkUp.text, 'Check Up!');
+  assert.equal(state.finished, true);
+  assert.equal(state.winnerId, 'a');
+  assert.equal(state.finishReason, 'checkup');
+  assert.equal(playCard(state, 'b', state.hands.b[0].id).ok, false);
+});
+
+test('a final action card wins at once with nothing pending', () => {
+  const two = C('circle', 2);
+  const state = makeState({
+    hands: { a: [two], b: [C('cross', 3), C('cross', 7)] },
+    top: C('circle', 10)
+  });
+  const result = playCard(state, 'a', two.id);
+  assert.equal(result.ok, true);
+  assert.ok(kinds(result).includes('check-up'));
+  assert.equal(state.finished, true);
+  assert.equal(state.pendingPick, 0);
+  assert.equal(state.hands.b.length, 2);
+
+  const fourteen = C('circle', 14);
+  const gm = makeState({
+    hands: { a: [fourteen], b: [C('cross', 3)], c: [C('star', 3)] },
+    top: C('circle', 10)
+  });
+  playCard(gm, 'a', fourteen.id);
+  assert.equal(gm.finished, true);
+  assert.equal(gm.hands.b.length, 1);
+  assert.equal(gm.hands.c.length, 1);
+
+  const whot = C('whot', 20);
+  const whotWin = makeState({
+    hands: { a: [whot], b: [C('cross', 3)] },
+    top: C('circle', 10)
+  });
+  assert.equal(playCard(whotWin, 'a', whot.id).ok, true);
+  assert.equal(whotWin.winnerId, 'a');
+});
+
+test('market reshuffle keeps the top card and refills the market', () => {
+  const below1 = C('triangle', 3);
+  const below2 = C('square', 7);
+  const top = C('circle', 10);
+  const state = makeState({
+    hands: { a: [C('square', 11)], b: [C('cross', 3)] },
+    top,
+    discardBelow: [below1, below2],
+    market: []
+  });
+  const result = drawCards(state, 'a');
+  assert.equal(result.ok, true);
+  assert.equal(result.drawn, 1);
+  assert.ok(kinds(result).includes('reshuffle'));
+  assert.equal(topCard(state).id, top.id);
+  assert.equal(state.discard.length, 1);
+  assert.equal(state.market.length, 1);
+  assert.equal(state.hands.a.length, 2);
+  const drawnId = state.hands.a[1].id;
+  assert.ok([below1.id, below2.id].includes(drawnId));
+});
+
+test('reshuffle can land in the middle of a penalty draw', () => {
+  const state = makeState({
+    hands: { a: [C('square', 11)], b: [C('cross', 3)] },
+    top: C('circle', 2),
+    discardBelow: [C('triangle', 3), C('square', 7), C('cross', 10), C('star', 3)],
+    market: [C('circle', 3)],
+    current: 'a',
+    pendingPick: 4,
+    pendingKind: 2
+  });
+  const result = drawCards(state, 'a');
+  assert.equal(result.drawn, 4);
+  assert.ok(kinds(result).includes('reshuffle'));
+  assert.equal(state.hands.a.length, 5);
+  assert.equal(state.pendingPick, 0);
+  assert.equal(currentPlayerId(state), 'b');
+});
+
+test('market exhaustion ends on hand count, star double and whot 20', () => {
+  const state = makeState({
+    hands: {
+      a: [C('star', 8), C('circle', 3)], // 16 + 3 = 19
+      b: [C('whot', 20), C('circle', 1)] // 20 + 1 = 21
+    },
+    top: C('circle', 10),
+    market: []
+  });
+  const result = drawCards(state, 'a');
+  assert.equal(result.ok, true);
+  assert.equal(result.drawn, 0);
+  assert.equal(state.hands.a.length, 2); // no partial draw
+  assert.equal(state.finished, true);
+  assert.equal(state.finishReason, 'count');
+  assert.equal(state.winnerId, 'a');
+  const finish = result.events.find((e) => e.kind === 'count-finish');
+  assert.ok(finish);
+  assert.deepEqual(finish.handValues, { a: 19, b: 21 });
+});
+
+test('count finish tiebreaks: fewest cards, then earliest seat', () => {
+  const fewest = makeState({
+    hands: {
+      a: [C('star', 5)], // 10 in one card
+      b: [C('circle', 4), C('cross', 3), C('square', 3)] // 10 in three cards
+    },
+    top: C('circle', 10),
+    market: [],
+    current: 'b'
+  });
+  drawCards(fewest, 'b');
+  assert.equal(fewest.winnerId, 'a');
+
+  const earliest = makeState({
+    hands: {
+      a: [C('circle', 10)],
+      b: [C('triangle', 10)],
+      c: [C('cross', 13), C('square', 13)]
+    },
+    top: C('square', 11),
+    market: [],
+    current: 'c'
+  });
+  drawCards(earliest, 'c');
+  assert.equal(earliest.winnerId, 'a');
+});
+
+test('general market with no supply finishes on count, nobody draws part', () => {
+  const fourteen = C('circle', 14);
+  const state = makeState({
+    hands: {
+      a: [fourteen, C('circle', 3)],
+      b: [C('cross', 4), C('cross', 7)],
+      c: [C('star', 4), C('square', 7)]
+    },
+    top: C('circle', 10),
+    market: []
+  });
+  const result = playCard(state, 'a', fourteen.id);
+  assert.equal(result.ok, true);
+  assert.equal(state.finished, true);
+  assert.equal(state.finishReason, 'count');
+  assert.ok(kinds(result).includes('count-finish'));
+  assert.ok(!kinds(result).includes('general-market'));
+  assert.equal(state.hands.b.length, 2);
+  assert.equal(state.hands.c.length, 2);
+  assert.equal(state.winnerId, 'a'); // 3 against 11 and 15
+});
+
+test('custom noPick3: 5 is a plain number card', () => {
+  const five = C('circle', 5);
+  const state = makeState({
+    hands: { a: [five, C('square', 7)], b: [C('cross', 3), C('cross', 7)] },
+    top: C('circle', 10),
+    rules: { mode: 'custom', noPick3: true }
+  });
+  const result = playCard(state, 'a', five.id);
+  assert.equal(result.ok, true);
+  assert.ok(!kinds(result).includes('pick-three'));
+  assert.equal(state.pendingPick, 0);
+  assert.equal(currentPlayerId(state), 'b');
+});
+
+test('custom noBlockPick2: a held 2 cannot defend', () => {
+  const twoA = C('circle', 2);
+  const twoB = C('triangle', 2);
+  const state = makeState({
+    hands: { a: [twoA, C('square', 7)], b: [twoB, C('cross', 3)] },
+    top: C('circle', 10),
+    rules: { mode: 'custom', noBlockPick2: true }
+  });
+  playCard(state, 'a', twoA.id);
+  assert.equal(state.pendingPick, 2);
+  assert.deepEqual(playableCards(state, 'b'), []);
+  assert.equal(playCard(state, 'b', twoB.id).ok, false);
+  assert.equal(drawCards(state, 'b').drawn, 2);
+  assert.equal(state.hands.b.length, 4);
+  assert.equal(currentPlayerId(state), 'a');
+});
+
+test('custom eightHoldOn: 8 holds on at every table size', () => {
+  const eight = C('circle', 8);
+  const state = makeState({
+    hands: {
+      a: [eight, C('circle', 11), C('square', 7)],
+      b: [C('cross', 3), C('cross', 7)],
+      c: [C('star', 3), C('star', 4)]
+    },
+    top: C('circle', 10),
+    rules: { mode: 'custom', eightHoldOn: true }
+  });
+  const result = playCard(state, 'a', eight.id);
+  assert.ok(kinds(result).includes('hold-on'));
+  assert.ok(!kinds(result).includes('suspension'));
+  assert.equal(currentPlayerId(state), 'a');
+});
+
+test('all three custom toggles combined in one flow', () => {
+  const five = C('circle', 5);
+  const two = C('circle', 2);
+  const eight = C('circle', 8);
+  const eleven = C('circle', 11);
+  const state = makeState({
+    hands: {
+      a: [five, eight, eleven, C('square', 7)],
+      b: [two, C('cross', 3)],
+      c: [C('triangle', 2), C('star', 3), C('star', 4)]
+    },
+    top: C('circle', 10),
+    rules: { mode: 'custom', noPick3: true, noBlockPick2: true, eightHoldOn: true }
+  });
+  // noPick3: the 5 just passes the turn.
+  playCard(state, 'a', five.id);
+  assert.equal(state.pendingPick, 0);
+  assert.equal(currentPlayerId(state), 'b');
+  // b matches the shape with a 2.
+  playCard(state, 'b', two.id);
+  assert.equal(state.pendingPick, 2);
+  assert.equal(currentPlayerId(state), 'c');
+  // noBlockPick2: c holds a 2 but must still pick.
+  assert.deepEqual(playableCards(state, 'c'), []);
+  assert.equal(drawCards(state, 'c').drawn, 2);
+  assert.equal(currentPlayerId(state), 'a');
+  // eightHoldOn: the 8 keeps the turn with a instead of skipping b.
+  const result = playCard(state, 'a', eight.id);
+  assert.ok(kinds(result).includes('hold-on'));
+  assert.equal(currentPlayerId(state), 'a');
+  assert.equal(playCard(state, 'a', eleven.id).ok, true);
+  assert.equal(currentPlayerId(state), 'b');
+});
+
+test('publicState never leaks other hands', () => {
+  const mine = C('circle', 11);
+  const theirs = C('square', 13);
+  const state = makeState({
+    hands: { a: [mine, C('circle', 12)], b: [theirs, C('cross', 7)] },
+    top: C('circle', 10)
+  });
+  const viewA = publicState(state, 'a');
+  assert.deepEqual(viewA.yourHand.map((c) => c.id), state.hands.a.map((c) => c.id));
+  assert.ok(!JSON.stringify(viewA).includes(theirs.id));
+  assert.deepEqual(viewA.cardCounts, { a: 2, b: 2 });
+  assert.equal(viewA.marketCount, state.market.length);
+  assert.equal(viewA.currentPlayerId, 'a');
+  assert.deepEqual(viewA.playableIds, state.hands.a.map((c) => c.id));
+  assert.equal(viewA.handValues, null);
+  assert.equal(viewA.topCard.id, topCard(state).id);
+
+  const spectator = publicState(state, null);
+  assert.deepEqual(spectator.yourHand, []);
+  assert.deepEqual(spectator.playableIds, []);
+  assert.ok(!JSON.stringify(spectator).includes(mine.id));
+  assert.ok(!JSON.stringify(spectator).includes(theirs.id));
+
+  const viewB = publicState(state, 'b');
+  assert.deepEqual(viewB.playableIds, []); // not b turn
+  assert.ok(!JSON.stringify(viewB).includes(mine.id));
+
+  // Hand values appear only once finished.
+  state.finished = true;
+  state.winnerId = 'a';
+  state.finishReason = 'checkup';
+  assert.deepEqual(publicState(state, 'b').handValues, { a: 23, b: 20 });
+});
+
+test('forfeit: turn moves, pending clears, last player standing wins', () => {
+  const state = makeState({
+    hands: {
+      a: [C('circle', 11), C('circle', 12)],
+      b: [C('cross', 3), C('cross', 7)],
+      c: [C('star', 3), C('star', 4)]
+    },
+    top: C('circle', 10)
+  });
+  // Non-current forfeit leaves the turn where it is.
+  assert.equal(forfeit(state, 'c').ok, true);
+  assert.equal(currentPlayerId(state), 'a');
+  assert.equal(forfeit(state, 'c').ok, false);
+  assert.deepEqual(playableCards(state, 'c'), []);
+  // Advance skips the eliminated seat.
+  playCard(state, 'a', state.hands.a[0].id);
+  assert.equal(currentPlayerId(state), 'b');
+  playCard(state, 'b', C('cross', 3).id); // not in hand, rejected, still b
+  assert.equal(currentPlayerId(state), 'b');
+  // b leaves, a is the last one standing.
+  const result = forfeit(state, 'b');
+  assert.equal(result.ok, true);
+  assert.equal(state.finished, true);
+  assert.equal(state.winnerId, 'a');
+  assert.equal(state.finishReason, 'forfeit');
+});
+
+test('forfeit by the player facing a penalty clears the penalty', () => {
+  const state = makeState({
+    hands: {
+      a: [C('circle', 11), C('circle', 12)],
+      b: [C('cross', 3), C('cross', 7)],
+      c: [C('star', 3), C('star', 4)]
+    },
+    top: C('circle', 2),
+    current: 'b',
+    pendingPick: 4,
+    pendingKind: 2
+  });
+  assert.equal(forfeit(state, 'b').ok, true);
+  assert.equal(state.pendingPick, 0);
+  assert.equal(state.pendingKind, null);
+  assert.equal(currentPlayerId(state), 'c');
+  assert.equal(state.finished, false);
+});
+
+test('bot defends Pick Two, sheds the star 2 first', () => {
+  const starTwo = C('star', 2);
+  const state = makeState({
+    hands: { a: [C('circle', 2), starTwo, C('square', 7)], b: [C('cross', 3)] },
+    top: C('triangle', 2),
+    pendingPick: 2,
+    pendingKind: 2
+  });
+  const move = chooseMove(state, 'a', seededRng(1));
+  assert.deepEqual(move, { type: 'play', cardId: starTwo.id });
+});
+
+test('bot draws when it cannot defend or has no playable card', () => {
+  const pickThree = makeState({
+    hands: { a: [C('circle', 5), C('square', 7)], b: [C('cross', 3)] },
+    top: C('triangle', 5),
+    pendingPick: 3,
+    pendingKind: 3
+  });
+  assert.deepEqual(chooseMove(pickThree, 'a', seededRng(1)), { type: 'draw' });
+
+  const noBlock = makeState({
+    hands: { a: [C('circle', 2), C('square', 7)], b: [C('cross', 3)] },
+    top: C('triangle', 2),
+    pendingPick: 2,
+    pendingKind: 2,
+    rules: { mode: 'custom', noBlockPick2: true }
+  });
+  assert.deepEqual(chooseMove(noBlock, 'a', seededRng(1)), { type: 'draw' });
+
+  const stuck = makeState({
+    hands: { a: [C('square', 7), C('cross', 11)], b: [C('cross', 3)] },
+    top: C('circle', 10)
+  });
+  assert.deepEqual(chooseMove(stuck, 'a', seededRng(1)), { type: 'draw' });
+});
+
+test('bot keeps Whot while it has another play, calls its best shape when forced', () => {
+  const whot = C('whot', 20);
+  const plain = C('circle', 11);
+  const keep = makeState({
+    hands: { a: [whot, plain, C('triangle', 3), C('triangle', 4)], b: [C('cross', 3), C('cross', 7)] },
+    top: C('circle', 10)
+  });
+  assert.equal(chooseMove(keep, 'a', seededRng(1)).cardId, plain.id);
+
+  const forcedWhot = C('whot', 20);
+  const forced = makeState({
+    hands: {
+      a: [forcedWhot, C('triangle', 3), C('triangle', 4), C('square', 7)],
+      b: [C('cross', 3), C('cross', 7)]
+    },
+    top: C('circle', 10)
+  });
+  const move = chooseMove(forced, 'a', seededRng(1));
+  assert.equal(move.cardId, forcedWhot.id);
+  assert.equal(move.calledShape, 'triangle');
+});
+
+test('bot attacks a next player on Last Card and sheds heavy cards', () => {
+  const two = C('circle', 2);
+  const heavy = C('circle', 13);
+  const state = makeState({
+    hands: { a: [heavy, two, C('square', 7)], b: [C('cross', 3)] },
+    top: C('circle', 10)
+  });
+  assert.equal(chooseMove(state, 'a', seededRng(1)).cardId, two.id);
+
+  const shed = makeState({
+    hands: { a: [C('circle', 3), C('circle', 13), C('square', 7)], b: [C('cross', 3), C('cross', 7), C('cross', 10)] },
+    top: C('circle', 10)
+  });
+  assert.equal(chooseMove(shed, 'a', seededRng(1)).cardId, shed.hands.a[1].id);
+});
+
+test('bot against bot: every move is legal until the round ends', () => {
+  const rng = seededRng(42);
+  const state = createGame({ playerIds: ['a', 'b', 'c'], rng });
+  let moves = 0;
+  while (!state.finished && moves < 2000) {
+    const playerId = currentPlayerId(state);
+    const move = chooseMove(state, playerId, rng);
+    const result = move.type === 'play'
+      ? playCard(state, playerId, move.cardId, move.calledShape)
+      : drawCards(state, playerId);
+    assert.equal(result.ok, true, 'illegal bot move at step ' + moves + ': ' + JSON.stringify(move));
+    moves += 1;
+  }
+  assert.ok(moves > 0);
+  if (state.finished) assert.ok(state.playerIds.includes(state.winnerId));
+});
