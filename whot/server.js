@@ -710,7 +710,9 @@ function queueRefund(room, player, reference, why, amountKobo) {
   // part back to the balance, card part back through Paystack.
   const balancePart = player && player.paid ? (player.balanceStakeKobo || 0) : 0;
   if (balancePart > 0 && amountKobo == null) refundBalancePart(room, player, why);
-  const refundKobo = amountKobo != null ? amountKobo : stakeKobo(room) - balancePart;
+  const cardPart = player && player.cardPaidKobo != null
+    ? player.cardPaidKobo : stakeKobo(room) - balancePart;
+  const refundKobo = amountKobo != null ? amountKobo : cardPart;
   if (!(refundKobo > 0)) return null;
   const row = payouts.fromLedger({
     kind: 'refund-due',
@@ -791,6 +793,33 @@ async function sendAdminMail(room) {
 }
 
 // ---- payments ----------------------------------------------------------
+// Return a reserved winnings part found in the ledger when the room
+// record itself is gone, so a split stake can never strand winnings.
+function returnStrandedReservation(accountId, roomCode, why, name, email) {
+  if (!accountId || String(accountId).startsWith('g_')) return null;
+  const acct = balancesStore.doc.accounts && balancesStore.doc.accounts[accountId];
+  if (!acct || !Array.isArray(acct.ledger)) return null;
+  let returned = null;
+  for (const e of acct.ledger) {
+    if (e.kind !== 'stake' || e.roomCode !== roomCode || !(e.deltaKobo < 0)) continue;
+    const reference = String(e.id || '').replace(/^stake:/, '');
+    if (!reference.startsWith('bal_')) continue;
+    const settled = acct.ledger.some((x) =>
+      x.id === 'refund:' + reference || x.id === 'consumed:' + reference);
+    if (settled) continue;
+    returned = ledgerMove(accountId, {
+      id: 'refund:' + reference,
+      kind: 'refund',
+      deltaKobo: -e.deltaKobo,
+      roomCode,
+      gameKey: e.gameKey || null,
+      name: name || acct.name,
+      email: email || acct.email || null,
+      why
+    });
+  }
+  return returned;
+}
 function settlePayment(rec, outcome, via) {
   // One reference settles once. Concurrent witnesses (webhook plus
   // verify plus sweep) must never refund a seat they just paid for.
@@ -799,6 +828,8 @@ function settlePayment(rec, outcome, via) {
   if (!room) {
     if (outcome.status === 'success') {
       payments.update(rec.reference, { status: 'paid', seat: 'refund-due' }, { kind: 'settled-refund', via });
+      returnStrandedReservation(rec.accountId, rec.roomCode,
+        'Table record no longer exists, winnings part returned', null, rec.email);
       payouts.fromLedger({
         kind: 'refund-due', roomCode: rec.roomCode, playerId: 1, name: 'Player',
         accountId: rec.accountId, email: rec.email, amountKobo: rec.amountKobo,
@@ -840,11 +871,15 @@ function settlePayment(rec, outcome, via) {
   }
   if (!amountOk || !player || room.status !== 'lobby' || player.paid) {
     payments.update(rec.reference, { status: 'paid', seat: 'refund-due' }, { kind: 'settled-refund', via });
-    if (player && !player.paid && room.status === 'lobby' && amountOk) {
-      // Seat state changed under a split payment: winnings part back too.
-      refundBalancePart(room, player, 'Stake payment could not take the seat, winnings part returned');
+    if (player && !player.paid) {
+      // Any refund reason (mismatch, left, started) returns the
+      // reserved winnings part too, never stranding it on the seat.
+      refundBalancePart(room, player, 'Stake payment sent to refund, winnings part returned');
       player.balanceStakeKobo = 0;
       player.balanceStakeRef = null;
+    } else if (!player) {
+      returnStrandedReservation(rec.accountId, rec.roomCode,
+        'Paid after leaving the table, winnings part returned', null, rec.email);
     }
     queueRefund(room, player || { id: rec.accountId, name: 'Player', email: rec.email }, rec.reference,
       !amountOk ? 'Paid amount did not match the stake'
@@ -857,6 +892,7 @@ function settlePayment(rec, outcome, via) {
   }
   player.paid = true;
   player.paymentRef = rec.reference;
+  player.cardPaidKobo = Number(rec.amountKobo) || 0;
   player.paidFromBalance = (player.balanceStakeKobo || 0) > 0;
   room.rulesLocked = true;
   if (paidHumans(room).length === 1) room.stakeTestMode = payMode === 'test';
@@ -913,9 +949,9 @@ function reserveBalanceStake(room, player) {
   if (!entry) return null;
   player.balanceStakeKobo = amountKobo;
   player.balanceStakeRef = reference;
-  room.rulesLocked = true;
   const restKobo = stakeKobo(room) - amountKobo;
   if (restKobo === 0) {
+    room.rulesLocked = true;
     player.paid = true;
     player.paidFromBalance = true;
     player.paymentRef = reference;
@@ -966,6 +1002,11 @@ async function initializePayment(room, who, useBalance) {
     }
   }
 
+  if (!useBalance && player.balanceStakeRef && !player.paid) {
+    // Pay full by card never charges the winnings too: a stranded
+    // reservation with no open checkout goes back first.
+    releaseBalanceStake(room, player, 'Paying full by card, winnings part returned');
+  }
   let reserved = null;
   if (useBalance) {
     reserved = await withBalanceLock(() => reserveBalanceStake(room, player));
@@ -1182,7 +1223,7 @@ function rematch(room, playerId) {
   room.stakeTestMode = false;
   room.createdAt = Date.now();
   room.gameKey = room.code + '-' + crypto.randomBytes(4).toString('hex');
-  for (const p of room.players) { p.paid = false; p.paymentRef = null; p.paidFromBalance = false; p.balanceStakeKobo = 0; p.balanceStakeRef = null; p.afkBot = false; p.timeoutCount = 0; }
+  for (const p of room.players) { p.paid = false; p.paymentRef = null; p.paidFromBalance = false; p.balanceStakeKobo = 0; p.balanceStakeRef = null; p.cardPaidKobo = null; p.afkBot = false; p.timeoutCount = 0; }
   audit(room, 'rematch', { hostId: playerId });
   announce(room, 'rematch', 'Rematch table is open. ' + (room.stakeNaira > 0 ? 'Pay the stake to play again.' : 'The host can start when ready.'), null);
   persistRooms();
@@ -1428,6 +1469,52 @@ const server = http.createServer((req, res) => {
       const who = { id: acct.accountId, email: acct.email, name: namesStore.doc.names[acct.accountId] || '', account: true };
       const out = await initializePayment(room, who, body.useBalance === true);
       json(res, out.status, out.body);
+    });
+    return;
+  }
+  if (TEST && pathname === '/api/test/payment' && req.method === 'POST') {
+    // Test-only: strand a split reservation, settle a payment with a
+    // chosen outcome, or age a lobby past expiry. Never live.
+    guard(async () => {
+      const acct = accountOf(req);
+      if (!acct) { json(res, 401, { ok: false }); return; }
+      let body;
+      try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false }); return; }
+      if (body.action === 'reserve') {
+        const room = rooms.get(String(body.code || '').toUpperCase());
+        const player = room && playerById(room, acct.accountId);
+        if (!room || !player) { json(res, 404, { ok: false }); return; }
+        const reserved = reserveBalanceStake(room, player);
+        if (!reserved || reserved.paid) { json(res, 400, { ok: false, reserved }); return; }
+        const reference = 'whottest' + crypto.randomBytes(6).toString('hex');
+        payments.create({
+          reference, roomCode: room.code, playerId: room.players.indexOf(player) + 1,
+          accountId: acct.accountId, email: acct.email, amountKobo: reserved.restKobo, via: 'test-hook'
+        });
+        json(res, 200, { ok: true, reference, reserved, room: roomView(room, acct.accountId) });
+        return;
+      }
+      if (body.action === 'settle') {
+        const rec = payments.get(String(body.reference || ''));
+        if (!rec) { json(res, 404, { ok: false }); return; }
+        const out = settlePayment(rec, {
+          status: body.status || 'success',
+          amountKobo: body.amountKobo,
+          currency: 'NGN'
+        }, 'test-hook');
+        const room = rooms.get(rec.roomCode);
+        json(res, 200, { ok: true, out, room: room ? roomView(room, acct.accountId) : null });
+        return;
+      }
+      if (body.action === 'age-room') {
+        const room = rooms.get(String(body.code || '').toUpperCase());
+        if (!room) { json(res, 404, { ok: false }); return; }
+        room.createdAt = Date.now() - (Number(body.ageMs) || 0);
+        tickRoom(room);
+        json(res, 200, { ok: true, room: roomView(room, acct.accountId) });
+        return;
+      }
+      json(res, 400, { ok: false });
     });
     return;
   }
@@ -2203,7 +2290,9 @@ function tickRoom(room) {
   const now = Date.now();
   if (room.status === 'lobby') {
     // A staked lobby nobody finished after 2 hours closes and refunds.
-    if (room.stakeNaira > 0 && now - room.createdAt > 2 * 60 * 60 * 1000 && paidHumans(room).length) {
+    const holdsMoney = paidHumans(room).length > 0 ||
+      room.players.some((p) => !p.paid && p.balanceStakeRef && p.balanceStakeKobo > 0);
+    if (room.stakeNaira > 0 && now - room.createdAt > 2 * 60 * 60 * 1000 && holdsMoney) {
       for (const p of room.players) {
         if (p.paid && p.paymentRef) queueRefund(room, p, p.paymentRef, 'Table did not start in time');
         else releaseBalanceStake(room, p, 'Table did not start in time, winnings part returned');

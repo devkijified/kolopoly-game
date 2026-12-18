@@ -491,7 +491,7 @@ function winningsPanelHtml(inOverlay) {
   let html = inOverlay
     ? '<div class="collect-box" id="winnings-panel"><h3>Winnings: ' + fmtKobo(balanceKobo) + '</h3>'
     : '<div class="panel" id="winnings-panel"><h2>Winnings: ' + fmtKobo(balanceKobo) + '</h2>';
-  html += '<p class="muted" style="margin-top:6px">Keep playing from your winnings, or withdraw to your bank. Stakes at new tables come from this balance first when it covers the stake.</p>';
+  html += '<p class="muted" style="margin-top:6px">Keep playing from your winnings, or withdraw to your bank. At a staked table lobby, choose to use your winnings or pay by card.</p>';
   if (state.withdrawMsg) html += '<div class="form-ok">' + esc(state.withdrawMsg) + '</div>';
   for (const prize of movable) {
     html += '<div class="copy-row"><span class="grow">Unpaid prize from table ' + esc(prize.roomCode || '') +
@@ -1493,7 +1493,9 @@ function onAnnounce(msg) {
   const now = Date.now();
   if (now - lastAnnounceAt < 250) return;
   lastAnnounceAt = now;
-  if (!(state.room && state.room.status === 'finished')) toast(text);
+  const ownPaidInLobby = kind === 'paid' && state.room && state.room.status === 'lobby' &&
+    msg.playerId && msg.playerId === state.room.youId;
+  if (!ownPaidInLobby && !(state.room && state.room.status === 'finished')) toast(text);
   if (kind === 'whot-called') sfx('whot');
   else if (kind === 'start') sfx('shuffle');
   else if (kind === 'pause-declined' || kind === 'paused' || kind === 'resumed') sfx('turn');
@@ -1633,7 +1635,11 @@ async function payStake(useBalance) {
     const data = await api('/api/payments/initialize', { body: { code: room.code, useBalance: !!useBalance } });
     if (data.authorizationUrl) { location.href = data.authorizationUrl; return; }
     if (data.room) onRoomUpdate(data.room);
-    toast(data.message || (data.alreadyPaid ? 'Your stake is already paid.' : 'Stake paid. You are in.'));
+    // Paid from winnings or split: the green lobby banner already
+    // says it, a toast would cover the players list.
+    if (!data.paidFromBalance) {
+      toast(data.message || (data.alreadyPaid ? 'Your stake is already paid.' : 'Stake paid. You are in.'));
+    }
     if (data.paidFromBalance) loadBalance();
     sfx('play');
   } catch (e) {
@@ -1651,6 +1657,11 @@ async function loadBanks() {
     const data = await api('/api/banks');
     state.banks = data.banks || [];
     if (state.room && state.room.status === 'finished') render();
+    else if (!state.room) {
+      const panel = document.getElementById('winnings-panel');
+      if (panel) panel.outerHTML = winningsPanelHtml(false);
+      else renderHome();
+    }
   } catch (e) { /* collect panel shows loading state */ }
   finally { state.banksLoading = false; }
 }
@@ -1927,7 +1938,7 @@ document.addEventListener('click', async (ev) => {
   }
 
   if (action === 'keep-playing') {
-    state.withdrawMsg = 'Kept in your winnings. Your next stake comes from it first.';
+    state.withdrawMsg = 'Kept in your winnings. Use it at your next staked table if you choose.';
     toast('Kept in your winnings.');
     if (!state.room) renderHome(); else render();
     return;
@@ -2320,6 +2331,7 @@ async function init() {
     }
     renderHome();
     await joinRoom(roomCode);
+    loadBalance();
     if (!state.room) loadOpenRooms();
     return;
   }
