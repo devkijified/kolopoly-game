@@ -2380,6 +2380,7 @@ wss.on('connection', (ws) => {
         break;
       }
       case 'play': {
+        if (room.status === 'finished') break;
         if (room.status !== 'playing' || !room.game) { fail('The match is not running.'); break; }
         if (room.pausedFor) { fail('The match is paused.'); break; }
         const player = playerById(room, playerId);
@@ -2389,6 +2390,7 @@ wss.on('connection', (ws) => {
         break;
       }
       case 'draw': {
+        if (room.status === 'finished') break;
         if (room.status !== 'playing' || !room.game) { fail('The match is not running.'); break; }
         if (room.pausedFor) { fail('The match is paused.'); break; }
         const player = playerById(room, playerId);

@@ -1381,3 +1381,87 @@ body:not([data-view='table']) #toast-root {
 .table-topbar .streak-word{display:none}
 .table-topbar .top-actions{gap:6px}
 @media (max-width:430px){.streak-word{display:none}}
+
+/* Win celebration sequence: nothing behind it, nothing overlapping */
+body.celebrating .result-overlay,
+body.celebrating .finished-topbar,
+body.celebrating #toast-root,
+body.celebrating .callout-root, body.celebrating .callout { visibility: hidden !important; }
+.celebrate-root {
+  position: fixed; inset: 0; z-index: 90;
+  background: #062818;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  display: block; cursor: pointer;
+  opacity: 1; transition: opacity .25s ease;
+  animation: celebrate-fade-in .12s ease both;
+}
+@supports not ((backdrop-filter: blur(6px)) or (-webkit-backdrop-filter: blur(6px))) {
+  .celebrate-root { background: #062818; }
+}
+.celebrate-root.in { opacity: 1; }
+@keyframes celebrate-fade-in { from { opacity: 0; } to { opacity: 1; } }
+.celebrate-root.out { opacity: 0; pointer-events: none; }
+.celebrate-rays {
+  position: absolute; left: 50%; top: 42%;
+  width: 150vmax; height: 150vmax;
+  transform: translate(-50%,-50%);
+  background: repeating-conic-gradient(from 0deg, rgba(255,201,60,.13) 0deg 10deg, transparent 10deg 24deg);
+  border-radius: 50%;
+  animation: rays-spin 26s linear infinite;
+  pointer-events: none;
+}
+@keyframes rays-spin { to { transform: translate(-50%,-50%) rotate(360deg); } }
+.celebrate-confetti {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  pointer-events: none;
+}
+.celebrate-stage {
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  padding: 24px 20px 110px;
+  pointer-events: none;
+}
+.celebrate-anim {
+  width: min(74vw, 330px); height: auto;
+  display: grid; place-items: center;
+  animation: trophy-in .72s cubic-bezier(.2,1.45,.35,1) both;
+}
+@keyframes trophy-in {
+  0% { transform: scale(.35) translateY(46px); opacity: 0; }
+  62% { transform: scale(1.09) translateY(-8px); opacity: 1; }
+  100% { transform: scale(1) translateY(0); opacity: 1; }
+}
+.trophy-svg { width: 100%; height: auto; filter: drop-shadow(0 18px 26px rgba(0,0,0,.45)); }
+.trophy-shine { animation: shine-sweep 1.5s ease .55s both; }
+@keyframes shine-sweep {
+  from { transform: translateX(-90px) skewX(-18deg); }
+  to { transform: translateX(300px) skewX(-18deg); }
+}
+.celebrate-text {
+  margin-top: 10px;
+  font-family: Fredoka, sans-serif; font-weight: 700;
+  font-size: clamp(42px, 11vw, 68px); line-height: 1.05;
+  color: #FFC93C; text-align: center;
+  text-shadow: 0 4px 0 rgba(0,0,0,.35);
+  animation: celebrate-text-in .5s ease .28s both;
+}
+@keyframes celebrate-text-in {
+  from { transform: translateY(18px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+.celebrate-skip {
+  position: absolute; left: 0; right: 0;
+  bottom: calc(32px + env(safe-area-inset-bottom));
+  text-align: center;
+  color: rgba(255,246,227,.92);
+  font-weight: 600; font-size: 16px;
+  pointer-events: none;
+}
+body.finished-game .hand-card,
+body.finished-game .market-btn { pointer-events: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  .celebrate-rays, .celebrate-anim, .celebrate-text, .trophy-shine { animation: none !important; }
+  .celebrate-root { transition: none; }
+}
