@@ -108,7 +108,7 @@ const state = {
   create: {
     staked: false, stake: 500, customStake: '', maxPlayers: 4,
     isPrivate: false, mode: 'standard',
-    noPick3: false, noBlockPick2: false, eightHoldOn: false, noWhot20: false,
+    noPick3: false, noBlockPick2: false, eightHoldOn: false, noWhot20: false, noReshuffle: true,
   },
   auth: { step: 'form', email: '', devCode: '', error: '', busy: false },
   joinBusy: false,
@@ -118,7 +118,7 @@ if (!state.guestId) { state.guestId = newGuestId(); store.set('whot_guest', stat
 
 const isLocal = ['localhost', '127.0.0.1'].includes(location.hostname);
 const demoParam = new URLSearchParams(location.search).get('demo');
-if (isLocal && ['lobby', 'custom', 'table', 'shape', 'win', 'toast', 'afk', 'roomlobby', 'big', 'pause'].includes(demoParam)) state.demo = demoParam;
+if (isLocal && ['lobby', 'custom', 'table', 'shape', 'win', 'toast', 'afk', 'roomlobby', 'big', 'pause', 'count'].includes(demoParam)) state.demo = demoParam;
 
 /* ---------------- Audio ---------------- */
 /* One shared AudioContext, unlocked synchronously inside the first
@@ -381,6 +381,7 @@ function ruleChipsHtml(rules, small) {
   if (rules.noBlockPick2) chips.push('<span class="chip">No blocking Pick 2</span>');
   if (rules.eightHoldOn) chips.push('<span class="chip">8 and 1 are Hold On</span>');
   if (rules.noWhot20) chips.push('<span class="chip">No Whot 20</span>');
+  if (rules.noReshuffle) chips.push('<span class="chip">End at 0 Market</span>');
   if (chips.length === 1) chips.push('<span class="chip">Same as Standard</span>');
   return '<div class="chip-row' + (small ? ' table-rules' : '') + '">' + chips.join('') + '</div>';
 }
@@ -390,6 +391,7 @@ const RULE_TOGGLES = [
   { key: 'noBlockPick2', title: 'No blocking Pick 2', sub: 'If you are hit with 2, you must pick 2 from Market. You cannot block with your own 2.' },
   { key: 'eightHoldOn', title: '8 and 1 are Hold On', sub: 'Both 8 and 1 let you play again at once. 8 does not suspend anyone.' },
   { key: 'noWhot20', title: 'No Whot 20', sub: 'Deal a 49-card deck with no Whot 20 wild cards.' },
+  { key: 'noReshuffle', title: 'End at 0 Market', sub: 'No reshuffle. When the Market hits 0, everyone tenders their cards and the lowest total wins.' },
 ];
 function toggleRowHtml(t, on, action) {
   return '<button type="button" class="toggle-row" role="switch" aria-checked="' + (on ? 'true' : 'false') + '" ' +
@@ -1096,16 +1098,28 @@ function winOverlayHtml(room) {
   let html = '<div class="table-overlay" role="dialog" aria-label="Game result"><div class="overlay-card">';
   if (!countFinish) html += '<div class="checkup-word">CHECK UP!</div>';
   html += '<h2 style="margin-top:6px">' + (iWon ? 'You win, ' + esc(room.winnerName || '') + '!' : esc(room.winnerName || 'Winner') + ' wins') + '</h2>';
+  if (countFinish) {
+    html += '<div class="count-title">Market empty — cards tendered</div>';
+  }
   html += '<p class="muted" style="margin-top:6px">' + (countFinish
-    ? 'Market finished, so we counted the cards in hand. Lowest total wins. Star cards count double and Whot counts 20.'
+    ? 'The Market hit 0, so everyone tendered their cards. Lowest total wins. Star cards count double and Whot counts 20.'
     : (iWon ? 'You played your last card. Clean finish.' : 'They played their last card.')) + '</p>';
 
   if (countFinish && g.handValues) {
-    const rows = (room.players || []).map((p) => {
+    const ranked = (room.players || [])
+      .filter((p) => g.handValues[p.id] != null)
+      .sort((a, b) => (g.handValues[a.id] - g.handValues[b.id]) ||
+        (((g.tenderedHands || {})[a.id] || []).length - ((g.tenderedHands || {})[b.id] || []).length));
+    const rows = ranked.map((p, i) => {
       const v = g.handValues[p.id];
-      if (v == null) return '';
-      return '<div class="count-row' + (p.id === room.winnerId ? ' winner' : '') + '"><span>' + esc(p.name) +
-        (p.id === room.winnerId ? ' 🏆' : '') + '</span><b>' + esc(v) + ' points</b></div>';
+      const cards = ((g.tenderedHands || {})[p.id] || []).map((card) =>
+        '<span class="tender-pill" style="color:' + (SHAPE_COLOR[card.shape] || '#17211d') + '">' +
+        esc(card.shape === 'whot' ? 'Whot 20' : SHAPE_LABEL[card.shape] + ' ' + card.value) + '</span>').join('');
+      return '<div class="count-row tender-row' + (p.id === room.winnerId ? ' winner' : '') + '">' +
+        '<div class="tender-head"><span>' + (i + 1) + '. ' + esc(p.name) +
+        (p.id === room.winnerId ? ' 🏆' : '') + '</span><b>' + esc(v) + ' points</b></div>' +
+        (cards ? '<div class="tender-cards">' + cards + '</div>' : '<div class="tender-cards"><span class="muted small">No cards left</span></div>') +
+        '</div>';
     }).join('');
     if (rows) html += '<div class="count-list">' + rows + '</div>';
   }
@@ -1489,6 +1503,7 @@ async function createRoom() {
           noBlockPick2: c.mode === 'custom' && c.noBlockPick2,
           eightHoldOn: c.mode === 'custom' && c.eightHoldOn,
           noWhot20: c.mode === 'custom' && c.noWhot20,
+          noReshuffle: c.mode === 'custom' && c.noReshuffle,
         },
       },
     });
@@ -1690,7 +1705,13 @@ document.addEventListener('click', async (ev) => {
     return;
   }
   if (action === 'create-privacy') { state.create.isPrivate = el.dataset.value === 'private'; refreshCreate(); return; }
-  if (action === 'create-mode') { state.create.mode = el.dataset.value; refreshCreate(); return; }
+  if (action === 'create-mode') {
+    state.create.mode = el.dataset.value;
+    if (el.dataset.value === 'custom' && !state.create.customTouched) state.create.noReshuffle = true;
+    state.create.customTouched = true;
+    refreshCreate();
+    return;
+  }
   if (action === 'create-toggle') {
     const key = el.dataset.key;
     state.create[key] = !state.create[key];
@@ -1724,6 +1745,9 @@ document.addEventListener('click', async (ev) => {
   if (action === 'leave-room') { leaveRoom(); return; }
   if (action === 'room-mode' && state.room) {
     const r = Object.assign({}, state.room.rules, { mode: el.dataset.value });
+    if (el.dataset.value === 'custom' && (!state.room.rules || state.room.rules.mode !== 'custom')) {
+      r.noReshuffle = true;
+    }
     if (state.demo) { state.room.rules = r; render(); return; }
     wsSend({ type: 'set_rules', rules: r });
     return;
@@ -1960,7 +1984,7 @@ function startDemo() {
     Object.assign(state.create, {
       staked: true, stake: 500, customStake: '', maxPlayers: 4,
       isPrivate: false, mode: 'custom',
-      noPick3: true, noBlockPick2: true, eightHoldOn: true, noWhot20: true,
+      noPick3: true, noBlockPick2: true, eightHoldOn: true, noWhot20: true, noReshuffle: true,
     });
     openSheet(createSheetHtml());
     bindCustomStake();
@@ -2060,6 +2084,23 @@ function startDemo() {
   }
   if (state.demo === 'win') {
     state.room = demoRoom('finished');
+    state.serverOffset = 0;
+    render();
+  }
+  if (state.demo === 'count') {
+    state.room = demoRoom('finished');
+    state.room.rules = { mode: 'custom', noReshuffle: true };
+    state.room.winnerId = 'p2';
+    state.room.winnerName = 'Adaeze';
+    state.room.game.finishReason = 'count';
+    state.room.game.marketCount = 0;
+    state.room.game.handValues = { you: 17, p2: 7, p3: 30, p4: 12 };
+    state.room.game.tenderedHands = {
+      you: [{ id: 'd1', shape: 'circle', value: 7 }, { id: 'd2', shape: 'star', value: 5 }],
+      p2: [{ id: 'd3', shape: 'square', value: 3 }, { id: 'd4', shape: 'cross', value: 4 }],
+      p3: [{ id: 'd5', shape: 'whot', value: 20 }, { id: 'd6', shape: 'star', value: 5 }],
+      p4: [{ id: 'd7', shape: 'triangle', value: 9 }, { id: 'd8', shape: 'circle', value: 3 }],
+    };
     state.serverOffset = 0;
     render();
   }
