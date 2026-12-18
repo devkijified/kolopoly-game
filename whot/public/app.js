@@ -87,7 +87,18 @@ const state = {
   lastTopId: null,
   knownHandIds: new Set(),
   pendingWhotCardId: null,
-  muted: store.get('whot_mute') === '1',
+  soundMode: ['all', 'sfx', 'off'].includes(store.get('whot_sound'))
+    ? store.get('whot_sound')
+    : (store.get('whot_mute') === '1' ? 'off' : 'all'),
+  howtoOpen: false,
+  onlinePlayers: [],
+  presenceId: null,
+  presenceWs: null,
+  presenceTimer: null,
+  leaderboard: [],
+  leaderboardLoaded: false,
+  incomingChallenge: null,
+  wsQueue: [],
   adminToken: '',
   adminData: null,
   banks: null,
@@ -107,55 +118,188 @@ if (!state.guestId) { state.guestId = newGuestId(); store.set('whot_guest', stat
 
 const isLocal = ['localhost', '127.0.0.1'].includes(location.hostname);
 const demoParam = new URLSearchParams(location.search).get('demo');
-if (isLocal && ['lobby', 'custom', 'table', 'shape', 'win', 'toast', 'afk'].includes(demoParam)) state.demo = demoParam;
+if (isLocal && ['lobby', 'custom', 'table', 'shape', 'win', 'toast', 'afk', 'roomlobby', 'big', 'pause'].includes(demoParam)) state.demo = demoParam;
 
 /* ---------------- Audio ---------------- */
+/* One shared AudioContext, unlocked synchronously inside the first
+   tap (iOS Safari only allows audio from a user gesture), with a
+   tiny silent buffer to un-suspend WebKit. SFX and the synthesized
+   background groove share it through separate gain buses. */
 let audioCtx = null;
-function beep(freq, dur, delay, type) {
-  if (state.muted) return;
+let sfxGain = null;
+let musicGain = null;
+let audioUnlocked = false;
+function ensureAudio() {
+  if (audioCtx) return audioCtx;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  audioCtx = new AC();
+  const master = audioCtx.createGain();
+  master.gain.value = 0.9;
+  master.connect(audioCtx.destination);
+  sfxGain = audioCtx.createGain();
+  sfxGain.gain.value = 1;
+  sfxGain.connect(master);
+  musicGain = audioCtx.createGain();
+  musicGain.gain.value = 0.32;
+  musicGain.connect(master);
+  return audioCtx;
+}
+function unlockAudio() {
+  const ctx = ensureAudio();
+  if (!ctx) return;
   try {
-    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
-    if (audioCtx.state === 'suspended') audioCtx.resume();
-    const t = audioCtx.currentTime + (delay || 0);
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
+    if (!audioUnlocked) {
+      const buf = ctx.createBuffer(1, 1, 22050);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(ctx.destination);
+      src.start(0);
+      audioUnlocked = true;
+    }
+    if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+      // iOS flips state async after resume(); start the groove when it
+      // actually lands, not while state still reads suspended.
+      ctx.onstatechange = () => {
+        if (ctx.state === 'running' && state.soundMode === 'all') startMusic();
+      };
+      const resumed = ctx.resume();
+      if (resumed && resumed.then) {
+        resumed.then(() => {
+          if (state.soundMode === 'all') startMusic();
+        }).catch(() => {});
+      }
+    }
+  } catch (e) {}
+  if (state.soundMode === 'all') startMusic();
+}
+['pointerdown', 'touchstart', 'click'].forEach((ev) => {
+  document.addEventListener(ev, unlockAudio, { passive: true });
+});
+function beep(freq, dur, delay, type, vol) {
+  if (state.soundMode === 'off') return;
+  const ctx = ensureAudio();
+  if (!ctx) return;
+  try {
+    if (ctx.state === 'suspended') ctx.resume();
+    const t = ctx.currentTime + (delay || 0);
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
     osc.type = type || 'sine';
     osc.frequency.value = freq;
-    gain.gain.setValueAtTime(0.14, t);
+    gain.gain.setValueAtTime(vol || 0.16, t);
     gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    osc.connect(gain).connect(audioCtx.destination);
+    osc.connect(gain).connect(sfxGain);
     osc.start(t); osc.stop(t + dur + 0.02);
   } catch (e) {}
 }
-function cardSnap() {
-  if (state.muted) return;
+function cardSnap(delay, vol) {
+  if (state.soundMode === 'off') return;
+  const ctx = ensureAudio();
+  if (!ctx) return;
   try {
-    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
-    if (audioCtx.state === 'suspended') audioCtx.resume();
-    const t = audioCtx.currentTime;
-    const len = Math.floor(audioCtx.sampleRate * 0.045);
-    const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+    if (ctx.state === 'suspended') ctx.resume();
+    const t = ctx.currentTime + (delay || 0);
+    const len = Math.floor(ctx.sampleRate * 0.045);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
     const data = buf.getChannelData(0);
     for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
-    const src = audioCtx.createBufferSource(); src.buffer = buf;
-    const filter = audioCtx.createBiquadFilter(); filter.type = 'bandpass'; filter.frequency.value = 1900; filter.Q.value = 0.8;
-    const gain = audioCtx.createGain(); gain.gain.value = 0.22;
-    src.connect(filter).connect(gain).connect(audioCtx.destination);
+    const src = ctx.createBufferSource(); src.buffer = buf;
+    const filter = ctx.createBiquadFilter(); filter.type = 'bandpass'; filter.frequency.value = 1900; filter.Q.value = 0.8;
+    const gain = ctx.createGain(); gain.gain.value = vol || 0.26;
+    src.connect(filter).connect(gain).connect(sfxGain);
     src.start(t);
   } catch (e) {}
 }
 function sfx(kind) {
+  if (state.soundMode === 'off') return;
   if (kind === 'play') { cardSnap(); beep(520, 0.09, 0.02, 'triangle'); beep(780, 0.1, 0.08, 'triangle'); }
   else if (kind === 'draw') { cardSnap(); beep(330, 0.1, 0.03, 'triangle'); }
+  else if (kind === 'shuffle') { [0, 0.07, 0.14, 0.21, 0.3].forEach((d, i) => cardSnap(d, 0.2 + i * 0.02)); beep(440, 0.12, 0.38, 'triangle'); }
   else if (kind === 'hold') { cardSnap(); beep(587, 0.1, 0.02, 'triangle'); beep(880, 0.16, 0.11, 'triangle'); }
   else if (kind === 'suspension') { cardSnap(); beep(392, 0.14, 0.02, 'sine'); beep(262, 0.22, 0.14, 'sine'); }
   else if (kind === 'general') { cardSnap(); [440, 554, 659, 880].forEach((f, i) => beep(f, 0.13, 0.03 + i * 0.07, 'triangle')); }
   else if (kind === 'pick3') { cardSnap(); [330, 262, 196].forEach((f, i) => beep(f, 0.15, 0.03 + i * 0.11, 'square')); }
-  else if (kind === 'last') { beep(880, 0.12, 0); beep(880, 0.12, 0.16); beep(1175, 0.2, 0.32); }
-  else if (kind === 'win') { [523, 659, 784, 1047].forEach((f, i) => beep(f, 0.22, i * 0.13, 'triangle')); }
+  else if (kind === 'whot') { cardSnap(); beep(784, 0.12, 0.02, 'triangle'); beep(988, 0.14, 0.13, 'triangle'); beep(1319, 0.2, 0.25, 'triangle'); }
+  else if (kind === 'last') { beep(880, 0.12, 0, 'triangle', 0.2); beep(880, 0.12, 0.16, 'triangle', 0.2); beep(1175, 0.22, 0.32, 'triangle', 0.2); }
+  else if (kind === 'win') { cardSnap(); [523, 659, 784, 1047, 1319].forEach((f, i) => beep(f, 0.24, i * 0.13, 'triangle', 0.18)); }
   else if (kind === 'pick') { cardSnap(); beep(220, 0.16, 0.02, 'square'); beep(185, 0.2, 0.16, 'square'); }
   else if (kind === 'turn') beep(660, 0.09, 0, 'sine');
   else if (kind === 'error') beep(196, 0.16, 0, 'square');
+}
+
+/* Background groove: a warm synthesized lounge loop, no audio files.
+   Four chords, soft bass, plucked notes and a light shaker, scheduled
+   a little ahead so it never stutters. */
+const MUSIC = { timer: null, step: 0, nextAt: 0 };
+const CHORDS = [
+  { bass: 110.0, notes: [220.0, 261.6, 329.6, 392.0] },
+  { bass: 87.3, notes: [174.6, 220.0, 261.6, 329.6] },
+  { bass: 130.8, notes: [261.6, 329.6, 392.0, 493.9] },
+  { bass: 98.0, notes: [196.0, 246.9, 293.7, 392.0] },
+];
+function musicNote(freq, at, dur, type, vol) {
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  const filter = audioCtx.createBiquadFilter();
+  filter.type = 'lowpass'; filter.frequency.value = 1600;
+  osc.type = type; osc.frequency.value = freq;
+  gain.gain.setValueAtTime(0.0001, at);
+  gain.gain.exponentialRampToValueAtTime(vol, at + 0.02);
+  gain.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+  osc.connect(filter).connect(gain).connect(musicGain);
+  osc.start(at); osc.stop(at + dur + 0.05);
+}
+function musicShaker(at, vol) {
+  const len = Math.floor(audioCtx.sampleRate * 0.03);
+  const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+  const src = audioCtx.createBufferSource(); src.buffer = buf;
+  const filter = audioCtx.createBiquadFilter(); filter.type = 'highpass'; filter.frequency.value = 6000;
+  const gain = audioCtx.createGain(); gain.gain.value = vol;
+  src.connect(filter).connect(gain).connect(musicGain);
+  src.start(at);
+}
+function scheduleMusic() {
+  if (!audioCtx || state.soundMode !== 'all') return;
+  // Returning from a backgrounded tab or locked phone: drop the
+  // backlog instead of burst-scheduling every missed note at once.
+  if (MUSIC.nextAt < audioCtx.currentTime - 0.5) {
+    MUSIC.nextAt = audioCtx.currentTime + 0.06;
+  }
+  const stepDur = 60 / 84 / 2;
+  while (MUSIC.nextAt < audioCtx.currentTime + 0.35) {
+    const bar = Math.floor(MUSIC.step / 8) % 4;
+    const beat = MUSIC.step % 8;
+    const chord = CHORDS[bar];
+    const at = MUSIC.nextAt;
+    if (beat === 0) musicNote(chord.bass, at, stepDur * 3.5, 'sine', 0.22);
+    if (beat === 4) musicNote(chord.bass * 1.5, at, stepDur * 2.5, 'sine', 0.14);
+    if (beat % 2 === 0) musicNote(chord.notes[(beat / 2 + bar) % 4], at, stepDur * 1.8, 'triangle', 0.09);
+    if (beat === 7) musicNote(chord.notes[(bar + 2) % 4] * 2, at, stepDur * 1.2, 'triangle', 0.05);
+    musicShaker(at, beat % 2 ? 0.05 : 0.025);
+    MUSIC.step += 1;
+    MUSIC.nextAt += stepDur;
+  }
+}
+function startMusic() {
+  if (state.soundMode !== 'all' || MUSIC.timer) return;
+  const ctx = ensureAudio();
+  if (!ctx || ctx.state !== 'running') return;
+  MUSIC.nextAt = ctx.currentTime + 0.06;
+  scheduleMusic();
+  MUSIC.timer = setInterval(scheduleMusic, 200);
+}
+function stopMusic() {
+  if (MUSIC.timer) clearInterval(MUSIC.timer);
+  MUSIC.timer = null;
+}
+function applySoundMode() {
+  store.set('whot_sound', state.soundMode);
+  store.set('whot_mute', state.soundMode === 'off' ? '1' : '0');
+  if (state.soundMode === 'all') { unlockAudio(); startMusic(); }
+  else stopMusic();
 }
 
 /* Centre-table action callout burst. Non-blocking, fades on its own. */
@@ -219,8 +363,10 @@ function brandHtml() {
     '<span>WHOT<small>by Kolopoly</small></span></a>';
 }
 function muteBtnHtml() {
-  return '<button class="icon-btn" data-action="toggle-mute" aria-label="' + (state.muted ? 'Unmute sound' : 'Mute sound') + '">' +
-    (state.muted ? '🔇' : '🔊') + '</button>';
+  const label = state.soundMode === 'all' ? 'Music and sound on'
+    : state.soundMode === 'sfx' ? 'Sound effects only' : 'Sound off';
+  const icon = state.soundMode === 'all' ? '🎵' : state.soundMode === 'sfx' ? '🔊' : '🔇';
+  return '<button class="icon-btn" data-action="toggle-mute" aria-label="' + label + '. Tap to change." title="' + label + '">' + icon + '</button>';
 }
 function topbarHtml() {
   return '<div class="topbar">' + brandHtml() + '<div class="top-actions">' + muteBtnHtml() + '</div></div>';
@@ -276,6 +422,57 @@ function openRoomRowHtml(r) {
     '<span class="stake-pill' + (stake ? ' money' : '') + '">' + (stake ? fmtNaira(stake) : 'Free') + '</span></button>';
 }
 
+function onlinePanelHtml() {
+  const others = (state.onlinePlayers || []).filter((p) => p.id !== state.presenceId);
+  const rows = others.length
+    ? others.map((p) =>
+      '<div class="player-row"><span class="avatar-dot">' + esc(initials(p.name)) + '</span>' +
+      '<span class="grow"><span class="p-name">' + esc(p.name) + '</span>' +
+      '<span class="p-meta" style="display:block">' + (p.inGame ? 'In game' : 'In the lobby') + '</span></span>' +
+      (p.inGame
+        ? '<span class="badge off">In game</span>'
+        : '<button class="btn btn-sm btn-gold" data-action="challenge" data-player-id="' + esc(p.id) + '">Challenge</button>') +
+      '</div>').join('')
+    : '<div class="empty-note">Nobody else is online right now. Share the link and challenge a friend when they arrive.</div>';
+  return '<div class="panel" id="online-panel"><h2>Online now</h2><div style="margin-top:10px">' + rows + '</div></div>';
+}
+function leaderboardPanelHtml() {
+  let body;
+  if (!state.leaderboardLoaded) {
+    body = '<div class="empty-note">Loading leaderboard...</div>';
+  } else if (!state.leaderboard.length) {
+    body = '<div class="empty-note">No games recorded yet. Finish a match and your name lands here.</div>';
+  } else {
+    body = state.leaderboard.map((r, i) =>
+      '<div class="player-row"><span class="rank-dot">' + (i + 1) + '</span>' +
+      '<span class="grow"><span class="p-name">' + esc(r.name) + '</span>' +
+      '<span class="p-meta" style="display:block">' + esc(r.wins) + (r.wins === 1 ? ' win' : ' wins') +
+      ' · ' + esc(r.games) + (r.games === 1 ? ' game' : ' games') +
+      (r.streak > 1 ? ' · ' + esc(r.streak) + ' win streak' : '') +
+      (r.bestStreak > 1 ? ' · best ' + esc(r.bestStreak) : '') + '</span></span>' +
+      (r.wonKobo > 0 ? '<span class="stake-pill money">' + fmtKobo(r.wonKobo) + '</span>' : '') +
+      '</div>').join('');
+  }
+  return '<div class="panel" id="leaderboard-panel"><h2>Leaderboard</h2><div style="margin-top:10px">' + body + '</div></div>';
+}
+function howtoPanelHtml() {
+  const open = state.howtoOpen;
+  return '<div class="panel howto-panel">' +
+    '<button type="button" class="accordion-head" data-action="toggle-howto" aria-expanded="' + (open ? 'true' : 'false') + '">' +
+    '<span class="grow">How to play</span><span class="chev' + (open ? ' open' : '') + '" aria-hidden="true">▾</span></button>' +
+    '<div class="accordion-body' + (open ? ' open' : '') + '"><div class="accordion-inner">' +
+    '<p class="muted">Match the top card by shape or number, or play Whot 20 and call a shape. First to play their last card wins. If you cannot play, pick 1 from Market.</p>' +
+    '<div class="howto-grid">' +
+    '<div class="howto-item"><span class="num">1</span><b>Hold On</b><br>Play again at once. On the follow-up you can also chain any 1 or 8, any shape.</div>' +
+    '<div class="howto-item"><span class="num">2</span><b>Pick Two</b><br>Next player picks 2 and misses a turn. Block it with your own 2.</div>' +
+    '<div class="howto-item"><span class="num">5</span><b>Pick Three</b><br>Next player picks 3 and misses a turn.</div>' +
+    '<div class="howto-item"><span class="num">8</span><b>Suspension</b><br>Next player is skipped.</div>' +
+    '<div class="howto-item"><span class="num">14</span><b>General Market</b><br>Every other player picks 1. You play again.</div>' +
+    '<div class="howto-item"><span class="num">20</span><b>Whot</b><br>Play it on anything and call the next shape.</div>' +
+    '</div>' +
+    '<p class="muted" style="margin-top:10px">Down to 1 card? We shout <b>Last Card!</b> for you. Play it and it is <b>Check Up!</b> On staked tables the winner collects the pot after the house fee, straight to their bank.</p>' +
+    '</div></div></div>';
+}
 function renderHome() {
   const signedIn = !!state.player;
   const heroCards = [
@@ -314,17 +511,9 @@ function renderHome() {
     '<button class="btn btn-sm" data-action="refresh-rooms" aria-label="Refresh open tables">↻ Refresh</button></div>' +
     '<div id="open-rooms">' + roomsHtml + '</div></div>' +
 
-    '<div class="panel"><h2>How to play</h2>' +
-    '<p class="muted">Match the top card by shape or number, or play Whot 20 and call a shape. First to play their last card wins. If you cannot play, pick 1 from Market.</p>' +
-    '<div class="howto-grid">' +
-    '<div class="howto-item"><span class="num">1</span><b>Hold On</b><br>Play again at once.</div>' +
-    '<div class="howto-item"><span class="num">2</span><b>Pick Two</b><br>Next player picks 2 and misses a turn. Block it with your own 2.</div>' +
-    '<div class="howto-item"><span class="num">5</span><b>Pick Three</b><br>Next player picks 3 and misses a turn.</div>' +
-    '<div class="howto-item"><span class="num">8</span><b>Suspension</b><br>Next player is skipped.</div>' +
-    '<div class="howto-item"><span class="num">14</span><b>General Market</b><br>Every other player picks 1. You play again.</div>' +
-    '<div class="howto-item"><span class="num">20</span><b>Whot</b><br>Play it on anything and call the next shape.</div>' +
-    '</div>' +
-    '<p class="muted" style="margin-top:10px">Down to 1 card? We shout <b>Last Card!</b> for you. Play it and it is <b>Check Up!</b> On staked tables the winner collects the pot after the house fee, straight to their bank.</p></div>' +
+    onlinePanelHtml() +
+    leaderboardPanelHtml() +
+    howtoPanelHtml() +
 
     '<p class="footer-note">Whot by <a href="https://kolopoly.fun">Kolopoly</a>. Free tables are for fun. Staked tables need sign in, and prizes are paid to your verified bank account.</p>' +
     '</div>';
@@ -347,6 +536,33 @@ async function loadOpenRooms() {
   }
 }
 
+/* Patch one landing card in place. A full renderHome would replace
+   #app, blur #home-name, drop the phone keyboard and wipe #join-code. */
+function patchHomePanel(id, html) {
+  const el = document.getElementById(id);
+  if (el) el.outerHTML = html;
+}
+async function loadLeaderboard() {
+  if (state.demo) {
+    state.leaderboard = [
+      { id: 'demo1', name: 'Adaeze', games: 12, wins: 7, streak: 3, bestStreak: 4, wonKobo: 540000 },
+      { id: 'demo2', name: 'Chidi', games: 10, wins: 5, streak: 1, bestStreak: 2, wonKobo: 180000 },
+      { id: 'demo3', name: 'Funke', games: 8, wins: 3, streak: 0, bestStreak: 2, wonKobo: 0 },
+    ];
+    state.leaderboardLoaded = true;
+    return;
+  }
+  try {
+    const data = await api('/api/leaderboard');
+    state.leaderboard = data.players || [];
+  } catch (e) {
+    state.leaderboard = [];
+  }
+  state.leaderboardLoaded = true;
+  if (!state.room && location.pathname === '/') {
+    patchHomePanel('leaderboard-panel', leaderboardPanelHtml());
+  }
+}
 function readName() {
   const input = $('#home-name');
   const name = (input ? input.value : state.name).trim();
@@ -520,11 +736,10 @@ function renderRoomLobby(room) {
     if (p.isHost) badges.push('<span class="badge host">Host</span>');
     if (p.isBot) badges.push('<span class="badge bot">Bot</span>');
     if (staked && !p.isBot) badges.push(p.paid ? '<span class="badge paid">Paid ✓</span>' : '<span class="badge unpaid">Not paid</span>');
-    if (!p.connected && !p.isBot) badges.push('<span class="badge off">Offline</span>');
-    if (p.afkBot) badges.push('<span class="badge bot">Bot is playing</span>');
+    if (!p.connected && !p.isBot && !justJoined(p)) badges.push('<span class="badge off">Offline</span>');
     return '<div class="player-row"><span class="avatar-dot">' + esc(initials(p.name)) + '</span>' +
       '<span class="grow"><span class="p-name">' + esc(p.name) + (p.id === room.youId ? ' (you)' : '') + '</span>' +
-      '<span class="p-meta" style="display:block">' + (p.isBot ? 'Computer player' : p.connected ? 'At the table' : 'Reconnecting...') + '</span></span>' +
+      '<span class="p-meta" style="display:block">' + (p.isBot ? 'Computer player' : p.connected || justJoined(p) ? 'At the table' : 'Reconnecting...') + '</span></span>' +
       '<span class="chip-row" style="justify-content:flex-end">' + badges.join('') +
       (host && p.id !== room.youId ? '<button class="btn btn-sm" data-action="kick-player" data-player-id="' + esc(p.id) + '">Remove</button>' : '') +
       '</span></div>';
@@ -557,9 +772,6 @@ function renderRoomLobby(room) {
       (state.payBusy ? 'Opening payment...' : 'Pay stake · ' + fmtNaira(room.stakeNaira)) + '</button>' +
       '<p class="muted small" style="text-align:center">You pay by card or transfer. If the game never starts, your stake comes back.</p>';
   }
-  if (mySeat && mySeat.afkBot) {
-    actions += '<button class="btn btn-green btn-big btn-block" data-action="reclaim">Reclaim seat</button>';
-  }
   if (host) {
     if (!staked && emptySeats > 0) {
       actions += '<button class="btn btn-block" data-action="add-bot">Add a bot to fill a seat</button>';
@@ -588,9 +800,8 @@ function renderRoomLobby(room) {
 function oppHtml(p, room) {
   const badges = [];
   if (p.lastCard && !p.eliminated) badges.push('<span class="badge last">Last Card!</span>');
-  if (p.afkBot) badges.push('<span class="badge bot">Bot playing</span>');
-  else if (p.isBot) badges.push('<span class="badge bot">Bot</span>');
-  if (!p.connected && !p.isBot) badges.push('<span class="badge off">Offline</span>');
+  if (p.isBot) badges.push('<span class="badge bot">Bot</span>');
+  if (!p.connected && !p.isBot && !justJoined(p)) badges.push('<span class="badge off">Offline</span>');
   if (p.eliminated) badges.push('<span class="badge off">Out</span>');
   const fan = p.eliminated ? '' :
     '<div class="opp-fan">' + cardBackHtml() + cardBackHtml() + cardBackHtml() +
@@ -601,6 +812,10 @@ function oppHtml(p, room) {
     '<div class="opp-badges">' + badges.join('') + '</div></div>';
 }
 
+function justJoined(p) {
+  if (!p || p.connected || p.isBot || !p.joinedAt) return false;
+  return Date.now() + state.serverOffset - p.joinedAt < 2500;
+}
 function pendingText(room) {
   const g = room.game;
   if (!g || !g.pendingPick) return '';
@@ -670,7 +885,11 @@ function renderTable(room) {
 
   $('#app').innerHTML = '<div class="table-wrap">' +
     '<div class="topbar table-topbar">' + brandHtml() +
-    '<div class="top-actions"><span class="chip gold">' + esc(room.code) + '</span>' + muteBtnHtml() +
+    '<div class="top-actions"><span class="chip gold">' + esc(room.code) + '</span>' +
+    (room.status === 'playing' && !room.paused
+      ? '<button class="btn btn-sm pause-btn" data-action="pause-request" ' + (room.pauseVote ? 'disabled' : '') + '>Pause</button>'
+      : '') +
+    muteBtnHtml() +
     '<button class="icon-btn" data-action="leave-room" aria-label="Leave table">✕</button></div></div>' +
 
     '<div class="opponents' + (opponents.length > 3 ? ' many' : '') + '">' + opponents.map((p) => oppHtml(p, room)).join('') + '</div>' +
@@ -698,15 +917,17 @@ function renderTable(room) {
     '<span class="you-name">' + esc(mySeat ? mySeat.name : state.name) + ' (you)</span>' +
     (mySeat && mySeat.lastCard ? '<span class="badge last">Last Card!</span>' : '') +
     '<span class="spacer"></span>' +
-    (mySeat && mySeat.afkBot
-      ? '<button class="btn btn-sm btn-gold reclaim-pill" data-action="reclaim">Reclaim seat</button>'
-      : '<span class="chip dark">' + hand.length + (hand.length === 1 ? ' card' : ' cards') + '</span>') +
+    '<span class="chip dark">' + hand.length + (hand.length === 1 ? ' card' : ' cards') + '</span>' +
     '</div>' +
-    '<div class="hand-scroll' + (fits ? ' fits' : ' scrolls') + '" id="hand-scroll">' + (handHtml || '<div class="hand-hint">No cards in hand.</div>') + '</div>' +
-    '<div class="hand-hint">' + (myTurn
-      ? (g.pendingPick ? 'Block with a 2, or tap Market to pick.' : 'Tap a glowing card to play it.')
-      : 'Your cards glow when it is your turn.') + '</div>' +
+    '<div class="hand-wrap" id="hand-wrap"><div class="hand-scroll' + (fits ? ' fits' : ' scrolls') + '" id="hand-scroll">' + (handHtml || '<div class="hand-hint">No cards in hand.</div>') + '</div></div>' +
+    (room.status === 'finished' ? '' :
+      '<div class="hand-hint">' + (myTurn
+        ? (g.pendingPick ? 'Block with a 2, or tap Market to pick.' : 'Tap a glowing card to play it.')
+        : 'Your cards glow when it is your turn.') + '</div>') +
     '</div></div>' +
+    (room.pauseVote && room.pauseVote.awaitingYou ? pauseVoteHtml(room) : '') +
+    (room.pauseVote && room.pauseVote.mine
+      ? '<div class="pause-waiting" role="status">Pause requested. Waiting for the table to agree...</div>' : '') +
     (room.paused ? pauseOverlayHtml(room) : '') +
     (room.status === 'finished' ? winOverlayHtml(room) : '');
 
@@ -714,10 +935,149 @@ function renderTable(room) {
   state.knownHandIds = new Set(hand.map((c) => c.id));
   const hs = $('#hand-scroll');
   if (hs && prevScroll !== null) hs.scrollLeft = prevScroll;
+  bindHandGestures();
   updateTimer();
 }
 
+/* Real-life hand: swipe sideways through the fan with momentum, the
+   card under your thumb lifts as you glide, and a playable card can
+   be flicked upward onto the discard pile. Horizontal swiping and
+   vertical flicking never fight: touch-action pan-x gives sideways
+   motion to the scroller, upward motion to the card. */
+let suppressCardClick = 0;
+function playCardById(el, cardId) {
+  const room = state.room;
+  if (!room) return;
+  const g = room.game || {};
+  const card = (g.yourHand || []).find((c) => String(c.id) === String(cardId));
+  if (!card) return;
+  const playable = new Set((g.playableIds || []).map(String));
+  if (g.currentPlayerId !== room.youId) { toast('Wait for your turn.'); return; }
+  if (!playable.has(String(cardId))) {
+    toast(g.pendingPick ? 'That card cannot block. Play a 2 or tap Market.' : 'That card does not match. Match the shape or number, or pick from Market.');
+    sfx('error');
+    return;
+  }
+  if (card.shape === 'whot') { openShapePicker(card.id); return; }
+  sfx('play');
+  flyCard(el, $('.discard-slot'));
+  setTimeout(() => wsSend({ type: 'play', cardId: card.id }), 150);
+}
+function updateHandCues() {
+  const wrap = $('#hand-wrap');
+  const hs = $('#hand-scroll');
+  if (!wrap || !hs) return;
+  const max = hs.scrollWidth - hs.clientWidth;
+  wrap.classList.toggle('can-left', hs.scrollLeft > 8);
+  wrap.classList.toggle('can-right', max > 8 && hs.scrollLeft < max - 8);
+}
+function bindHandGestures() {
+  const hs = $('#hand-scroll');
+  if (!hs) return;
+  updateHandCues();
+  hs.addEventListener('scroll', updateHandCues, { passive: true });
+  let drag = null;
+  const clearFocus = () => {
+    $$('.hand-card.thumb-focus', hs).forEach((c) => c.classList.remove('thumb-focus'));
+  };
+  hs.addEventListener('pointerdown', (ev) => {
+    const cardEl = ev.target.closest('.hand-card');
+    drag = {
+      id: ev.pointerId,
+      cardEl,
+      cardId: cardEl ? cardEl.dataset.cardId : null,
+      playable: !!(cardEl && cardEl.classList.contains('playable')),
+      x0: ev.clientX, y0: ev.clientY, t0: performance.now(),
+      lastY: ev.clientY, lastT: performance.now(), vy: 0,
+      mode: null,
+    };
+  });
+  hs.addEventListener('pointermove', (ev) => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    const dx = ev.clientX - drag.x0;
+    const dy = ev.clientY - drag.y0;
+    const now = performance.now();
+    if (now > drag.lastT) drag.vy = (ev.clientY - drag.lastY) / (now - drag.lastT);
+    drag.lastY = ev.clientY;
+    drag.lastT = now;
+    if (!drag.mode) {
+      if (drag.playable && dy < -14 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+        drag.mode = 'flick';
+        drag.cardEl.classList.add('flicking');
+        const slot = $('.discard-slot');
+        if (slot) slot.classList.add('drop-glow');
+        clearFocus();
+      } else if (Math.abs(dx) > 8 && Math.abs(dx) >= Math.abs(dy)) {
+        drag.mode = 'swipe';
+      }
+    }
+    if (drag.mode === 'flick' && drag.cardEl) {
+      const lift = Math.max(dy, -170);
+      drag.cardEl.style.transform =
+        'translateY(calc(var(--arc, 0px) - 17px + ' + lift + 'px)) rotate(var(--rot, 0deg)) scale(1.07)';
+    } else if (drag.mode === 'swipe' || !drag.mode) {
+      const under = document.elementFromPoint(ev.clientX, ev.clientY);
+      const cardEl = under && under.closest ? under.closest('.hand-card') : null;
+      $$('.hand-card.thumb-focus', hs).forEach((c) => {
+        if (c !== cardEl) c.classList.remove('thumb-focus');
+      });
+      if (cardEl) cardEl.classList.add('thumb-focus');
+    }
+  });
+  const endDrag = (ev, cancelled) => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    const done = drag;
+    drag = null;
+    clearFocus();
+    const slot = $('.discard-slot');
+    if (slot) slot.classList.remove('drop-glow');
+    if (done.mode === 'flick' && done.cardEl) {
+      const dy = ev.clientY - done.y0;
+      const fastFlick = done.vy < -0.5 && dy < -24;
+      done.cardEl.classList.remove('flicking');
+      done.cardEl.style.transform = '';
+      suppressCardClick = Date.now() + 350;
+      if (!cancelled && (dy < -50 || fastFlick)) {
+        playCardById(done.cardEl, done.cardId);
+      }
+      // Released early: the CSS transition springs it back home.
+    } else if (done.mode === 'swipe') {
+      suppressCardClick = Date.now() + 250;
+    }
+    updateHandCues();
+  };
+  hs.addEventListener('pointerup', (ev) => endDrag(ev, false));
+  hs.addEventListener('pointercancel', (ev) => endDrag(ev, true));
+}
+function pauseVoteHtml(room) {
+  return '<div class="table-overlay" role="alertdialog" aria-label="Pause request"><div class="overlay-card">' +
+    '<h2>Pause the game?</h2>' +
+    '<p class="muted" style="margin-top:8px"><b>' + esc(room.pauseVote.byName) + '</b> wants to pause the table. ' +
+    'The turn timer freezes for everyone until someone resumes.</p>' +
+    '<div class="btn-stack" style="margin-top:14px">' +
+    '<button class="btn btn-gold btn-big btn-block" data-action="pause-approve">Approve pause</button>' +
+    '<button class="btn btn-block" data-action="pause-decline">Decline</button></div>' +
+    '</div></div>';
+}
 function pauseOverlayHtml(room) {
+  if (room.pauseKind === 'vote') {
+    return '<div class="table-overlay" role="alertdialog" aria-label="Game paused"><div class="overlay-card">' +
+      '<h2>Paused</h2>' +
+      '<p class="muted" style="margin-top:8px">The table agreed to a break. The turn timer is frozen. ' +
+      'Tap Resume when everyone is ready.</p>' +
+      '<div class="btn-stack" style="margin-top:14px">' +
+      '<button class="btn btn-gold btn-big btn-block" data-action="resume-game">Resume</button>' +
+      '<button class="btn btn-block" data-action="leave-room">Leave table</button></div>' +
+      '</div></div>';
+  }
+  if (room.pauseKind === 'offline') {
+    return '<div class="table-overlay" role="alertdialog" aria-label="Game paused"><div class="overlay-card">' +
+      '<h2>Timer frozen</h2>' +
+      '<p class="muted" style="margin-top:8px"><b>' + esc(room.pausedForName || 'A player') + '</b> is offline. ' +
+      'Their turn timer is frozen exactly where it stopped and resumes when they reconnect. No bot takes the seat.</p>' +
+      '<div class="btn-stack" style="margin-top:14px"><button class="btn btn-block" data-action="leave-room">Leave table</button></div>' +
+      '</div></div>';
+  }
   return '<div class="table-overlay" role="alertdialog" aria-label="Game paused"><div class="overlay-card">' +
     '<h2>Game paused</h2>' +
     '<p class="muted" style="margin-top:8px">Waiting for <b>' + esc(room.pausedForName || 'a player') + '</b> to reconnect. ' +
@@ -728,7 +1088,6 @@ function pauseOverlayHtml(room) {
     '</div></div>';
 }
 
-/* ---------------- Win and collect ---------------- */
 function winOverlayHtml(room) {
   const g = room.game || {};
   const iWon = room.winnerId && room.winnerId === room.youId;
@@ -875,12 +1234,82 @@ async function loadAdminQueue() {
 
 /* ---------------- Render dispatch ---------------- */
 function render() {
-  document.body.dataset.view = state.room && state.room.status !== 'lobby' ? 'table' : 'page';
+  document.body.dataset.view = state.room ? (state.room.status === 'lobby' ? 'lobby' : 'table') : 'page';
   if (location.pathname === '/admin' && !state.demo) { renderAdmin(); return; }
   const room = state.room;
   if (!room) { renderHome(); return; }
   if (room.status === 'lobby' || room.status === 'cancelled') renderRoomLobby(room);
   else renderTable(room);
+}
+
+/* ---------------- Presence and challenges ---------------- */
+function presenceIdentity() {
+  return {
+    type: 'presence',
+    token: state.token || undefined,
+    guestId: state.guestId,
+    name: (state.player && state.player.name) || state.name || '',
+  };
+}
+function sendPresence() {
+  if (state.presenceWs && state.presenceWs.readyState === 1) {
+    state.presenceWs.send(JSON.stringify(presenceIdentity()));
+  }
+}
+function connectPresence() {
+  if (state.demo || location.pathname === '/admin') return;
+  if (state.presenceWs && state.presenceWs.readyState <= 1) { sendPresence(); return; }
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(proto + '//' + location.host + '/ws');
+  state.presenceWs = ws;
+  ws.addEventListener('open', () => ws.send(JSON.stringify(presenceIdentity())));
+  ws.addEventListener('message', (ev) => {
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch (e) { return; }
+    if (msg.type === 'presence') {
+      state.onlinePlayers = msg.players || [];
+      if (msg.youId) state.presenceId = msg.youId;
+      if (!state.room && location.pathname === '/') {
+        patchHomePanel('online-panel', onlinePanelHtml());
+      }
+    } else if (msg.type === 'challenge_incoming') {
+      state.incomingChallenge = msg;
+      sfx('turn');
+      openSheet(
+        sheetHead('Play request') +
+        '<div class="sheet-body"><p class="muted" style="margin-bottom:14px"><b>' + esc(msg.fromName) +
+        '</b> challenges you to a free Whot table. Accept and you both land in the table lobby together.</p>' +
+        '<div class="btn-stack"><button class="btn btn-gold btn-big btn-block" data-action="challenge-accept">Accept</button>' +
+        '<button class="btn btn-block" data-action="challenge-decline">Decline</button></div></div>'
+      );
+    } else if (msg.type === 'challenge_sent') {
+      toast('Challenge sent to ' + msg.toName + '. Waiting for them to accept.');
+    } else if (msg.type === 'challenge_declined') {
+      toast(msg.byName + ' declined the challenge.');
+    } else if (msg.type === 'challenge_accepted') {
+      state.incomingChallenge = null;
+      closeSheet();
+      toast('Challenge accepted. Taking you to the table.');
+      joinRoom(msg.code);
+    } else if (msg.type === 'error') {
+      toast(msg.message || 'Something went wrong.');
+    }
+  });
+  ws.addEventListener('close', () => {
+    if (state.presenceWs !== ws) return;
+    state.presenceWs = null;
+    clearTimeout(state.presenceTimer);
+    state.presenceTimer = setTimeout(connectPresence, 2500);
+  });
+}
+function presenceSend(obj) {
+  if (state.presenceWs && state.presenceWs.readyState === 1) {
+    state.presenceWs.send(JSON.stringify(obj));
+    return true;
+  }
+  connectPresence();
+  toast('Connecting you to the lobby. Try again in a moment.');
+  return false;
 }
 
 /* ---------------- WebSocket ---------------- */
@@ -897,6 +1326,8 @@ function connectWs(code) {
       type: 'hello', code, token: state.token || undefined,
       guestId: state.guestId, name: state.name,
     }));
+    const queued = state.wsQueue.splice(0);
+    queued.forEach((obj) => ws.send(JSON.stringify(obj)));
   });
   ws.addEventListener('message', (ev) => {
     let msg;
@@ -922,6 +1353,12 @@ function disconnectWs() {
 function wsSend(obj) {
   if (state.demo) { toast('Demo mode. This button works in the real game.'); return false; }
   if (state.ws && state.ws.readyState === 1) { state.ws.send(JSON.stringify(obj)); return true; }
+  if (state.ws && state.ws.readyState === 0) {
+    // Still handshaking after create or join: queue quietly instead of
+    // flashing a connection error for a tap that will land fine.
+    state.wsQueue.push(obj);
+    return true;
+  }
   toast('Connection dropped. Reconnecting...');
   if (state.room) connectWs(state.room.code);
   return false;
@@ -943,7 +1380,10 @@ function onAnnounce(msg) {
   if (now - lastAnnounceAt < 250) return;
   lastAnnounceAt = now;
   toast(text);
-  if (/pick/i.test(text)) sfx('pick');
+  if (kind === 'whot-called') sfx('whot');
+  else if (kind === 'start') sfx('shuffle');
+  else if (kind === 'pause-declined' || kind === 'paused' || kind === 'resumed') sfx('turn');
+  else if (/pick/i.test(text)) sfx('pick');
   else sfx('play');
 }
 
@@ -996,6 +1436,7 @@ function updatePause() {
 
 /* ---------------- Room actions ---------------- */
 async function enterRoom(room) {
+  window.scrollTo(0, 0);
   state.room = room;
   state.knownHandIds = new Set();
   state.lastTopId = null;
@@ -1004,6 +1445,7 @@ async function enterRoom(room) {
   }
   render();
   connectWs(room.code);
+  setTimeout(() => { if (state.room && state.room.code === room.code) render(); }, 2600);
 }
 async function joinRoom(code) {
   const name = state.name || readName();
@@ -1090,6 +1532,8 @@ async function loadBanks() {
   finally { state.banksLoading = false; }
 }
 function leaveRoom() {
+  const calloutRoot = $('#callout-root');
+  if (calloutRoot) calloutRoot.innerHTML = '';
   if (state.room && !state.demo) wsSend({ type: 'leave' });
   disconnectWs();
   state.room = null;
@@ -1098,6 +1542,8 @@ function leaveRoom() {
   history.pushState({}, '', '/');
   renderHome();
   loadOpenRooms();
+  loadLeaderboard();
+  connectPresence();
 }
 async function copyText(text, doneMsg) {
   try {
@@ -1126,12 +1572,39 @@ document.addEventListener('click', async (ev) => {
   }
   if (action === 'close-sheet') { closeSheet(); return; }
   if (action === 'toggle-mute') {
-    state.muted = !state.muted;
-    store.set('whot_mute', state.muted ? '1' : '0');
+    state.soundMode = state.soundMode === 'all' ? 'sfx' : state.soundMode === 'sfx' ? 'off' : 'all';
+    applySoundMode();
     render();
-    if (!state.muted) sfx('turn');
+    toast(state.soundMode === 'all' ? 'Music and sound on.'
+      : state.soundMode === 'sfx' ? 'Sound effects only. Music off.' : 'Sound off.');
+    if (state.soundMode !== 'off') sfx('turn');
     return;
   }
+  if (action === 'toggle-howto') {
+    state.howtoOpen = !state.howtoOpen;
+    renderHome();
+    return;
+  }
+  if (action === 'challenge') {
+    if (!requireName()) return;
+    sendPresence();
+    presenceSend({ type: 'challenge', targetId: el.dataset.playerId });
+    return;
+  }
+  if (action === 'challenge-accept') {
+    if (state.incomingChallenge) presenceSend({ type: 'challenge_accept', id: state.incomingChallenge.id });
+    return;
+  }
+  if (action === 'challenge-decline') {
+    if (state.incomingChallenge) presenceSend({ type: 'challenge_decline', id: state.incomingChallenge.id });
+    state.incomingChallenge = null;
+    closeSheet();
+    return;
+  }
+  if (action === 'pause-request') { wsSend({ type: 'pause_request' }); return; }
+  if (action === 'pause-approve') { wsSend({ type: 'pause_vote', approve: true }); return; }
+  if (action === 'pause-decline') { wsSend({ type: 'pause_vote', approve: false }); return; }
+  if (action === 'resume-game') { wsSend({ type: 'resume' }); return; }
   if (action === 'go-home') {
     ev.preventDefault();
     if (state.room) leaveRoom();
@@ -1264,21 +1737,8 @@ document.addEventListener('click', async (ev) => {
   }
 
   if (action === 'play-card' && state.room) {
-    const g = state.room.game || {};
-    const cardId = el.dataset.cardId;
-    const card = (g.yourHand || []).find((c) => String(c.id) === String(cardId));
-    if (!card) return;
-    const playable = new Set((g.playableIds || []).map(String));
-    if (g.currentPlayerId !== state.room.youId) { toast('Wait for your turn.'); return; }
-    if (!playable.has(String(cardId))) {
-      toast(g.pendingPick ? 'That card cannot block. Play a 2 or tap Market.' : 'That card does not match. Match the shape or number, or pick from Market.');
-      sfx('error');
-      return;
-    }
-    if (card.shape === 'whot') { openShapePicker(card.id); return; }
-    sfx('play');
-    flyCard(el, $('.discard-slot'));
-    setTimeout(() => wsSend({ type: 'play', cardId: card.id }), 150);
+    if (Date.now() < suppressCardClick) return;
+    playCardById(el, el.dataset.cardId);
     return;
   }
   if (action === 'pick-shape') {
@@ -1378,6 +1838,8 @@ document.addEventListener('input', (ev) => {
   if (ev.target.id === 'home-name') {
     state.name = ev.target.value;
     store.set('whot_name', state.name.trim());
+    clearTimeout(state.presenceNameTimer);
+    state.presenceNameTimer = setTimeout(sendPresence, 500);
   }
   if (ev.target.id === 'bank-account') {
     ev.target.value = ev.target.value.replace(/\D/g, '').slice(0, 10);
@@ -1484,6 +1946,14 @@ function startDemo() {
     { code: '058', name: 'GTBank' }, { code: '011', name: 'First Bank' },
     { code: '033', name: 'UBA' }, { code: '044', name: 'Access Bank' },
   ];
+  state.presenceId = 'you';
+  state.onlinePlayers = [
+    { id: 'you', name: 'Tunde', inGame: false },
+    { id: 'on1', name: 'Adaeze', inGame: false },
+    { id: 'on2', name: 'Chidi', inGame: true },
+    { id: 'on3', name: 'Funke', inGame: false },
+  ];
+  loadLeaderboard();
   if (state.demo === 'lobby') { renderHome(); return; }
   if (state.demo === 'custom') {
     renderHome();
@@ -1523,7 +1993,10 @@ function startDemo() {
   if (state.demo === 'toast' || state.demo === 'afk') {
     state.room = demoRoom('playing');
     if (state.demo === 'afk') {
-      state.room.players[0].afkBot = true;
+      state.room.paused = true;
+      state.room.pauseKind = 'offline';
+      state.room.pausedForName = 'Adaeze';
+      state.room.players[1].connected = false;
       state.room.game.currentPlayerId = 'p2';
       state.room.game.pendingPick = 0;
       state.room.game.pendingKind = null;
@@ -1536,8 +2009,53 @@ function startDemo() {
       callout('PICK TWO! +2');
       toast('Funke played Triangle 2. Pick Two!');
     } else {
-      toast('A bot is holding your seat. Tap Reclaim seat to take it back.');
+      toast('Adaeze disconnected. Their turn timer is frozen until they reconnect.');
     }
+    return;
+  }
+  if (state.demo === 'roomlobby') {
+    state.room = demoRoom('lobby');
+    state.room.stakeNaira = 0;
+    state.room.players = state.room.players.slice(0, 2);
+    state.room.players[1].isBot = true;
+    state.room.players[1].name = 'Ada Bot';
+    state.serverOffset = 0;
+    render();
+    toast('Table K7P2QX is open. Share the code with your friends.');
+    return;
+  }
+  if (state.demo === 'big') {
+    state.room = demoRoom('playing');
+    state.room.game.pendingPick = 0;
+    state.room.game.pendingKind = null;
+    state.room.game.topCard = { id: 't1', shape: 'circle', value: 7 };
+    state.room.game.yourHand = [
+      { id: 'b1', shape: 'circle', value: 7 },
+      { id: 'b2', shape: 'triangle', value: 2 },
+      { id: 'b3', shape: 'star', value: 5 },
+      { id: 'b4', shape: 'square', value: 14 },
+      { id: 'b5', shape: 'cross', value: 1 },
+      { id: 'b6', shape: 'whot', value: 20 },
+      { id: 'b7', shape: 'circle', value: 10 },
+      { id: 'b8', shape: 'triangle', value: 8 },
+      { id: 'b9', shape: 'square', value: 3 },
+    ];
+    state.room.game.playableIds = ['b1', 'b6', 'b7'];
+    state.room.players[0].cardCount = 9;
+    state.serverOffset = 0;
+    state.turnTotalMs = 30000;
+    render();
+    return;
+  }
+  if (state.demo === 'pause') {
+    state.room = demoRoom('playing');
+    state.room.pauseVote = {
+      byId: 'p2', byName: 'Adaeze', mine: false, awaitingYou: true,
+      approvals: 0, needed: 1, expiresAt: Date.now() + 20000,
+    };
+    state.serverOffset = 0;
+    state.turnTotalMs = 30000;
+    render();
     return;
   }
   if (state.demo === 'win') {
@@ -1559,6 +2077,8 @@ async function init() {
   const reference = params.get('reference') || params.get('trxref');
 
   renderHome();
+  connectPresence();
+  loadLeaderboard();
 
   try {
     const cfg = await api('/api/config');
@@ -1611,6 +2131,8 @@ async function init() {
 
   renderHome();
   loadOpenRooms();
+  loadLeaderboard();
+  connectPresence();
 }
 
 window.addEventListener('popstate', () => {

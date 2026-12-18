@@ -578,6 +578,195 @@ test('custom eightHoldOn: 8 holds on at every table size', () => {
   assert.equal(currentPlayerId(state), 'a');
 });
 
+test('hold on chain: 1 Square chains any 8 regardless of shape', () => {
+  const one = C('square', 1);
+  const eight = C('circle', 8);
+  const match = C('square', 7);
+  const dead = C('triangle', 3);
+  const state = makeState({
+    hands: {
+      a: [one, eight, match, dead],
+      b: [C('cross', 3), C('cross', 7)],
+      c: [C('star', 3), C('star', 4)]
+    },
+    top: C('square', 10)
+  });
+  assert.equal(playCard(state, 'a', one.id).ok, true);
+  assert.equal(currentPlayerId(state), 'a');
+  assert.equal(state.holdOnChain, true);
+  assert.equal(publicState(state, 'a').holdOnChain, true);
+  const playable = playableCards(state, 'a').map((card) => card.id);
+  assert.ok(playable.includes(eight.id));
+  assert.ok(playable.includes(match.id));
+  assert.ok(!playable.includes(dead.id));
+  // Standard rules, 3 players: the chained 8 is Suspension, so b is
+  // skipped and the chain ends with the turn.
+  const result = playCard(state, 'a', eight.id);
+  assert.equal(result.ok, true);
+  assert.ok(kinds(result).includes('suspension'));
+  assert.equal(currentPlayerId(state), 'c');
+  assert.equal(state.holdOnChain, false);
+});
+
+test('hold on chain: 8 Triangle chains 1 Cross when eightHoldOn is on', () => {
+  const eight = C('triangle', 8);
+  const one = C('cross', 1);
+  const normal = C('cross', 11);
+  const state = makeState({
+    hands: {
+      a: [eight, one, normal, C('square', 3)],
+      b: [C('cross', 3), C('cross', 7)],
+      c: [C('star', 3), C('star', 4)]
+    },
+    top: C('triangle', 10),
+    rules: { mode: 'custom', eightHoldOn: true }
+  });
+  assert.equal(playCard(state, 'a', eight.id).ok, true);
+  assert.equal(state.holdOnChain, true);
+  assert.ok(playableCards(state, 'a').some((card) => card.id === one.id));
+  // The chained 1 holds on again, so the chain continues.
+  assert.equal(playCard(state, 'a', one.id).ok, true);
+  assert.equal(currentPlayerId(state), 'a');
+  assert.equal(state.holdOnChain, true);
+  // A normal matching card ends the chain and passes the turn.
+  assert.equal(playCard(state, 'a', normal.id).ok, true);
+  assert.equal(currentPlayerId(state), 'b');
+  assert.equal(state.holdOnChain, false);
+});
+
+test('hold on chain: repeated 1 and 8 cards keep the chain alive', () => {
+  const cards = [C('square', 1), C('circle', 1), C('triangle', 8), C('star', 8)];
+  const normal = C('star', 11);
+  const state = makeState({
+    hands: {
+      a: cards.concat([normal, C('square', 3)]),
+      b: [C('cross', 3), C('cross', 7)],
+      c: [C('star', 3), C('star', 4)]
+    },
+    top: C('square', 10),
+    rules: { mode: 'custom', eightHoldOn: true }
+  });
+  for (const card of cards) {
+    assert.equal(playCard(state, 'a', card.id).ok, true, card.shape + ' ' + card.value);
+    assert.equal(currentPlayerId(state), 'a');
+    assert.equal(state.holdOnChain, true);
+  }
+  assert.equal(playCard(state, 'a', normal.id).ok, true);
+  assert.equal(currentPlayerId(state), 'b');
+  assert.equal(state.holdOnChain, false);
+});
+
+test('hold on chain: ends after a normal card, next player gets no chain', () => {
+  const one = C('square', 1);
+  const normal = C('square', 11);
+  const bOne = C('circle', 1);
+  const state = makeState({
+    hands: {
+      a: [one, normal, C('triangle', 3)],
+      b: [bOne, C('cross', 7)],
+      c: [C('star', 3), C('star', 4)]
+    },
+    top: C('square', 10)
+  });
+  playCard(state, 'a', one.id);
+  assert.equal(playCard(state, 'a', normal.id).ok, true);
+  assert.equal(state.holdOnChain, false);
+  assert.equal(currentPlayerId(state), 'b');
+  // Circle 1 does not match Square 11 and there is no chain to save it.
+  assert.equal(playCard(state, 'b', bOne.id).ok, false);
+});
+
+test('hold on chain: no chain on a normal turn or in an old saved state', () => {
+  const one = C('circle', 1);
+  const eight = C('triangle', 8);
+  const state = makeState({
+    hands: {
+      a: [one, eight, C('star', 3)],
+      b: [C('cross', 3), C('cross', 7)]
+    },
+    top: C('square', 10)
+  });
+  // makeState builds the pre-chain shape: no holdOnChain field at all.
+  assert.equal('holdOnChain' in state, false);
+  assert.equal(publicState(state, 'a').holdOnChain, false);
+  assert.deepEqual(playableCards(state, 'a'), []);
+  assert.equal(playCard(state, 'a', one.id).ok, false);
+  assert.equal(playCard(state, 'a', eight.id).ok, false);
+});
+
+test('hold on chain: 8 starter needs eightHoldOn, except in 2 players', () => {
+  // Standard, 3 players: 8 is Suspension and starts no chain.
+  const eight = C('circle', 8);
+  const cOne = C('square', 1);
+  const three = makeState({
+    hands: {
+      a: [eight, C('square', 7)],
+      b: [C('cross', 3), C('cross', 7)],
+      c: [cOne, C('star', 4)]
+    },
+    top: C('circle', 10)
+  });
+  playCard(three, 'a', eight.id);
+  assert.equal(currentPlayerId(three), 'c');
+  assert.equal(three.holdOnChain, false);
+  assert.equal(playCard(three, 'c', cOne.id).ok, false);
+
+  // Standard, 2 players: Suspension lands back on a, so a can chain.
+  const eight2 = C('circle', 8);
+  const one2 = C('square', 1);
+  const two = makeState({
+    hands: {
+      a: [eight2, one2, C('square', 11)],
+      b: [C('cross', 3), C('cross', 7)]
+    },
+    top: C('circle', 10)
+  });
+  playCard(two, 'a', eight2.id);
+  assert.equal(currentPlayerId(two), 'a');
+  assert.equal(two.holdOnChain, true);
+  assert.equal(playCard(two, 'a', one2.id).ok, true);
+  assert.equal(two.holdOnChain, true);
+});
+
+test('hold on chain: drawing on the follow-up turn ends the chain', () => {
+  const one = C('square', 1);
+  const state = makeState({
+    hands: {
+      a: [one, C('triangle', 3)],
+      b: [C('cross', 3), C('cross', 7)]
+    },
+    top: C('square', 10)
+  });
+  playCard(state, 'a', one.id);
+  assert.equal(state.holdOnChain, true);
+  assert.equal(drawCards(state, 'a').ok, true);
+  assert.equal(state.holdOnChain, false);
+  assert.equal(currentPlayerId(state), 'b');
+});
+
+test('hold on chain: a pending pick takes precedence over the chain', () => {
+  const one = C('circle', 1);
+  const two = C('triangle', 2);
+  const state = makeState({
+    hands: {
+      a: [C('square', 7), C('square', 10)],
+      b: [one, two, C('cross', 7)],
+      c: [C('star', 3), C('star', 4)]
+    },
+    top: C('circle', 2),
+    current: 'b',
+    pendingPick: 2,
+    pendingKind: 2
+  });
+  // Even with the chain flag set, only the defending 2 may play.
+  state.holdOnChain = true;
+  assert.deepEqual(playableCards(state, 'b').map((card) => card.id), [two.id]);
+  assert.equal(playCard(state, 'b', one.id).ok, false);
+  assert.equal(playCard(state, 'b', two.id).ok, true);
+  assert.equal(state.pendingPick, 4);
+  assert.equal(state.holdOnChain, false);
+});
+
 test('all three custom toggles combined in one flow', () => {
   const five = C('circle', 5);
   const two = C('circle', 2);

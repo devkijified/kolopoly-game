@@ -135,6 +135,7 @@ function createGame(opts) {
     calledShape: null,
     pendingPick: 0,
     pendingKind: null,
+    holdOnChain: false,
     winnerId: null,
     finished: false,
     finishReason: null,
@@ -164,10 +165,15 @@ function activeIds(state) {
 }
 
 function isPlayable(state, card) {
+  // A pending pick comes first: the chain never dodges Pick Two or Three.
   if (state.pendingPick > 0) {
     return state.pendingKind === 2 && !state.rules.noBlockPick2 && card.value === 2;
   }
   if (card.shape === 'whot' || card.value === 20) return true;
+  // Hold On chain: on the immediate follow-up turn, any 1 or 8 plays
+  // regardless of shape, on top of the usual shape or number match.
+  // States saved before this rule have no flag and read as chain off.
+  if (state.holdOnChain === true && (card.value === 1 || card.value === 8)) return true;
   const top = topCard(state);
   if (!top) return true;
   if (state.calledShape) return card.shape === state.calledShape;
@@ -214,6 +220,7 @@ function finish(state, winnerId, reason) {
   state.pendingPick = 0;
   state.pendingKind = null;
   state.calledShape = null;
+  state.holdOnChain = false;
 }
 
 function handValuesOf(state) {
@@ -320,6 +327,13 @@ function playCard(state, playerId, cardId, calledShape) {
   hand.splice(at, 1);
   state.discard.push(card);
   state.turnCount++;
+  // The chain belongs to the follow-up turn this card creates, if any.
+  // A 1 always holds on. An 8 holds on under eightHoldOn, and in a
+  // 2 player game where Suspension lands the turn back on the player.
+  // Every other card, including General Market, leaves the chain off.
+  state.holdOnChain =
+    card.value === 1 ||
+    (card.value === 8 && (state.rules.eightHoldOn || activeIds(state).length === 2));
   const events = [{ kind: 'play', playerId, text: 'Played ' + cardName(card) + '.', card: copyCard(card) }];
 
   if (isFinalCard) {
@@ -423,6 +437,7 @@ function drawCards(state, playerId) {
   const need = state.pendingPick > 0 ? state.pendingPick : 1;
   const events = [];
   state.turnCount++;
+  state.holdOnChain = false;
 
   if (marketSupply(state) < need) {
     finishByCount(state, events);
@@ -458,6 +473,7 @@ function forfeit(state, playerId) {
   state.eliminated.push(playerId);
   const events = [{ kind: 'forfeit', playerId, text: 'Left the game.' }];
 
+  if (wasCurrent) state.holdOnChain = false;
   if (wasCurrent && state.pendingPick > 0) {
     state.pendingPick = 0;
     state.pendingKind = null;
@@ -489,6 +505,7 @@ function publicState(state, viewerId) {
     currentPlayerId: currentPlayerId(state),
     pendingPick: state.pendingPick,
     pendingKind: state.pendingKind,
+    holdOnChain: state.holdOnChain === true,
     playableIds: isPlayer ? playableCards(state, viewerId).map((card) => card.id) : [],
     winnerId: state.winnerId,
     finished: state.finished,

@@ -351,3 +351,118 @@ test('host can remove a paid seat before start and the stake refunds', async () 
   assert.ok(refund, 'kicked paid seat refunds');
   assert.equal(refund.amountKobo, 10000);
 });
+
+test('presence list and challenge creates a private free table', async () => {
+  const a = new Client();
+  const b = new Client();
+  const openPresence = (client, hello) => new Promise((resolve, reject) => {
+    client.ws = new WebSocket('ws://127.0.0.1:' + PORT + '/ws');
+    client.ws.on('open', () => client.ws.send(JSON.stringify(Object.assign({ type: 'presence' }, hello))));
+    client.ws.on('message', (raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg.type === 'room') client.rooms.push(msg.room);
+      if (msg.type === 'error') client.errors.push(msg.message);
+      client.waiters = client.waiters.filter((w) => !w(msg));
+    });
+    client.ws.on('error', reject);
+    client.waitFor((m) => m.type === 'presence' && m.youId).then(resolve, reject);
+  });
+  const aHello = await openPresence(a, { name: 'Challenger Ada', guestId: 'presence-ada-1234' });
+  const bHello = await openPresence(b, { name: 'Challenged Bola', guestId: 'presence-bola-1234' });
+  const seen = await a.waitFor((m) => m.type === 'presence' &&
+    m.players.some((p) => p.id === bHello.youId && p.name === 'Challenged Bola' && p.inGame === false));
+  assert.ok(seen.players.some((p) => p.id === aHello.youId));
+  a.send({ type: 'challenge', targetId: bHello.youId });
+  const incoming = await b.waitFor((m) => m.type === 'challenge_incoming');
+  assert.equal(incoming.fromName, 'Challenger Ada');
+  assert.equal(incoming.stakeNaira, 0);
+  b.send({ type: 'challenge_accept', id: incoming.id });
+  const acceptedA = await a.waitFor((m) => m.type === 'challenge_accepted');
+  const acceptedB = await b.waitFor((m) => m.type === 'challenge_accepted');
+  assert.equal(acceptedA.code, acceptedB.code);
+  const room = await api('GET', '/api/rooms/' + acceptedA.code);
+  assert.equal(room.data.room.isPrivate, true);
+  assert.equal(room.data.room.stakeNaira, 0);
+  assert.deepEqual(room.data.room.players.map((p) => p.name).sort(), ['Challenged Bola', 'Challenger Ada']);
+  a.close();
+  b.close();
+});
+
+test('pause vote, offline timer freeze, no AFK bot, leaderboard records finish', async () => {
+  const host = await signIn('Pause Host');
+  const guest = await signIn('Pause Guest');
+  const made = await api('POST', '/api/rooms', { name: host.name, stakeNaira: 0, maxPlayers: 2, isPrivate: true }, host.token);
+  const code = made.data.room.code;
+  await api('POST', '/api/rooms/' + code + '/join', { name: guest.name }, guest.token);
+  const a = new Client();
+  const b = new Client();
+  await a.connect({ code, token: host.token, name: host.name });
+  await b.connect({ code, token: guest.token, name: guest.name });
+  a.send({ type: 'start' });
+  await a.waitRoom((r) => r.status === 'playing');
+  await b.waitRoom((r) => r.status === 'playing');
+
+  // Pause vote: decline keeps playing, approve pauses, resume resumes.
+  a.send({ type: 'pause_request' });
+  const voteRoom = await b.waitRoom((r) => r.pauseVote && r.pauseVote.awaitingYou === true);
+  assert.equal(voteRoom.pauseVote.byName, host.name);
+  b.send({ type: 'pause_vote', approve: false });
+  await a.waitRoom((r) => !r.pauseVote && !r.paused);
+  await b.waitRoom((r) => !r.pauseVote && !r.paused);
+  a.send({ type: 'pause_request' });
+  await b.waitRoom((r) => r.pauseVote && r.pauseVote.awaitingYou === true);
+  b.send({ type: 'pause_vote', approve: true });
+  const paused = await a.waitRoom((r) => r.paused === true && r.pauseKind === 'vote');
+  assert.equal(paused.turnDeadline, null);
+  a.send({ type: 'resume' });
+  await a.waitRoom((r) => r.paused === false && r.turnDeadline > Date.now());
+
+  // Active player disconnects: clock freezes, seat stays human, no bot.
+  const clients = { [host.id]: a, [guest.id]: b };
+  const currentId = a.room.game.currentPlayerId;
+  const other = currentId === host.id ? b : a;
+  const currentUser = currentId === host.id ? host : guest;
+  clients[currentId].close();
+  const frozen = await other.waitRoom((r) => r.paused === true && r.pauseKind === 'offline');
+  assert.equal(frozen.turnDeadline, null);
+  assert.ok(!frozen.players.some((p) => p.isBot || p.afkBot), 'no AFK bot takeover');
+  const back = new Client();
+  await back.connect({ code, token: currentUser.token, name: currentUser.name });
+  await other.waitRoom((r) => r.paused === false && r.status === 'playing');
+  clients[currentId] = back;
+
+  // Finish the free match and check the leaderboard recorded both humans.
+  const aClient = clients[host.id];
+  let guard = 0;
+  while (aClient.room.status === 'playing' && guard < 600) {
+    guard += 1;
+    const turnId = aClient.room.game.currentPlayerId;
+    const client = clients[turnId];
+    const view = client.room;
+    const roomCount = client.rooms.length;
+    if (view.game.playableIds.length) {
+      const card = view.game.yourHand.find((c) => c.id === view.game.playableIds[0]);
+      client.send({ type: 'play', cardId: card.id, calledShape: card.shape === 'whot' ? 'circle' : undefined });
+    } else {
+      client.send({ type: 'draw' });
+    }
+    await client.waitFor((m) => m.type === 'room' && client.rooms.length > roomCount, 8000);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(aClient.room.status, 'finished');
+  const board = await api('GET', '/api/leaderboard');
+  assert.equal(board.status, 200);
+  const hostRow = board.data.players.find((p) => p.id === host.id);
+  const guestRow = board.data.players.find((p) => p.id === guest.id);
+  assert.ok(hostRow && guestRow, 'both humans on the leaderboard');
+  assert.equal(hostRow.games, 1);
+  assert.equal(guestRow.games, 1);
+  assert.equal(hostRow.wins + guestRow.wins, 1);
+  const winnerRow = aClient.room.winnerId === host.id ? hostRow : guestRow;
+  assert.equal(winnerRow.streak, 1);
+  assert.equal(winnerRow.bestStreak, 1);
+  assert.ok(fs.existsSync(path.join(dataDir, 'leaderboard.json')), 'leaderboard persisted to data dir');
+  a.close();
+  b.close();
+  back.close();
+});
