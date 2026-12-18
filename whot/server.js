@@ -87,7 +87,11 @@ function jsonStore(file, fallback) {
         const tmp = file + '.tmp';
         fs.writeFileSync(tmp, JSON.stringify(doc));
         fs.renameSync(tmp, file);
-      } catch (e) { console.log('Whot store could not be saved: ' + path.basename(file)); }
+        return true;
+      } catch (e) {
+        console.log('Whot store could not be saved: ' + path.basename(file));
+        return false;
+      }
     }
   };
 }
@@ -95,6 +99,95 @@ const namesStore = jsonStore(path.join(DATA_DIR, 'names.json'), { names: {} });
 const detailsStore = jsonStore(path.join(DATA_DIR, 'payout-details.json'), { accounts: {} });
 const roomsStore = jsonStore(path.join(DATA_DIR, 'rooms.json'), { rooms: [] });
 const leaderboardStore = jsonStore(path.join(DATA_DIR, 'leaderboard.json'), { players: {} });
+const balancesStore = jsonStore(
+  path.join(DATA_DIR, payMode === 'test' ? 'balances-test.json' : 'balances.json'),
+  { accounts: {}, movedPayouts: {}, withdrawals: {} });
+
+// ---- winnings balance ---------------------------------------------------
+// Unwithdrawn prizes live here, tied to the signed-in account, never a
+// guest. Every change is one ledger entry with a unique id tied to the
+// room code or gameKey, so the same money can never be counted twice.
+// All amounts are kobo. Debits are check-and-write in one synchronous
+// step under a single lock chain, so two tabs cannot spend one
+// balance twice.
+let balanceLock = Promise.resolve();
+function withBalanceLock(fn) {
+  const run = balanceLock.then(() => fn());
+  balanceLock = run.then(() => {}, () => {});
+  return run;
+}
+function balanceAccount(accountId, name, email) {
+  const doc = balancesStore.doc;
+  if (!doc.accounts || typeof doc.accounts !== 'object') doc.accounts = {};
+  if (!doc.movedPayouts || typeof doc.movedPayouts !== 'object') doc.movedPayouts = {};
+  if (!doc.withdrawals || typeof doc.withdrawals !== 'object') doc.withdrawals = {};
+  let acct = doc.accounts[accountId];
+  if (!acct) {
+    acct = { accountId, name: name || '', email: email || null, balanceKobo: 0, ledger: [] };
+    doc.accounts[accountId] = acct;
+  }
+  if (name) acct.name = name;
+  if (email) acct.email = email;
+  if (!Array.isArray(acct.ledger)) acct.ledger = [];
+  return acct;
+}
+function balanceOf(accountId) {
+  if (!accountId || String(accountId).startsWith('g_')) return 0;
+  const acct = balancesStore.doc.accounts && balancesStore.doc.accounts[accountId];
+  return acct ? Math.max(0, Math.round(acct.balanceKobo) || 0) : 0;
+}
+// One ledger entry. Returns the entry, or the existing entry when the
+// id was already recorded, or null when a debit cannot be covered.
+function ledgerMove(accountId, entry) {
+  if (!accountId || String(accountId).startsWith('g_')) return null;
+  const acct = balanceAccount(accountId, entry.name, entry.email);
+  const existing = acct.ledger.find((e) => e.id === entry.id);
+  if (existing) return existing;
+  const delta = Math.round(entry.deltaKobo) || 0;
+  if (delta < 0 && acct.balanceKobo + delta < 0) return null;
+  acct.balanceKobo += delta;
+  const row = {
+    id: entry.id,
+    kind: entry.kind,
+    deltaKobo: delta,
+    balanceAfterKobo: acct.balanceKobo,
+    roomCode: entry.roomCode || null,
+    gameKey: entry.gameKey || null,
+    why: entry.why || null,
+    at: Date.now()
+  };
+  acct.ledger.push(row);
+  if (!balancesStore.save()) {
+    acct.ledger.pop();
+    acct.balanceKobo -= delta;
+    return null;
+  }
+  return row;
+}
+function movablePrizes(accountId) {
+  const moved = balancesStore.doc.movedPayouts || {};
+  return payouts.mine(accountId).payouts.filter((p) =>
+    p.kind === 'prize' && !p.testMode &&
+    ['awaiting-bank', 'ready', 'claimed', 'failed'].includes(p.status) &&
+    !String(p.gameKey || '').startsWith('withdraw-') &&
+    !moved[p.id]);
+}
+function balanceView(accountId) {
+  const acct = balanceAccount(accountId);
+  const mine = payouts.mine(accountId);
+  const details = bankDetailsFor(accountId);
+  return {
+    ok: true,
+    balanceKobo: Math.max(0, acct.balanceKobo || 0),
+    ledger: acct.ledger.slice(-30).reverse(),
+    bank: mine.bank ? { bankName: mine.bank.bankName, accountName: mine.bank.accountName, last4: mine.bank.last4 }
+      : (details ? { bankName: details.bankName, accountName: details.accountName, last4: details.accountNumber.slice(-4) } : null),
+    movablePrizes: movablePrizes(accountId),
+    withdrawals: Object.values(balancesStore.doc.withdrawals || {})
+      .filter((w) => w.accountId === accountId)
+      .sort((a, b) => b.at - a.at).slice(0, 10)
+  };
+}
 
 // Full account numbers for the house desk only, same pattern as Onile:
 // the shared payout queue keeps bank, verified name and last four; the
@@ -269,6 +362,9 @@ function roomView(room, viewerId) {
     gameKey: room.gameKey,
     payoutStatus,
     bank,
+    winningsKobo: viewerId && !String(viewerId).startsWith('g_') ? balanceOf(viewerId) : 0,
+    paidFromBalance: !!(viewerId && playerById(room, viewerId) && playerById(room, viewerId).paidFromBalance),
+    paidBalanceKobo: viewerId && playerById(room, viewerId) ? (playerById(room, viewerId).balanceStakeKobo || 0) : 0,
     payMode
   };
 }
@@ -481,6 +577,14 @@ function startGame(room) {
   room.pausedFor = null;
   room.pauseUntil = null;
   for (const p of room.players) { p.timeoutCount = 0; p.afkBot = false; }
+  for (const p of room.players) {
+    if (p.paidFromBalance && (p.balanceStakeRef || p.paymentRef)) {
+      ledgerMove(p.id, {
+        id: 'consumed:' + (p.balanceStakeRef || p.paymentRef), kind: 'stake-consumed', deltaKobo: 0,
+        roomCode: room.code, gameKey: room.gameKey, why: 'Stake locked into the match'
+      });
+    }
+  }
   audit(room, 'start', { players: room.players.map((p) => p.id), stakeNaira: room.stakeNaira, rules: room.rules });
   announce(room, 'start', 'The game has started. Good luck.', null);
   setTurnClock(room);
@@ -529,20 +633,38 @@ function finishRoom(room) {
     room.potKoboFinal = potKobo;
     room.houseKoboFinal = houseKobo;
     room.prizeKobo = potKobo - houseKobo;
-    const row = payouts.fromLedger({
-      kind: 'prize',
-      roomCode: room.code,
-      gameKey: room.gameKey,
-      playerId: room.players.indexOf(winner) + 1,
-      name: winner.name,
-      accountId: winner.id,
-      email: winner.email || null,
-      amountKobo: room.prizeKobo,
-      testMode: !!room.stakeTestMode,
-      why: 'Whot winner, table ' + room.code
-    });
-    room.payoutId = row ? row.id : null;
-    audit(room, 'prize-queued', { payoutId: room.payoutId, prizeKobo: room.prizeKobo, potKobo, houseKobo });
+    if (!String(winner.id).startsWith('g_')) {
+      // The prize lands in the winner's winnings balance. They can
+      // stake from it at once or withdraw it to their bank.
+      const entry = ledgerMove(winner.id, {
+        id: 'win:' + room.gameKey,
+        kind: 'win',
+        deltaKobo: room.prizeKobo,
+        roomCode: room.code,
+        gameKey: room.gameKey,
+        name: winner.name,
+        email: winner.email || null,
+        why: 'Won table ' + room.code
+      });
+      room.payoutId = null;
+      room.prizeToBalance = true;
+      audit(room, 'prize-to-balance', { prizeKobo: room.prizeKobo, potKobo, houseKobo, balanceKobo: entry ? entry.balanceAfterKobo : null });
+    } else {
+      const row = payouts.fromLedger({
+        kind: 'prize',
+        roomCode: room.code,
+        gameKey: room.gameKey,
+        playerId: room.players.indexOf(winner) + 1,
+        name: winner.name,
+        accountId: winner.id,
+        email: winner.email || null,
+        amountKobo: room.prizeKobo,
+        testMode: !!room.stakeTestMode,
+        why: 'Whot winner, table ' + room.code
+      });
+      room.payoutId = row ? row.id : null;
+      audit(room, 'prize-queued', { payoutId: room.payoutId, prizeKobo: room.prizeKobo, potKobo, houseKobo });
+    }
     sendAdminMail(room).catch(() => {});
   } else {
     room.prizeKobo = 0;
@@ -552,8 +674,46 @@ function finishRoom(room) {
   persistRooms();
   broadcast(room);
 }
-function queueRefund(room, player, reference, why) {
+function refundBalancePart(room, player, why) {
+  if (!player || !player.balanceStakeRef || !(player.balanceStakeKobo > 0)) return null;
+  if (String(player.id).startsWith('g_')) return null;
+  const entry = ledgerMove(player.id, {
+    id: 'refund:' + player.balanceStakeRef,
+    kind: 'refund',
+    deltaKobo: player.balanceStakeKobo,
+    roomCode: room.code,
+    gameKey: room.gameKey,
+    name: player.name,
+    email: player.email || null,
+    why
+  });
+  audit(room, 'refund-to-balance', { playerId: player.id, reference: player.balanceStakeRef, why, amountKobo: player.balanceStakeKobo, balanceKobo: entry ? entry.balanceAfterKobo : null });
+  return entry;
+}
+function queueRefund(room, player, reference, why, amountKobo) {
   if (!reference) return null;
+  if (String(reference).startsWith('bal_') && player && !String(player.id).startsWith('g_')) {
+    const entry = ledgerMove(player.id, {
+      id: 'refund:' + reference,
+      kind: 'refund',
+      deltaKobo: amountKobo || player.balanceStakeKobo || stakeKobo(room),
+      roomCode: room.code,
+      gameKey: room.gameKey,
+      name: player.name,
+      email: player.email || null,
+      why
+    });
+    audit(room, 'refund-to-balance', { playerId: player.id, reference, why, balanceKobo: entry ? entry.balanceAfterKobo : null });
+    return entry;
+  }
+  // A split stake refunds each part where it came from: winnings
+  // part back to the balance, card part back through Paystack.
+  const balancePart = player && player.paid ? (player.balanceStakeKobo || 0) : 0;
+  if (balancePart > 0 && amountKobo == null) refundBalancePart(room, player, why);
+  const cardPart = player && player.cardPaidKobo != null
+    ? player.cardPaidKobo : stakeKobo(room) - balancePart;
+  const refundKobo = amountKobo != null ? amountKobo : cardPart;
+  if (!(refundKobo > 0)) return null;
   const row = payouts.fromLedger({
     kind: 'refund-due',
     roomCode: room.code,
@@ -562,13 +722,13 @@ function queueRefund(room, player, reference, why) {
     name: player ? player.name : 'Player',
     accountId: player ? player.id : null,
     email: player ? player.email : null,
-    amountKobo: stakeKobo(room),
+    amountKobo: refundKobo,
     reference,
     testMode: !!room.stakeTestMode,
     why
   });
-  sendHouseMail('Whot: refund queued · ' + room.code + ' · ' + naira(stakeKobo(room)),
-    ['Table ' + room.code + ': a refund of ' + naira(stakeKobo(room)) + ' is queued.',
+  sendHouseMail('Whot: refund queued · ' + room.code + ' · ' + naira(refundKobo),
+    ['Table ' + room.code + ': a refund of ' + naira(refundKobo) + ' is queued.',
      'Player: ' + (player ? player.name : 'Unknown'),
      'Reason: ' + why,
      'Open the Whot desk: ' + PUBLIC_URL + '/admin']).catch(() => {});
@@ -633,6 +793,33 @@ async function sendAdminMail(room) {
 }
 
 // ---- payments ----------------------------------------------------------
+// Return a reserved winnings part found in the ledger when the room
+// record itself is gone, so a split stake can never strand winnings.
+function returnStrandedReservation(accountId, roomCode, why, name, email) {
+  if (!accountId || String(accountId).startsWith('g_')) return null;
+  const acct = balancesStore.doc.accounts && balancesStore.doc.accounts[accountId];
+  if (!acct || !Array.isArray(acct.ledger)) return null;
+  let returned = null;
+  for (const e of acct.ledger) {
+    if (e.kind !== 'stake' || e.roomCode !== roomCode || !(e.deltaKobo < 0)) continue;
+    const reference = String(e.id || '').replace(/^stake:/, '');
+    if (!reference.startsWith('bal_')) continue;
+    const settled = acct.ledger.some((x) =>
+      x.id === 'refund:' + reference || x.id === 'consumed:' + reference);
+    if (settled) continue;
+    returned = ledgerMove(accountId, {
+      id: 'refund:' + reference,
+      kind: 'refund',
+      deltaKobo: -e.deltaKobo,
+      roomCode,
+      gameKey: e.gameKey || null,
+      name: name || acct.name,
+      email: email || acct.email || null,
+      why
+    });
+  }
+  return returned;
+}
 function settlePayment(rec, outcome, via) {
   // One reference settles once. Concurrent witnesses (webhook plus
   // verify plus sweep) must never refund a seat they just paid for.
@@ -641,6 +828,8 @@ function settlePayment(rec, outcome, via) {
   if (!room) {
     if (outcome.status === 'success') {
       payments.update(rec.reference, { status: 'paid', seat: 'refund-due' }, { kind: 'settled-refund', via });
+      returnStrandedReservation(rec.accountId, rec.roomCode,
+        'Table record no longer exists, winnings part returned', null, rec.email);
       payouts.fromLedger({
         kind: 'refund-due', roomCode: rec.roomCode, playerId: 1, name: 'Player',
         accountId: rec.accountId, email: rec.email, amountKobo: rec.amountKobo,
@@ -659,7 +848,7 @@ function settlePayment(rec, outcome, via) {
     payments.update(rec.reference, { status: 'paid', seat: 'held' }, { kind: 'settled', via });
     return { ok: true, duplicate: true };
   }
-  const amountOk = Number(outcome.amountKobo) === stakeKobo(room) && String(outcome.currency || 'NGN').toUpperCase() === 'NGN';
+  const amountOk = Number(outcome.amountKobo) === Number(rec.amountKobo) && String(outcome.currency || 'NGN').toUpperCase() === 'NGN';
   if (outcome.status !== 'success') {
     const terminal = ['failed', 'abandoned', 'reversed'].includes(String(outcome.status || ''));
     if (!terminal) {
@@ -671,25 +860,43 @@ function settlePayment(rec, outcome, via) {
       return { ok: false, error: 'pending', status: outcome.status };
     }
     payments.update(rec.reference, { status: 'failed' }, { kind: 'rejected', via, status: outcome.status });
+    if (player && !player.paid) {
+      refundBalancePart(room, player, 'Card payment did not go through, winnings part returned');
+      player.balanceStakeKobo = 0;
+      player.balanceStakeRef = null;
+    }
     audit(room, 'payment-rejected', { reference: rec.reference, playerId: rec.accountId, via });
     persistRooms();
     return { ok: false, error: 'rejected' };
   }
   if (!amountOk || !player || room.status !== 'lobby' || player.paid) {
     payments.update(rec.reference, { status: 'paid', seat: 'refund-due' }, { kind: 'settled-refund', via });
+    if (player && !player.paid) {
+      // Any refund reason (mismatch, left, started) returns the
+      // reserved winnings part too, never stranding it on the seat.
+      refundBalancePart(room, player, 'Stake payment sent to refund, winnings part returned');
+      player.balanceStakeKobo = 0;
+      player.balanceStakeRef = null;
+    } else if (!player) {
+      returnStrandedReservation(rec.accountId, rec.roomCode,
+        'Paid after leaving the table, winnings part returned', null, rec.email);
+    }
     queueRefund(room, player || { id: rec.accountId, name: 'Player', email: rec.email }, rec.reference,
       !amountOk ? 'Paid amount did not match the stake'
         : !player ? 'Paid after leaving the table'
-        : player.paid ? 'Second payment for one seat' : 'Paid after the match started');
+        : player.paid ? 'Second payment for one seat' : 'Paid after the match started',
+      rec.amountKobo);
     persistRooms();
     broadcast(room);
     return { ok: true, refundQueued: true };
   }
   player.paid = true;
   player.paymentRef = rec.reference;
+  player.cardPaidKobo = Number(rec.amountKobo) || 0;
+  player.paidFromBalance = (player.balanceStakeKobo || 0) > 0;
   room.rulesLocked = true;
   if (paidHumans(room).length === 1) room.stakeTestMode = payMode === 'test';
-  audit(room, 'payment', { reference: rec.reference, playerId: player.id, via, amountKobo: stakeKobo(room) });
+  audit(room, 'payment', { reference: rec.reference, playerId: player.id, via, amountKobo: rec.amountKobo, balanceKobo: player.balanceStakeKobo || 0 });
   // Room first, payment record second: a crash between the two is
   // healed by the same-reference guard above, never by a refund.
   persistRooms();
@@ -708,62 +915,167 @@ async function confirmReference(reference, via) {
   if (!v.ok) return { ok: false, error: 'verify' };
   return settlePayment(rec, v, via);
 }
-async function initializePayment(room, who) {
+// The player chooses how to pay a stake: winnings, winnings plus the
+// rest by card, or the full stake by card. Nothing is debited until
+// they choose. Reserving debits the winnings part in one synchronous
+// check-and-write under the balance lock, so one balance can never be
+// spent twice. If the card part fails, the winnings part goes back.
+function reserveBalanceStake(room, player) {
+  if (!player || player.isBot || String(player.id).startsWith('g_')) return null;
+  if (room.stakeNaira <= 0 || player.paid || room.status !== 'lobby') return null;
+  if (player.balanceStakeRef && player.balanceStakeKobo > 0) {
+    return {
+      reference: player.balanceStakeRef,
+      amountKobo: player.balanceStakeKobo,
+      restKobo: stakeKobo(room) - player.balanceStakeKobo,
+      balanceKobo: balanceOf(player.id),
+      paid: false,
+      alreadyReserved: true
+    };
+  }
+  const amountKobo = Math.min(balanceOf(player.id), stakeKobo(room));
+  if (!(amountKobo > 0)) return null;
+  const reference = 'bal_' + crypto.randomBytes(8).toString('hex');
+  const entry = ledgerMove(player.id, {
+    id: 'stake:' + reference,
+    kind: 'stake',
+    deltaKobo: -amountKobo,
+    roomCode: room.code,
+    gameKey: room.gameKey,
+    name: player.name,
+    email: player.email || null,
+    why: 'Stake for table ' + room.code
+  });
+  if (!entry) return null;
+  player.balanceStakeKobo = amountKobo;
+  player.balanceStakeRef = reference;
+  const restKobo = stakeKobo(room) - amountKobo;
+  if (restKobo === 0) {
+    room.rulesLocked = true;
+    player.paid = true;
+    player.paidFromBalance = true;
+    player.paymentRef = reference;
+    if (paidHumans(room).length === 1) room.stakeTestMode = payMode === 'test';
+    announce(room, 'paid', player.name + ' has paid the stake from winnings.', player.id);
+  }
+  audit(room, 'stake-from-balance', { playerId: player.id, reference, amountKobo, restKobo, balanceKobo: entry.balanceAfterKobo });
+  persistRooms();
+  broadcast(room);
+  return { reference, amountKobo, restKobo, balanceKobo: entry.balanceAfterKobo, paid: restKobo === 0 };
+}
+function releaseBalanceStake(room, player, why) {
+  if (!player || player.paid) return;
+  refundBalancePart(room, player, why || 'Winnings part returned');
+  player.balanceStakeKobo = 0;
+  player.balanceStakeRef = null;
+  persistRooms();
+}
+async function initializePayment(room, who, useBalance) {
   const player = playerById(room, who.id);
   if (!player) return { status: 403, body: { ok: false, error: 'player', message: 'You are not at this table.' } };
   if (room.stakeNaira <= 0) return { status: 400, body: { ok: false, error: 'free', message: 'This is a free table. No stake to pay.' } };
   if (player.paid) return { status: 200, body: { ok: true, alreadyPaid: true, room: roomView(room, who.id) } };
   if (room.status !== 'lobby') return { status: 400, body: { ok: false, error: 'state', message: 'This match has already started.' } };
+
+  // A card payment already open for this seat is finished or fails
+  // first; a second choice never debits the balance again.
+  if (payMode === 'redirect') {
+    const existing = payments.findPending(room.code, who.id);
+    if (existing && existing.authorizationUrl) {
+      if (Date.now() - existing.createdAt > 20000) {
+        await confirmReference(existing.reference, 'reopen');
+        const fresh = payments.get(existing.reference);
+        if (fresh && fresh.status === 'paid') {
+          return { status: 200, body: { ok: true, alreadyPaid: true, room: roomView(room, who.id) } };
+        }
+        if (player.paid) return { status: 200, body: { ok: true, alreadyPaid: true, room: roomView(room, who.id) } };
+        if (fresh && fresh.status === 'pending' && Date.now() - existing.createdAt < 20 * 60 * 1000) {
+          return { status: 200, body: { ok: true, reference: existing.reference, authorizationUrl: existing.authorizationUrl } };
+        }
+        if (fresh && fresh.status === 'pending') {
+          payments.update(existing.reference, { status: 'failed' }, { kind: 'replaced', via: 'reopen' });
+          releaseBalanceStake(room, player, 'Old card payment replaced, winnings part returned');
+        }
+      } else {
+        return { status: 200, body: { ok: true, reference: existing.reference, authorizationUrl: existing.authorizationUrl } };
+      }
+    }
+  }
+
+  if (!useBalance && player.balanceStakeRef && !player.paid) {
+    // Pay full by card never charges the winnings too: a stranded
+    // reservation with no open checkout goes back first.
+    releaseBalanceStake(room, player, 'Paying full by card, winnings part returned');
+  }
+  let reserved = null;
+  if (useBalance) {
+    reserved = await withBalanceLock(() => reserveBalanceStake(room, player));
+    if (!reserved) {
+      return { status: 400, body: { ok: false, error: 'balance', message: 'Your winnings balance is empty. Pay the full stake by card.' } };
+    }
+    if (reserved.paid) {
+      return { status: 200, body: {
+        ok: true, paidFromBalance: true, reference: reserved.reference,
+        balanceKobo: reserved.balanceKobo,
+        message: 'Paid from your winnings. Balance left: ' + naira(reserved.balanceKobo) + '.',
+        room: roomView(room, who.id)
+      } };
+    }
+  }
+  const restKobo = reserved ? reserved.restKobo : stakeKobo(room);
   if (payMode === 'off') {
+    if (reserved) releaseBalanceStake(room, player, 'Card payments are not set up, winnings part returned');
     return { status: 503, body: { ok: false, error: 'not-set-up', message: 'Payments are not set up on this host yet.' } };
   }
   if (payMode === 'test') {
-    const out = await payProvider.paySeat({ amount: room.stakeNaira, roomCode: room.code, playerId: who.id });
-    if (!out.ok) return { status: 502, body: { ok: false, error: 'test', message: 'Test payment did not confirm.' } };
+    const out = await payProvider.paySeat({ amount: restKobo / 100, roomCode: room.code, playerId: who.id });
+    if (!out.ok) {
+      if (reserved) releaseBalanceStake(room, player, 'Test payment did not confirm, winnings part returned');
+      return { status: 502, body: { ok: false, error: 'test', message: 'Test payment did not confirm.' } };
+    }
     const rec = payments.create({
       reference: out.ref, roomCode: room.code, playerId: room.players.indexOf(player) + 1,
-      accountId: who.id, email: who.email, amountKobo: stakeKobo(room), via: 'test'
+      accountId: who.id, email: who.email, amountKobo: restKobo, via: 'test'
     });
-    settlePayment(rec, { status: 'success', amountKobo: stakeKobo(room), currency: 'NGN' }, 'test');
-    return { status: 200, body: { ok: true, testMode: true, reference: out.ref, room: roomView(room, who.id) } };
-  }
-  const existing = payments.findPending(room.code, who.id);
-  if (existing && existing.authorizationUrl) {
-    if (Date.now() - existing.createdAt > 20000) {
-      await confirmReference(existing.reference, 'reopen');
-      const fresh = payments.get(existing.reference);
-      if (fresh && fresh.status === 'paid') {
-        return { status: 200, body: { ok: true, alreadyPaid: true, room: roomView(room, who.id) } };
-      }
-      if (fresh && fresh.status === 'pending' && Date.now() - existing.createdAt < 20 * 60 * 1000) {
-        return { status: 200, body: { ok: true, reference: existing.reference, authorizationUrl: existing.authorizationUrl } };
-      }
-      if (fresh && fresh.status === 'pending') {
-        payments.update(existing.reference, { status: 'failed' }, { kind: 'replaced', via: 'reopen' });
-      }
-    } else {
-      return { status: 200, body: { ok: true, reference: existing.reference, authorizationUrl: existing.authorizationUrl } };
-    }
+    settlePayment(rec, { status: 'success', amountKobo: restKobo, currency: 'NGN' }, 'test');
+    return { status: 200, body: {
+      ok: true, testMode: true, reference: out.ref,
+      paidFromBalance: !!reserved,
+      balanceKobo: balanceOf(who.id),
+      message: reserved
+        ? 'Paid ' + naira(reserved.amountKobo) + ' from your winnings and ' + naira(restKobo) + ' by card. Balance left: ' + naira(balanceOf(who.id)) + '.'
+        : undefined,
+      room: roomView(room, who.id)
+    } };
   }
   const reference = 'whot' + Date.now().toString(36) + crypto.randomBytes(6).toString('hex');
   const init = await paystack.initialize({
     email: who.email,
-    amountKobo: stakeKobo(room),
+    amountKobo: restKobo,
     reference,
     callbackUrl: PUBLIC_URL + '/r/' + room.code,
-    metadata: { product: 'whot', code: room.code, playerId: who.id }
+    metadata: { product: 'whot', code: room.code, playerId: who.id, balanceKobo: reserved ? reserved.amountKobo : 0 }
   });
-  if (!init.ok) return { status: 502, body: { ok: false, error: 'initialize', message: init.message || 'Paystack could not open the payment.' } };
+  if (!init.ok) {
+    if (reserved) releaseBalanceStake(room, player, 'Card payment could not open, winnings part returned');
+    return { status: 502, body: { ok: false, error: 'initialize', message: init.message || 'Paystack could not open the payment.' } };
+  }
   payments.create({
     reference, roomCode: room.code, playerId: room.players.indexOf(player) + 1,
-    accountId: who.id, email: who.email, amountKobo: stakeKobo(room),
+    accountId: who.id, email: who.email, amountKobo: restKobo,
     authorizationUrl: init.authorizationUrl
   });
   room.rulesLocked = true;
-  audit(room, 'payment-opened', { reference, playerId: who.id });
+  audit(room, 'payment-opened', { reference, playerId: who.id, amountKobo: restKobo, balanceKobo: reserved ? reserved.amountKobo : 0 });
   persistRooms();
   broadcast(room);
-  return { status: 200, body: { ok: true, reference, authorizationUrl: init.authorizationUrl } };
+  return { status: 200, body: {
+    ok: true, reference, authorizationUrl: init.authorizationUrl,
+    paidFromBalance: !!reserved,
+    message: reserved
+      ? 'Using ' + naira(reserved.amountKobo) + ' from your winnings. Pay the remaining ' + naira(restKobo) + ' by card.'
+      : undefined
+  } };
 }
 
 // ---- room lifecycle ----------------------------------------------------
@@ -804,7 +1116,12 @@ function createRoom(who, body) {
   rooms.set(room.code, room);
   audit(room, 'created', { hostId: who.id, stakeNaira, maxPlayers, rules: room.rules });
   persistRooms();
-  return { status: 200, body: { ok: true, room: roomView(room, who.id) }, room };
+  return { status: 200, body: {
+    ok: true,
+    paidFromBalance: false,
+    balanceKobo: balanceOf(who.id),
+    room: roomView(room, who.id)
+  }, room };
 }
 function joinRoom(room, who) {
   if (!who.name) return { status: 400, body: { ok: false, error: 'name', message: 'Enter a display name (2 to 40 characters).' } };
@@ -820,21 +1137,31 @@ function joinRoom(room, who) {
   if (room.stakeNaira > 0 && !who.account) {
     return { status: 401, body: { ok: false, error: 'auth', message: 'Sign in with your email to join a staked table.' } };
   }
-  room.players.push({ id: who.id, name: who.name, email: who.email || null, isBot: false, paid: false, connected: false, afkBot: false, timeoutCount: 0, joinedAt: Date.now() });
+  const seat = { id: who.id, name: who.name, email: who.email || null, isBot: false, paid: false, connected: false, afkBot: false, timeoutCount: 0, joinedAt: Date.now() };
+  room.players.push(seat);
   audit(room, 'joined', { playerId: who.id });
   persistRooms();
   broadcast(room);
-  return { status: 200, body: { ok: true, room: roomView(room, who.id) } };
+  return { status: 200, body: {
+    ok: true,
+    paidFromBalance: false,
+    balanceKobo: balanceOf(who.id),
+    room: roomView(room, who.id)
+  } };
 }
 function leaveRoom(room, playerId, explicit) {
   const player = playerById(room, playerId);
   if (!player) return { ok: false, message: 'You are not at this table.' };
   if (room.status === 'lobby') {
     if (player.paid && player.paymentRef) queueRefund(room, player, player.paymentRef, 'Left before the match started');
+    else releaseBalanceStake(room, player, 'Left before the match started, winnings part returned');
     room.players = room.players.filter((p) => p.id !== playerId);
     audit(room, 'left-lobby', { playerId, explicit: !!explicit });
     if (!room.players.some((p) => !p.isBot)) {
-      for (const p of room.players) if (p.paid && p.paymentRef) queueRefund(room, p, p.paymentRef, 'Table closed before the match started');
+      for (const p of room.players) {
+        if (p.paid && p.paymentRef) queueRefund(room, p, p.paymentRef, 'Table closed before the match started');
+        else releaseBalanceStake(room, p, 'Table closed before the match started, winnings part returned');
+      }
       room.status = 'cancelled';
     } else if (room.hostId === playerId) {
       room.hostId = room.players.find((p) => !p.isBot).id;
@@ -892,16 +1219,76 @@ function rematch(room, playerId) {
   room.pauseVote = null;
   room.testClaimed = false;
   room.testPaid = false;
+  room.prizeToBalance = false;
   room.stakeTestMode = false;
   room.createdAt = Date.now();
   room.gameKey = room.code + '-' + crypto.randomBytes(4).toString('hex');
-  for (const p of room.players) { p.paid = false; p.paymentRef = null; p.afkBot = false; p.timeoutCount = 0; }
+  for (const p of room.players) { p.paid = false; p.paymentRef = null; p.paidFromBalance = false; p.balanceStakeKobo = 0; p.balanceStakeRef = null; p.cardPaidKobo = null; p.afkBot = false; p.timeoutCount = 0; }
   audit(room, 'rematch', { hostId: playerId });
   announce(room, 'rematch', 'Rematch table is open. ' + (room.stakeNaira > 0 ? 'Pay the stake to play again.' : 'The host can start when ready.'), null);
   persistRooms();
   broadcast(room);
   return { ok: true };
 }
+
+// Crash windows between the balance store, the room store and the
+// payout queue are healed at boot from the ledger, which is written
+// first and carries unique ids.
+function reconcileBalances() {
+  const doc = balancesStore.doc;
+  if (!doc.accounts) doc.accounts = {};
+  if (!doc.movedPayouts) doc.movedPayouts = {};
+  if (!doc.withdrawals) doc.withdrawals = {};
+  let changed = false;
+  for (const acct of Object.values(doc.accounts)) {
+    for (const entry of acct.ledger || []) {
+      if (entry.kind === 'move-prize' && entry.id.startsWith('move:')) {
+        const payoutId = entry.id.slice(5);
+        if (!doc.movedPayouts[payoutId]) {
+          doc.movedPayouts[payoutId] = { accountId: acct.accountId, amountKobo: entry.deltaKobo, at: entry.at, reconciled: true };
+          changed = true;
+        }
+      }
+      if (entry.kind === 'withdraw' && entry.id.startsWith('withdraw:')) {
+        const withdrawalId = entry.id.slice(9);
+        if (!doc.withdrawals[withdrawalId]) {
+          const row = payouts.fromLedger({
+            kind: 'prize', roomCode: 'WALLET', gameKey: 'withdraw-' + withdrawalId,
+            playerId: 1, name: acct.name || 'Player', accountId: acct.accountId,
+            email: acct.email || null, amountKobo: -entry.deltaKobo,
+            testMode: payMode === 'test', why: 'Whot winnings withdrawal'
+          });
+          doc.withdrawals[withdrawalId] = {
+            id: withdrawalId, accountId: acct.accountId, amountKobo: -entry.deltaKobo,
+            payoutId: row ? row.id : null, status: 'queued', at: entry.at, reconciled: true
+          };
+          changed = true;
+        }
+      }
+      if (entry.kind === 'stake' && entry.id.startsWith('stake:bal_')) {
+        const reference = entry.id.slice(6);
+        if ((acct.ledger || []).some((e) => e.id === 'consumed:' + reference)) continue;
+        const room = entry.roomCode ? rooms.get(entry.roomCode) : null;
+        const seat = room ? playerById(room, acct.accountId) : null;
+        const seated = !!(seat && (seat.balanceStakeRef === reference || (seat.paid && seat.paymentRef === reference)));
+        const consumed = !!(room && (room.status === 'playing' || room.status === 'finished') && seat && seat.paid);
+        if (!seated && !consumed) {
+          ledgerMove(acct.accountId, {
+            id: 'refund:' + reference, kind: 'refund', deltaKobo: -entry.deltaKobo,
+            roomCode: entry.roomCode, gameKey: entry.gameKey,
+            why: 'Stake refunded: the seat never landed'
+          });
+        }
+      }
+    }
+  }
+  // A finished game whose room never flipped to finished still pays.
+  for (const room of rooms.values()) {
+    if (room.status === 'playing' && room.game && room.game.finished) finishRoom(room);
+  }
+  if (changed) balancesStore.save();
+}
+reconcileBalances();
 
 // ---- HTTP --------------------------------------------------------------
 function readRaw(req, limit) {
@@ -1032,7 +1419,7 @@ const server = http.createServer((req, res) => {
       try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body', message: 'That request was not valid.' }); return; }
       const who = identity(req, body);
       if (!who) { json(res, 401, { ok: false, error: 'auth', message: 'Enter your name, or sign in with your email.' }); return; }
-      const made = createRoom(who, body);
+      const made = await withBalanceLock(() => createRoom(who, body));
       json(res, made.status, made.body);
     });
     return;
@@ -1057,7 +1444,7 @@ const server = http.createServer((req, res) => {
       if (!room) { json(res, 404, { ok: false, error: 'unknown', message: 'No table with that code.' }); return; }
       const who = identity(req, body);
       if (!who) { json(res, 401, { ok: false, error: 'auth', message: 'Enter your name, or sign in with your email.' }); return; }
-      const joined = joinRoom(room, who);
+      const joined = await withBalanceLock(() => joinRoom(room, who));
       json(res, joined.status, joined.body);
     });
     return;
@@ -1080,8 +1467,54 @@ const server = http.createServer((req, res) => {
       const room = rooms.get(String(body.code || '').toUpperCase());
       if (!room) { json(res, 404, { ok: false, error: 'unknown', message: 'No table with that code.' }); return; }
       const who = { id: acct.accountId, email: acct.email, name: namesStore.doc.names[acct.accountId] || '', account: true };
-      const out = await initializePayment(room, who);
+      const out = await initializePayment(room, who, body.useBalance === true);
       json(res, out.status, out.body);
+    });
+    return;
+  }
+  if (TEST && pathname === '/api/test/payment' && req.method === 'POST') {
+    // Test-only: strand a split reservation, settle a payment with a
+    // chosen outcome, or age a lobby past expiry. Never live.
+    guard(async () => {
+      const acct = accountOf(req);
+      if (!acct) { json(res, 401, { ok: false }); return; }
+      let body;
+      try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false }); return; }
+      if (body.action === 'reserve') {
+        const room = rooms.get(String(body.code || '').toUpperCase());
+        const player = room && playerById(room, acct.accountId);
+        if (!room || !player) { json(res, 404, { ok: false }); return; }
+        const reserved = reserveBalanceStake(room, player);
+        if (!reserved || reserved.paid) { json(res, 400, { ok: false, reserved }); return; }
+        const reference = 'whottest' + crypto.randomBytes(6).toString('hex');
+        payments.create({
+          reference, roomCode: room.code, playerId: room.players.indexOf(player) + 1,
+          accountId: acct.accountId, email: acct.email, amountKobo: reserved.restKobo, via: 'test-hook'
+        });
+        json(res, 200, { ok: true, reference, reserved, room: roomView(room, acct.accountId) });
+        return;
+      }
+      if (body.action === 'settle') {
+        const rec = payments.get(String(body.reference || ''));
+        if (!rec) { json(res, 404, { ok: false }); return; }
+        const out = settlePayment(rec, {
+          status: body.status || 'success',
+          amountKobo: body.amountKobo,
+          currency: 'NGN'
+        }, 'test-hook');
+        const room = rooms.get(rec.roomCode);
+        json(res, 200, { ok: true, out, room: room ? roomView(room, acct.accountId) : null });
+        return;
+      }
+      if (body.action === 'age-room') {
+        const room = rooms.get(String(body.code || '').toUpperCase());
+        if (!room) { json(res, 404, { ok: false }); return; }
+        room.createdAt = Date.now() - (Number(body.ageMs) || 0);
+        tickRoom(room);
+        json(res, 200, { ok: true, room: roomView(room, acct.accountId) });
+        return;
+      }
+      json(res, 400, { ok: false });
     });
     return;
   }
@@ -1206,11 +1639,134 @@ const server = http.createServer((req, res) => {
         json(res, 200, { ok: true, status: 'claimed', testMode: true, message: 'Claimed. The house sends it to your bank soon. (Test mode: no real money.)' });
         return;
       }
+      const targetRow = payouts.mine(acct.accountId).payouts.find((p) => p.gameKey === gameKey);
+      if (String(gameKey).startsWith('withdraw-') || (targetRow && String(targetRow.gameKey || '').startsWith('withdraw-'))) {
+        json(res, 409, { ok: false, error: 'withdrawal', message: 'Withdrawals are paid from the queue. There is nothing to collect.' });
+        return;
+      }
+      if (targetRow && (balancesStore.doc.movedPayouts || {})[targetRow.id]) {
+        json(res, 409, { ok: false, error: 'moved', message: 'This prize is already in your winnings balance.' });
+        return;
+      }
       const out = await payouts.collect(acct.accountId, { roomCode: String(body.code || '').toUpperCase(), gameKey });
       if (out.ok && room) { audit(room, 'collect', { playerId: acct.accountId, status: out.status }); persistRooms(); broadcast(room); }
       json(res, out.ok ? 200 : (out.status || 400), out.ok
         ? { ok: true, status: out.status, message: out.message || 'Claimed. The house sends it to your bank soon.' }
         : { ok: false, error: out.error, message: out.message || 'Collect did not go through.' });
+    });
+    return;
+  }
+
+  if (pathname === '/api/balance' && req.method === 'GET') {
+    const acct = accountOf(req);
+    if (!acct) { json(res, 401, { ok: false, error: 'auth', message: 'Sign in first.' }); return; }
+    json(res, 200, balanceView(acct.accountId));
+    return;
+  }
+  if (pathname === '/api/balance/withdraw' && req.method === 'POST') {
+    guard(async () => {
+      const acct = accountOf(req);
+      if (!acct) { json(res, 401, { ok: false, error: 'auth', message: 'Sign in first.' }); return; }
+      let body;
+      try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body', message: 'That request was not valid.' }); return; }
+      const out = await withBalanceLock(() => {
+        const view = balanceView(acct.accountId);
+        const queueBank = payouts.mine(acct.accountId).bank;
+        if (!view.bank || (payMode !== 'test' && !queueBank)) {
+          return { status: 409, body: { ok: false, error: 'bank', message: 'Add your bank first, then withdraw. Your winnings stay in your balance.' } };
+        }
+        const full = body.amountNaira == null || body.amountNaira === '';
+        const amountKobo = full ? view.balanceKobo : Math.round(Number(body.amountNaira) * 100);
+        if (!Number.isFinite(amountKobo) || amountKobo <= 0) {
+          return { status: 400, body: { ok: false, error: 'amount', message: 'Enter an amount to withdraw.' } };
+        }
+        if (!full && amountKobo < 10000) {
+          return { status: 400, body: { ok: false, error: 'amount', message: 'The smallest withdrawal is ₦100, or withdraw your full balance.' } };
+        }
+        if (amountKobo > view.balanceKobo) {
+          return { status: 400, body: { ok: false, error: 'amount', message: 'That is more than your winnings balance of ' + naira(view.balanceKobo) + '.' } };
+        }
+        const withdrawalId = 'wd_' + crypto.randomBytes(8).toString('hex');
+        const entry = ledgerMove(acct.accountId, {
+          id: 'withdraw:' + withdrawalId,
+          kind: 'withdraw',
+          deltaKobo: -amountKobo,
+          roomCode: 'WALLET',
+          gameKey: 'withdraw-' + withdrawalId,
+          name: namesStore.doc.names[acct.accountId] || '',
+          email: acct.email,
+          why: 'Withdrawal to bank'
+        });
+        if (!entry) {
+          return { status: 400, body: { ok: false, error: 'amount', message: 'That is more than your winnings balance.' } };
+        }
+        const row = payouts.fromLedger({
+          kind: 'prize',
+          roomCode: 'WALLET',
+          gameKey: 'withdraw-' + withdrawalId,
+          playerId: 1,
+          name: namesStore.doc.names[acct.accountId] || 'Player',
+          accountId: acct.accountId,
+          email: acct.email,
+          amountKobo,
+          testMode: payMode === 'test',
+          why: 'Whot winnings withdrawal'
+        });
+        balancesStore.doc.withdrawals[withdrawalId] = {
+          id: withdrawalId, accountId: acct.accountId, amountKobo,
+          payoutId: row ? row.id : null, status: 'queued', at: Date.now()
+        };
+        balancesStore.save();
+        sendHouseMail('Whot: withdrawal queued · ' + naira(amountKobo),
+          ['A winnings withdrawal of ' + naira(amountKobo) + ' is queued.',
+           'Player: ' + (namesStore.doc.names[acct.accountId] || 'Player'),
+           'Open the Whot desk: ' + PUBLIC_URL + '/admin']).catch(() => {});
+        return { status: 200, body: {
+          ok: true, withdrawalId, amountKobo,
+          balanceKobo: entry.balanceAfterKobo,
+          message: 'Withdrawal queued. We pay it to your bank soon. Balance left: ' + naira(entry.balanceAfterKobo) + '.'
+        } };
+      });
+      json(res, out.status, out.body);
+    });
+    return;
+  }
+  if (pathname === '/api/balance/move-prize' && req.method === 'POST') {
+    guard(async () => {
+      const acct = accountOf(req);
+      if (!acct) { json(res, 401, { ok: false, error: 'auth', message: 'Sign in first.' }); return; }
+      let body;
+      try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body', message: 'That request was not valid.' }); return; }
+      const out = await withBalanceLock(() => {
+        const prize = movablePrizes(acct.accountId).find((p) =>
+          (body.payoutId && p.id === String(body.payoutId)) ||
+          (body.gameKey && p.gameKey === String(body.gameKey)) ||
+          (body.code && p.roomCode === String(body.code).toUpperCase()));
+        if (!prize || !(prize.amountKobo > 0)) {
+          return { status: 404, body: { ok: false, error: 'missing', message: 'No unpaid prize is waiting to move.' } };
+        }
+        const entry = ledgerMove(acct.accountId, {
+          id: 'move:' + prize.id,
+          kind: 'move-prize',
+          deltaKobo: prize.amountKobo,
+          roomCode: prize.roomCode,
+          gameKey: prize.gameKey,
+          name: namesStore.doc.names[acct.accountId] || '',
+          email: acct.email,
+          why: 'Moved unpaid prize from table ' + prize.roomCode + ' into winnings'
+        });
+        if (!entry) {
+          return { status: 500, body: { ok: false, error: 'save', message: 'That move did not save. Try again.' } };
+        }
+        balancesStore.doc.movedPayouts[prize.id] = { accountId: acct.accountId, amountKobo: prize.amountKobo, at: Date.now() };
+        balancesStore.save();
+        return { status: 200, body: {
+          ok: true, movedKobo: prize.amountKobo,
+          balanceKobo: entry ? entry.balanceAfterKobo : balanceOf(acct.accountId),
+          message: 'Moved ' + naira(prize.amountKobo) + ' into your winnings. Balance: ' + naira(entry ? entry.balanceAfterKobo : 0) + '.'
+        } };
+      });
+      json(res, out.status, out.body);
     });
     return;
   }
@@ -1269,11 +1825,34 @@ const server = http.createServer((req, res) => {
         if (row) row.status = 'paid-manual';
       }
     }
+    const moved = balancesStore.doc.movedPayouts || {};
+    const withdrawalsByPayout = {};
+    for (const w of Object.values(balancesStore.doc.withdrawals || {})) {
+      if (w.payoutId) withdrawalsByPayout[w.payoutId] = w;
+    }
+    for (const row of payoutRows) {
+      if (moved[row.id]) row.status = 'moved-to-balance';
+      const w = withdrawalsByPayout[row.id];
+      if (w) {
+        row.withdrawalId = w.id;
+        if (w.status === 'rejected') row.status = 'rejected';
+        else if (w.status === 'paid') row.status = 'paid-manual';
+        else if (row.status === 'test') row.status = 'claimed';
+      }
+    }
+    const balanceRows = Object.values(balancesStore.doc.accounts || {})
+      .sort((a, b) => (b.balanceKobo || 0) - (a.balanceKobo || 0))
+      .map((a) => ({
+        accountId: a.accountId, name: a.name || '', email: a.email || null,
+        balanceKobo: Math.max(0, a.balanceKobo || 0),
+        ledger: (a.ledger || []).slice(-20).reverse()
+      }));
     json(res, 200, {
       ok: true,
       housePercent: HOUSE,
       payoutMode: view.mode,
       payMode,
+      balances: balanceRows,
       payouts: payoutRows,
       rooms: [...rooms.values()].sort((a, b) => b.createdAt - a.createdAt).slice(0, 50).map((r) => ({
         code: r.code, status: r.status, stakeNaira: r.stakeNaira, rules: r.rules, rulesLocked: !!r.rulesLocked,
@@ -1294,6 +1873,21 @@ const server = http.createServer((req, res) => {
       let body;
       try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body' }); return; }
       const id = String(body.id || '');
+      if ((balancesStore.doc.movedPayouts || {})[id]) {
+        json(res, 409, { ok: false, error: 'moved', message: 'This prize was moved into the player winnings balance. Do not pay it again.' });
+        return;
+      }
+      const withdrawal = Object.values(balancesStore.doc.withdrawals || {}).find((w) => w.payoutId === id);
+      if (withdrawal && withdrawal.status === 'rejected') {
+        json(res, 409, { ok: false, error: 'rejected', message: 'This withdrawal was rejected and credited back.' });
+        return;
+      }
+      if (withdrawal && payMode === 'test') {
+        withdrawal.status = 'paid';
+        balancesStore.save();
+        json(res, 200, { ok: true, status: 'paid-manual', testMode: true });
+        return;
+      }
       const room = [...rooms.values()].find((r) => r.payoutId === id);
       if (payMode === 'test' && room && room.testClaimed) {
         room.testClaimed = false;
@@ -1304,6 +1898,10 @@ const server = http.createServer((req, res) => {
         return;
       }
       const out = payouts.markManual(id, body.note || 'paid by hand');
+      if (out.ok && withdrawal) {
+        withdrawal.status = 'paid';
+        balancesStore.save();
+      }
       json(res, out.ok ? 200 : 400, out.ok ? { ok: true, status: out.status } : { ok: false, error: out.error, message: out.message });
     });
     return;
@@ -1313,8 +1911,62 @@ const server = http.createServer((req, res) => {
       if (!adminOk(req)) { json(res, 401, { ok: false, error: 'auth', message: 'Open the desk first.' }); return; }
       let body;
       try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body' }); return; }
-      const out = await payouts.send(String(body.id || ''), 'desk');
+      const sendId = String(body.id || '');
+      const sendWithdrawal = Object.values(balancesStore.doc.withdrawals || {}).find((w) => w.payoutId === sendId);
+      if ((balancesStore.doc.movedPayouts || {})[sendId] || (sendWithdrawal && sendWithdrawal.status === 'rejected')) {
+        json(res, 409, { ok: false, error: 'state', message: 'This payout is no longer payable from the queue.' });
+        return;
+      }
+      const out = await payouts.send(sendId, 'desk');
+      if (sendWithdrawal && ['paid', 'paid-manual'].includes(out.status)) {
+        sendWithdrawal.status = 'paid';
+        balancesStore.save();
+      }
       json(res, out.ok ? 200 : 400, out.ok ? { ok: true, status: out.status } : { ok: false, error: out.error, message: out.message });
+    });
+    return;
+  }
+
+  if (pathname === '/api/admin/payouts/reject' && req.method === 'POST') {
+    guard(async () => {
+      if (!adminOk(req)) { json(res, 401, { ok: false, error: 'auth', message: 'Open the desk first.' }); return; }
+      let body;
+      try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body' }); return; }
+      const out = await withBalanceLock(() => {
+        const id = String(body.id || '');
+        const withdrawal = Object.values(balancesStore.doc.withdrawals || {})
+          .find((w) => w.payoutId === id || w.id === id);
+        if (!withdrawal) {
+          return { status: 404, body: { ok: false, error: 'missing', message: 'Only a winnings withdrawal can be rejected back to the balance.' } };
+        }
+        if (withdrawal.status === 'rejected') {
+          return { status: 200, body: { ok: true, status: 'rejected', already: true, balanceKobo: balanceOf(withdrawal.accountId) } };
+        }
+        if (withdrawal.status === 'paid') {
+          return { status: 409, body: { ok: false, error: 'state', message: 'This withdrawal was already paid.' } };
+        }
+        const queueRow = withdrawal.payoutId ? payouts.get(withdrawal.payoutId) : null;
+        if (queueRow && !['awaiting-bank', 'ready', 'claimed', 'failed', 'test'].includes(queueRow.status)) {
+          return { status: 409, body: { ok: false, error: 'state', message: 'This withdrawal is already being paid (' + queueRow.status + '). It cannot be rejected back.' } };
+        }
+        withdrawal.status = 'rejected';
+        withdrawal.rejectedAt = Date.now();
+        withdrawal.note = String(body.note || '').slice(0, 200) || null;
+        const entry = ledgerMove(withdrawal.accountId, {
+          id: 'withdraw-reject:' + withdrawal.id,
+          kind: 'withdraw-rejected',
+          deltaKobo: withdrawal.amountKobo,
+          roomCode: 'WALLET',
+          gameKey: 'withdraw-' + withdrawal.id,
+          why: 'Withdrawal rejected by the house, credited back'
+        });
+        balancesStore.save();
+        return { status: 200, body: {
+          ok: true, status: 'rejected',
+          balanceKobo: entry ? entry.balanceAfterKobo : balanceOf(withdrawal.accountId)
+        } };
+      });
+      json(res, out.status, out.body);
     });
     return;
   }
@@ -1575,6 +2227,7 @@ wss.on('connection', (ws) => {
         const target = playerById(room, targetId);
         if (!target) { fail('That player is not at this table.'); break; }
         if (target.paid && target.paymentRef) queueRefund(room, target, target.paymentRef, 'Removed by the host before the match started');
+        else releaseBalanceStake(room, target, 'Removed by the host, winnings part returned');
         room.players = room.players.filter((pl) => pl.id !== targetId);
         audit(room, 'kicked', { playerId: targetId, by: playerId });
         announce(room, 'kicked', target.name + ' was removed from the table.', targetId);
@@ -1637,8 +2290,13 @@ function tickRoom(room) {
   const now = Date.now();
   if (room.status === 'lobby') {
     // A staked lobby nobody finished after 2 hours closes and refunds.
-    if (room.stakeNaira > 0 && now - room.createdAt > 2 * 60 * 60 * 1000 && paidHumans(room).length) {
-      for (const p of paidHumans(room)) if (p.paymentRef) queueRefund(room, p, p.paymentRef, 'Table did not start in time');
+    const holdsMoney = paidHumans(room).length > 0 ||
+      room.players.some((p) => !p.paid && p.balanceStakeRef && p.balanceStakeKobo > 0);
+    if (room.stakeNaira > 0 && now - room.createdAt > 2 * 60 * 60 * 1000 && holdsMoney) {
+      for (const p of room.players) {
+        if (p.paid && p.paymentRef) queueRefund(room, p, p.paymentRef, 'Table did not start in time');
+        else releaseBalanceStake(room, p, 'Table did not start in time, winnings part returned');
+      }
       room.status = 'cancelled';
       audit(room, 'lobby-expired', {});
       persistRooms();

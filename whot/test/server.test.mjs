@@ -186,7 +186,7 @@ test('free room lifecycle, bot seat, hidden hands, a real move', async () => {
   a.close();
 });
 
-test('staked match: test payment, rule lock, pause, finish, collect, admin queue', async () => {
+test('staked match: test payment, rule lock, pause, finish to winnings, withdraw, admin queue', async () => {
   const host = await signIn('Staked Host');
   const guest = await signIn('Staked Guest');
   const created = await api('POST', '/api/rooms', {
@@ -271,15 +271,20 @@ test('staked match: test payment, rule lock, pause, finish, collect, admin queue
   const winner = a.room.winnerId === host.id ? host : guest;
   const gameKey = a.room.gameKey;
 
-  // Winner saves a bank and collects.
+  // The prize lands in the winner winnings balance, not the queue.
+  const bal = await api('GET', '/api/balance', null, winner.token);
+  assert.equal(bal.status, 200, JSON.stringify(bal.data));
+  assert.equal(bal.data.balanceKobo, 36000);
+  assert.ok(bal.data.ledger.some((e) => e.kind === 'win' && e.gameKey === gameKey && e.deltaKobo === 36000));
   const banks = await api('GET', '/api/banks', null, winner.token);
   assert.ok(banks.data.banks.length >= 1);
   const bank = await api('POST', '/api/bank', { bankCode: banks.data.banks[0].code, accountNumber: '0123456789' }, winner.token);
   assert.equal(bank.status, 200, JSON.stringify(bank.data));
   assert.equal(bank.data.bank.last4, '6789');
-  const collect = await api('POST', '/api/payouts/collect', { code, gameKey }, winner.token);
-  assert.equal(collect.status, 200, JSON.stringify(collect.data));
-  assert.equal(collect.data.status, 'claimed');
+  const withdraw = await api('POST', '/api/balance/withdraw', {}, winner.token);
+  assert.equal(withdraw.status, 200, JSON.stringify(withdraw.data));
+  assert.equal(withdraw.data.amountKobo, 36000);
+  assert.equal(withdraw.data.balanceKobo, 0);
 
   // Admin desk: unlock, see the claimed prize with copy-ready bank
   // details and the winner mail, then mark paid.
@@ -290,10 +295,12 @@ test('staked match: test payment, rule lock, pause, finish, collect, admin queue
   const cookie = unlock.setCookie.split(';')[0];
   const queue = await api('GET', '/api/admin/queue', null, null, cookie);
   assert.equal(queue.status, 200, JSON.stringify(queue.data));
-  const row = queue.data.payouts.find((p) => p.roomCode === code && p.kind === 'prize');
-  assert.ok(row, 'prize row is queued');
+  const row = queue.data.payouts.find((p) => p.roomCode === 'WALLET' && p.amountKobo === 36000 && p.withdrawalId);
+  assert.ok(row, 'withdrawal row is queued');
   assert.equal(row.amountKobo, 36000);
   assert.equal(row.status, 'claimed');
+  const balRow = queue.data.balances.find((b) => b.balanceKobo === 0 && b.ledger.some((e) => e.kind === 'withdraw'));
+  assert.ok(balRow, 'admin sees balance and ledger');
   assert.equal(row.bank.accountNumber, '0123456789');
   assert.ok(row.bank.bankName);
   assert.ok(row.bank.accountName);
@@ -485,4 +492,280 @@ test('End at 0 Market rule is stored on custom rooms and forced off in standard'
   assert.equal(standard.status, 200, JSON.stringify(standard.data));
   assert.equal(standard.data.room.rules.mode, 'standard');
   assert.equal(standard.data.room.rules.noReshuffle, false);
+});
+
+// Drive a 2-player staked match to a finish; returns the winner user.
+async function playStakedToFinish(host, guest, stakeNaira) {
+  const created = await api('POST', '/api/rooms', {
+    name: host.name, stakeNaira, maxPlayers: 2, isPrivate: true, rules: { mode: 'standard' }
+  }, host.token);
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  const code = created.data.room.code;
+  const joined = await api('POST', '/api/rooms/' + code + '/join', { name: guest.name }, guest.token);
+  assert.equal(joined.status, 200, JSON.stringify(joined.data));
+  const a = new Client();
+  const b = new Client();
+  await a.connect({ code, token: host.token, name: host.name });
+  await b.connect({ code, token: guest.token, name: guest.name });
+  if (!created.data.paidFromBalance) {
+    const pay = await api('POST', '/api/payments/initialize', { code }, host.token);
+    assert.equal(pay.status, 200, JSON.stringify(pay.data));
+  }
+  if (!joined.data.paidFromBalance) {
+    const pay = await api('POST', '/api/payments/initialize', { code }, guest.token);
+    assert.equal(pay.status, 200, JSON.stringify(pay.data));
+  }
+  a.send({ type: 'start' });
+  await a.waitRoom((r) => r.status === 'playing');
+  await b.waitRoom((r) => r.status === 'playing');
+  const clients = { [host.id]: a, [guest.id]: b };
+  let guard = 0;
+  while (a.room.status === 'playing' && guard < 600) {
+    guard += 1;
+    const currentId = a.room.game.currentPlayerId;
+    const client = clients[currentId];
+    const view = client.room;
+    const roomCount = client.rooms.length;
+    if (view.game.playableIds.length) {
+      const card = view.game.yourHand.find((c) => c.id === view.game.playableIds[0]);
+      client.send({ type: 'play', cardId: card.id, calledShape: card.shape === 'whot' ? 'circle' : undefined });
+    } else {
+      client.send({ type: 'draw' });
+    }
+    await client.waitFor((m) => m.type === 'room' && client.rooms.length > roomCount, 8000);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(a.room.status, 'finished', 'match finished in ' + guard + ' moves');
+  const winner = a.room.winnerId === host.id ? host : guest;
+  const loser = winner === host ? guest : host;
+  a.close();
+  b.close();
+  return { winner, loser, code, prizeKobo: a.room.prizeKobo };
+}
+
+test('winnings balance: stake from balance, refund back, Paystack when short', async () => {
+  const host = await signIn('Balance Host');
+  const guest = await signIn('Balance Guest');
+  const { winner } = await playStakedToFinish(host, guest, 100);
+  let bal = await api('GET', '/api/balance', null, winner.token);
+  assert.equal(bal.data.balanceKobo, 18000, '100 stake each, 10 percent house, 180 prize in balance');
+
+  // Creating a staked table debits nothing: the player chooses.
+  const created = await api('POST', '/api/rooms', {
+    name: winner.name, stakeNaira: 100, maxPlayers: 2, isPrivate: true, rules: { mode: 'standard' }
+  }, winner.token);
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  assert.equal(created.data.paidFromBalance, false);
+  assert.equal(created.data.room.players.find((p) => p.id === winner.id).paid, false);
+  bal = await api('GET', '/api/balance', null, winner.token);
+  assert.equal(bal.data.balanceKobo, 18000, 'no auto debit on create');
+  const chose = await api('POST', '/api/payments/initialize',
+    { code: created.data.room.code, useBalance: true }, winner.token);
+  assert.equal(chose.status, 200, JSON.stringify(chose.data));
+  assert.equal(chose.data.paidFromBalance, true);
+  assert.equal(chose.data.balanceKobo, 8000);
+  assert.match(chose.data.message, /Paid from your winnings\. Balance left: ₦80\./);
+  assert.equal(chose.data.room.players.find((p) => p.id === winner.id).paid, true);
+  assert.equal(chose.data.room.paidFromBalance, true);
+
+  // Leaving before start refunds straight back to the balance.
+  const c = new Client();
+  await c.connect({ code: created.data.room.code, token: winner.token, name: winner.name });
+  c.send({ type: 'leave' });
+  await c.waitFor((m) => m.type === 'left');
+  c.close();
+  bal = await api('GET', '/api/balance', null, winner.token);
+  assert.equal(bal.data.balanceKobo, 18000, 'refund returned to balance');
+  assert.ok(bal.data.ledger.some((e) => e.kind === 'refund' && e.deltaKobo === 10000));
+
+  // Pay full by card: balance untouched even when it could cover part.
+  const big = await api('POST', '/api/rooms', {
+    name: winner.name, stakeNaira: 200, maxPlayers: 2, isPrivate: true, rules: { mode: 'standard' }
+  }, winner.token);
+  assert.equal(big.data.paidFromBalance, false);
+  assert.equal(big.data.room.players.find((p) => p.id === winner.id).paid, false);
+  const pay = await api('POST', '/api/payments/initialize',
+    { code: big.data.room.code, useBalance: false }, winner.token);
+  assert.equal(pay.status, 200, JSON.stringify(pay.data));
+  assert.equal(pay.data.testMode, true, 'normal checkout path');
+  bal = await api('GET', '/api/balance', null, winner.token);
+  assert.equal(bal.data.balanceKobo, 18000, 'balance untouched when paying full');
+
+  // Use winnings plus the rest by card: 180 winnings + 20 card.
+  const split = await api('POST', '/api/rooms', {
+    name: winner.name, stakeNaira: 200, maxPlayers: 2, isPrivate: true, rules: { mode: 'standard' }
+  }, winner.token);
+  const splitPay = await api('POST', '/api/payments/initialize',
+    { code: split.data.room.code, useBalance: true }, winner.token);
+  assert.equal(splitPay.status, 200, JSON.stringify(splitPay.data));
+  assert.equal(splitPay.data.paidFromBalance, true);
+  assert.match(splitPay.data.message, /Paid ₦180 from your winnings and ₦20 by card\. Balance left: ₦0\./);
+  assert.equal(splitPay.data.room.players.find((p) => p.id === winner.id).paid, true);
+  bal = await api('GET', '/api/balance', null, winner.token);
+  assert.equal(bal.data.balanceKobo, 0);
+  // Leaving refunds each part where it came from.
+  const sc = new Client();
+  await sc.connect({ code: split.data.room.code, token: winner.token, name: winner.name });
+  sc.send({ type: 'leave' });
+  await sc.waitFor((m) => m.type === 'left');
+  sc.close();
+  bal = await api('GET', '/api/balance', null, winner.token);
+  assert.equal(bal.data.balanceKobo, 18000, 'winnings part refunded to balance');
+  const unlock2 = await api('POST', '/api/admin/unlock', { token: 'whot-test-admin' });
+  const queue2 = await api('GET', '/api/admin/queue', null, null, unlock2.setCookie.split(';')[0]);
+  const cardRefund = queue2.data.payouts.find((p) => p.roomCode === split.data.room.code && p.kind === 'refund');
+  assert.ok(cardRefund, 'card part refund queued');
+  assert.equal(cardRefund.amountKobo, 2000, 'only the card part refunds through the queue');
+});
+
+test('winnings balance: withdraw debits, admin reject credits back', async () => {
+  const host = await signIn('Withdraw Host');
+  const guest = await signIn('Withdraw Guest');
+  const { winner } = await playStakedToFinish(host, guest, 100);
+  const noBank = await api('POST', '/api/balance/withdraw', { amountNaira: 100 }, winner.token);
+  assert.equal(noBank.status, 409, 'bank required before withdraw');
+  const banks = await api('GET', '/api/banks', null, winner.token);
+  await api('POST', '/api/bank', { bankCode: banks.data.banks[0].code, accountNumber: '0123456789' }, winner.token);
+  const tooMuch = await api('POST', '/api/balance/withdraw', { amountNaira: 500 }, winner.token);
+  assert.equal(tooMuch.status, 400);
+  const wd = await api('POST', '/api/balance/withdraw', { amountNaira: 100 }, winner.token);
+  assert.equal(wd.status, 200, JSON.stringify(wd.data));
+  assert.equal(wd.data.balanceKobo, 8000, 'debited at queue time');
+  const unlock = await api('POST', '/api/admin/unlock', { token: 'whot-test-admin' });
+  const cookie = unlock.setCookie.split(';')[0];
+  const queue = await api('GET', '/api/admin/queue', null, null, cookie);
+  const row = queue.data.payouts.find((p) => p.withdrawalId === wd.data.withdrawalId);
+  assert.ok(row, 'withdrawal in admin queue');
+  const rejected = await api('POST', '/api/admin/payouts/reject', { id: row.id }, null, cookie);
+  assert.equal(rejected.status, 200, JSON.stringify(rejected.data));
+  assert.equal(rejected.data.balanceKobo, 18000, 'reject credited the balance back');
+  const again = await api('POST', '/api/admin/payouts/reject', { id: row.id }, null, cookie);
+  assert.equal(again.data.already, true, 'second reject does not credit twice');
+  const bal = await api('GET', '/api/balance', null, winner.token);
+  assert.equal(bal.data.balanceKobo, 18000);
+});
+
+test('winnings balance: two simultaneous joins cannot double-spend', async () => {
+  const host = await signIn('Race Host');
+  const guest = await signIn('Race Guest');
+  const { winner } = await playStakedToFinish(host, guest, 100);
+  const h1 = await signIn('Race Table One');
+  const h2 = await signIn('Race Table Two');
+  const t1 = await api('POST', '/api/rooms', { name: h1.name, stakeNaira: 100, maxPlayers: 2, isPrivate: true, rules: { mode: 'standard' } }, h1.token);
+  const t2 = await api('POST', '/api/rooms', { name: h2.name, stakeNaira: 100, maxPlayers: 2, isPrivate: true, rules: { mode: 'standard' } }, h2.token);
+  await api('POST', '/api/rooms/' + t1.data.room.code + '/join', { name: winner.name }, winner.token);
+  await api('POST', '/api/rooms/' + t2.data.room.code + '/join', { name: winner.name }, winner.token);
+  let bal = await api('GET', '/api/balance', null, winner.token);
+  assert.equal(bal.data.balanceKobo, 18000, 'joining debits nothing until the player chooses');
+  const [j1, j2] = await Promise.all([
+    api('POST', '/api/payments/initialize', { code: t1.data.room.code, useBalance: true }, winner.token),
+    api('POST', '/api/payments/initialize', { code: t2.data.room.code, useBalance: true }, winner.token)
+  ]);
+  assert.equal(j1.status, 200, JSON.stringify(j1.data));
+  assert.equal(j2.status, 200, JSON.stringify(j2.data));
+  bal = await api('GET', '/api/balance', null, winner.token);
+  assert.equal(bal.data.balanceKobo, 0, '180 balance spent once across both seats, never twice');
+  const stakeDebits = bal.data.ledger.filter((e) => e.kind === 'stake');
+  assert.equal(stakeDebits.reduce((sum, e) => sum - e.deltaKobo, 0), 18000);
+  assert.deepEqual(stakeDebits.map((e) => -e.deltaKobo).sort((x, y) => x - y), [8000, 10000],
+    'one seat full from winnings, the other split with the card');
+});
+
+test('guests have no winnings balance and still cannot stake', async () => {
+  const bal = await api('GET', '/api/balance');
+  assert.equal(bal.status, 401);
+  const wd = await api('POST', '/api/balance/withdraw', { amountNaira: 100 });
+  assert.equal(wd.status, 401);
+  const host = await signIn('Guest Check Host');
+  const created = await api('POST', '/api/rooms', { name: host.name, stakeNaira: 100, maxPlayers: 2, isPrivate: true, rules: { mode: 'standard' } }, host.token);
+  const join = await api('POST', '/api/rooms/' + created.data.room.code + '/join',
+    { name: 'Guest Joiner', guestId: 'guest-joiner-1234' });
+  assert.equal(join.status, 401, 'guest still needs sign-in for a staked seat');
+});
+
+test('split fixes: mismatch returns winnings, pay full releases, expiry frees', async () => {
+  const host = await signIn('Split Fix Host');
+  const guest = await signIn('Split Fix Guest');
+  const { winner } = await playStakedToFinish(host, guest, 100);
+  let bal = await api('GET', '/api/balance', null, winner.token);
+  assert.equal(bal.data.balanceKobo, 18000);
+
+  // Amount mismatch on the split card part returns the winnings.
+  const t1 = await api('POST', '/api/rooms', {
+    name: winner.name, stakeNaira: 200, maxPlayers: 2, isPrivate: true, rules: { mode: 'standard' }
+  }, winner.token);
+  const res1 = await api('POST', '/api/test/payment', { action: 'reserve', code: t1.data.room.code }, winner.token);
+  assert.equal(res1.status, 200, JSON.stringify(res1.data));
+  assert.equal(res1.data.reserved.amountKobo, 18000);
+  assert.equal(res1.data.reserved.restKobo, 2000);
+  assert.equal(res1.data.room.rulesLocked, false, 'split reservation alone does not lock rules');
+  bal = await api('GET', '/api/balance', null, winner.token);
+  assert.equal(bal.data.balanceKobo, 0, 'winnings reserved');
+  const mismatch = await api('POST', '/api/test/payment',
+    { action: 'settle', reference: res1.data.reference, status: 'success', amountKobo: 999 }, winner.token);
+  assert.equal(mismatch.data.out.refundQueued, true);
+  bal = await api('GET', '/api/balance', null, winner.token);
+  assert.equal(bal.data.balanceKobo, 18000, 'mismatch returned the winnings part');
+  assert.equal(mismatch.data.room.players.find((p) => p.id === winner.id).paid, false);
+
+  // Pay full after a stranded reservation charges only the card.
+  const t2 = await api('POST', '/api/rooms', {
+    name: winner.name, stakeNaira: 200, maxPlayers: 2, isPrivate: true, rules: { mode: 'standard' }
+  }, winner.token);
+  const res2 = await api('POST', '/api/test/payment', { action: 'reserve', code: t2.data.room.code }, winner.token);
+  assert.equal(res2.status, 200, JSON.stringify(res2.data));
+  bal = await api('GET', '/api/balance', null, winner.token);
+  assert.equal(bal.data.balanceKobo, 0);
+  const full = await api('POST', '/api/payments/initialize',
+    { code: t2.data.room.code, useBalance: false }, winner.token);
+  assert.equal(full.status, 200, JSON.stringify(full.data));
+  assert.equal(full.data.room.players.find((p) => p.id === winner.id).paid, true);
+  bal = await api('GET', '/api/balance', null, winner.token);
+  assert.equal(bal.data.balanceKobo, 18000, 'pay full released the reservation, winnings untouched');
+  // Leaving refunds the card amount actually paid: the full 200.
+  const c2 = new Client();
+  await c2.connect({ code: t2.data.room.code, token: winner.token, name: winner.name });
+  c2.send({ type: 'leave' });
+  await c2.waitFor((m) => m.type === 'left');
+  c2.close();
+  const unlock = await api('POST', '/api/admin/unlock', { token: 'whot-test-admin' });
+  const queue = await api('GET', '/api/admin/queue', null, null, unlock.setCookie.split(';')[0]);
+  const fullRefund = queue.data.payouts.find((p) => p.roomCode === t2.data.room.code && p.kind === 'refund');
+  assert.ok(fullRefund, 'card refund queued');
+  assert.equal(fullRefund.amountKobo, 20000, 'refunds the card amount actually paid');
+  bal = await api('GET', '/api/balance', null, winner.token);
+  assert.equal(bal.data.balanceKobo, 18000);
+
+  // Leaving a split seat refunds the card part actually paid (20).
+  const t3 = await api('POST', '/api/rooms', {
+    name: winner.name, stakeNaira: 200, maxPlayers: 2, isPrivate: true, rules: { mode: 'standard' }
+  }, winner.token);
+  const splitPay = await api('POST', '/api/payments/initialize',
+    { code: t3.data.room.code, useBalance: true }, winner.token);
+  assert.equal(splitPay.status, 200, JSON.stringify(splitPay.data));
+  const c3 = new Client();
+  await c3.connect({ code: t3.data.room.code, token: winner.token, name: winner.name });
+  c3.send({ type: 'leave' });
+  await c3.waitFor((m) => m.type === 'left');
+  c3.close();
+  const queue3 = await api('GET', '/api/admin/queue', null, null, unlock.setCookie.split(';')[0]);
+  const splitRefund = queue3.data.payouts.find((p) => p.roomCode === t3.data.room.code && p.kind === 'refund');
+  assert.ok(splitRefund, 'split card refund queued');
+  assert.equal(splitRefund.amountKobo, 2000, 'only the 20 card part refunds through the queue');
+  bal = await api('GET', '/api/balance', null, winner.token);
+  assert.equal(bal.data.balanceKobo, 18000, 'winnings part back in the balance');
+
+  // An unpaid lobby holding a reserved split expires after 2 hours.
+  const t4 = await api('POST', '/api/rooms', {
+    name: winner.name, stakeNaira: 200, maxPlayers: 2, isPrivate: true, rules: { mode: 'standard' }
+  }, winner.token);
+  const res4 = await api('POST', '/api/test/payment', { action: 'reserve', code: t4.data.room.code }, winner.token);
+  assert.equal(res4.status, 200, JSON.stringify(res4.data));
+  bal = await api('GET', '/api/balance', null, winner.token);
+  assert.equal(bal.data.balanceKobo, 0, 'winnings held by the reservation');
+  const aged = await api('POST', '/api/test/payment',
+    { action: 'age-room', code: t4.data.room.code, ageMs: 2 * 60 * 60 * 1000 + 60000 }, winner.token);
+  assert.equal(aged.data.room.status, 'cancelled', 'unpaid reserved lobby expired');
+  bal = await api('GET', '/api/balance', null, winner.token);
+  assert.equal(bal.data.balanceKobo, 18000, 'expiry released the winnings');
 });
