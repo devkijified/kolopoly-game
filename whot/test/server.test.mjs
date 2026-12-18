@@ -978,3 +978,41 @@ test('health counts live games and lobbies', async () => {
   assert.equal(liveHealth.lobbies, beforeHealth.lobbies, 'lobby no longer waiting');
   c.close();
 });
+
+test('play or draw after the finish returns no player-facing error', async () => {
+  const user = await signIn('Quiet Finish');
+  const created = await api('POST', '/api/rooms', {
+    name: user.name, stakeNaira: 0, maxPlayers: 2, isPrivate: true, rules: { mode: 'standard' }
+  }, user.token);
+  const c = new Client();
+  await c.connect({ code: created.data.room.code, token: user.token, name: user.name });
+  c.send({ type: 'add_bot' });
+  await c.waitRoom((r) => r.players.length === 2);
+  c.send({ type: 'start' });
+  await c.waitRoom((r) => r.status === 'playing');
+  let guard = 0;
+  while (c.room.status === 'playing' && guard < 800) {
+    guard += 1;
+    if (c.room.game.currentPlayerId !== user.id) {
+      const count = c.rooms.length;
+      await c.waitFor((m) => m.type === 'room' && c.rooms.length > count, 8000).catch(() => {});
+      continue;
+    }
+    const view = c.room;
+    const count = c.rooms.length;
+    if (view.game.playableIds.length) {
+      const card = view.game.yourHand.find((x) => x.id === view.game.playableIds[0]);
+      c.send({ type: 'play', cardId: card.id, calledShape: card.shape === 'whot' ? 'circle' : undefined });
+    } else c.send({ type: 'draw' });
+    await c.waitFor((m) => m.type === 'room' && c.rooms.length > count, 8000);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(c.room.status, 'finished');
+  const errorsBefore = c.errors.length;
+  c.send({ type: 'play', cardId: 'late-card' });
+  c.send({ type: 'draw' });
+  await new Promise((r) => setTimeout(r, 600));
+  const errorsAfter = c.errors.length;
+  assert.equal(errorsAfter, errorsBefore, 'no error toast after finish');
+  c.close();
+});

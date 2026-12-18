@@ -1143,7 +1143,7 @@ function renderTable(room) {
 let suppressCardClick = 0;
 function playCardById(el, cardId) {
   const room = state.room;
-  if (!room) return;
+  if (!room || room.status === 'finished') return;
   const g = room.game || {};
   const card = (g.yourHand || []).find((c) => String(c.id) === String(cardId));
   if (!card) return;
@@ -1233,7 +1233,8 @@ function bindHandGestures() {
       done.cardEl.classList.remove('flicking');
       done.cardEl.style.transform = '';
       suppressCardClick = Date.now() + 350;
-      if (!cancelled && (dy < -50 || fastFlick)) {
+      if (!cancelled && (dy < -50 || fastFlick) &&
+          !(state.room && state.room.status === 'finished')) {
         playCardById(done.cardEl, done.cardId);
       }
       // Released early: the CSS transition springs it back home.
@@ -1645,6 +1646,128 @@ function loadLottie() {
   }
   return lottiePromise;
 }
+const TROPHY_SVG = '<svg class="trophy-svg" viewBox="0 0 320 300" role="img" aria-label="Gold trophy">' +
+  '<defs>' +
+  '<linearGradient id="goldCup" x1="0" y1="0" x2="1" y2="1">' +
+  '<stop offset="0" stop-color="#FFE9A8"/><stop offset=".35" stop-color="#FFC93C"/>' +
+  '<stop offset=".7" stop-color="#F59E0B"/><stop offset="1" stop-color="#B45309"/></linearGradient>' +
+  '<linearGradient id="goldDark" x1="0" y1="0" x2="0" y2="1">' +
+  '<stop offset="0" stop-color="#F59E0B"/><stop offset="1" stop-color="#92400E"/></linearGradient>' +
+  '<linearGradient id="shineGrad" x1="0" y1="0" x2="1" y2="0">' +
+  '<stop offset="0" stop-color="#fff" stop-opacity="0"/>' +
+  '<stop offset=".5" stop-color="#fff" stop-opacity=".55"/>' +
+  '<stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>' +
+  '<clipPath id="cupClip"><path d="M92 52 h136 c0 62 -26 104 -68 104 c-42 0 -68 -42 -68 -104 z"/></clipPath>' +
+  '</defs>' +
+  '<path d="M94 66 C52 62 38 92 52 118 C64 140 92 150 114 146" fill="none" stroke="url(#goldDark)" stroke-width="15" stroke-linecap="round"/>' +
+  '<path d="M226 66 C268 62 282 92 268 118 C256 140 228 150 206 146" fill="none" stroke="url(#goldDark)" stroke-width="15" stroke-linecap="round"/>' +
+  '<path d="M92 52 h136 c0 62 -26 104 -68 104 c-42 0 -68 -42 -68 -104 z" fill="url(#goldCup)" stroke="#92400E" stroke-width="4"/>' +
+  '<ellipse cx="160" cy="52" rx="68" ry="13" fill="#FFE9A8" stroke="#92400E" stroke-width="4"/>' +
+  '<ellipse cx="160" cy="52" rx="50" ry="8" fill="#F59E0B"/>' +
+  '<g clip-path="url(#cupClip)"><rect class="trophy-shine" x="40" y="30" width="70" height="150" fill="url(#shineGrad)" transform="skewX(-18)"/></g>' +
+  '<path d="M160 82 l10.5 21.5 23.5 3.4 -17 16.6 4 23.4 -21 -11 -21 11 4 -23.4 -17 -16.6 23.5 -3.4 z" fill="#FFF6E3" stroke="#B45309" stroke-width="3" stroke-linejoin="round"/>' +
+  '<path d="M146 156 h28 l6 34 h-40 z" fill="url(#goldDark)"/>' +
+  '<rect x="116" y="190" width="88" height="20" rx="7" fill="url(#goldCup)" stroke="#92400E" stroke-width="3.5"/>' +
+  '<rect x="98" y="210" width="124" height="30" rx="9" fill="#173F2C" stroke="#FFC93C" stroke-width="3.5"/>' +
+  '<rect x="138" y="220" width="44" height="9" rx="4.5" fill="#FFC93C"/>' +
+  '</svg>';
+const GOOD_GAME_SVG = '<svg class="trophy-svg good-game-svg" viewBox="0 0 320 300" role="img" aria-label="Whot card">' +
+  '<g transform="rotate(-6 160 150)">' +
+  '<rect x="92" y="42" width="136" height="216" rx="20" fill="#FFF6E3" stroke="#10201C" stroke-width="6"/>' +
+  '<circle cx="160" cy="150" r="46" fill="none" stroke="#D92B2B" stroke-width="17"/>' +
+  '<text x="116" y="92" font-family="Fredoka, sans-serif" font-weight="700" font-size="40" fill="#D92B2B">7</text>' +
+  '</g></svg>';
+function confettiBurst(canvas, mode, maskTopCss) {
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width = canvas.clientWidth * 2;
+  const H = canvas.height = canvas.clientHeight * 2;
+  const colors = ['#FFC93C', '#16A34A', '#D92B2B', '#FFF6E3', '#2DD4BF', '#F59E0B'];
+  const parts = [];
+  const cx = W / 2;
+  const cy = H * 0.42;
+  const count = mode === 'coin-rain' ? 90 : 115;
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = mode === 'coin-rain' ? 0 : 4 + Math.random() * 13;
+    parts.push({
+      x: mode === 'coin-rain' ? Math.random() * W : cx + (Math.random() - 0.5) * W * 0.34,
+      y: mode === 'coin-rain' ? -30 - Math.random() * H * 0.5 : cy + (Math.random() - 0.5) * H * 0.16,
+      vx: Math.cos(angle) * speed,
+      vy: mode === 'coin-rain' ? 2 + Math.random() * 3 : Math.sin(angle) * speed - 6,
+      w: 9 + Math.random() * 9,
+      h: 14 + Math.random() * 14,
+      rot: Math.random() * Math.PI,
+      vr: (Math.random() - 0.5) * 0.35,
+      color: mode === 'coin-rain' ? '#FFD34D' : colors[i % colors.length],
+      coin: mode === 'coin-rain' || i % 4 === 0,
+      life: 1
+    });
+  }
+  if (mode === 'fireworks') {
+    for (let burst = 0; burst < 3; burst++) {
+      const bx = W * (0.25 + burst * 0.25);
+      const by = H * (0.25 + (burst % 2) * 0.14);
+      for (let i = 0; i < 42; i++) {
+        const angle = (i / 42) * Math.PI * 2;
+        parts.push({
+          x: bx, y: by, vx: Math.cos(angle) * 6, vy: Math.sin(angle) * 6,
+          w: 7, h: 7, rot: 0, vr: 0, color: colors[burst % colors.length],
+          coin: true, life: 1, delay: burst * 16
+        });
+      }
+    }
+  }
+  let frame = 0;
+  let raf = 0;
+  const tick = () => {
+    frame += 1;
+    ctx.clearRect(0, 0, W, H);
+    let alive = false;
+    for (const p of parts) {
+      if (p.delay && frame < p.delay) { alive = true; continue; }
+      p.vy += 0.24;
+      p.vx *= 0.985;
+      p.x += p.vx;
+      p.y += p.vy;
+      p.rot += p.vr;
+      if (frame > 118) p.life = Math.max(0, p.life - 0.045);
+      if (p.life > 0 && p.y < H + 40) alive = true;
+      ctx.save();
+      ctx.globalAlpha = p.life;
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      ctx.fillStyle = p.color;
+      if (p.coin) {
+        ctx.beginPath();
+        ctx.arc(0, 0, p.w / 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(146,64,14,.75)';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      } else {
+        ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+      }
+      ctx.restore();
+    }
+    // Text stays clear: fade every piece out from 12px above the
+    // celebration text down to the bottom of the screen.
+    if (maskTopCss) {
+      const top = maskTopCss * 2;
+      const grad = ctx.createLinearGradient(0, top, 0, Math.min(H, top + 48));
+      grad.addColorStop(0, 'rgba(0,0,0,0)');
+      grad.addColorStop(1, 'rgba(0,0,0,1)');
+      ctx.save();
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, top, W, H - top);
+      ctx.restore();
+    }
+    if (alive && frame < 160) raf = requestAnimationFrame(tick);
+    else ctx.clearRect(0, 0, W, H);
+  };
+  raf = requestAnimationFrame(tick);
+  return () => cancelAnimationFrame(raf);
+}
 function celebrateFinish(room) {
   const iWon = room.winnerId === room.youId;
   recordGuestFinish(room);
@@ -1655,26 +1778,45 @@ function celebrateFinish(room) {
   })();
   const old = document.getElementById('celebrate-root');
   if (old) old.remove();
+  document.body.classList.add('celebrating');
+  const toastRoot = $('#toast-root');
+  if (toastRoot) toastRoot.innerHTML = '';
   const root = document.createElement('div');
   root.id = 'celebrate-root';
   root.className = 'celebrate-root';
   root.setAttribute('role', 'button');
   root.setAttribute('aria-label', iWon ? 'You won. Tap to continue.' : 'Good game. Tap to continue.');
   const prize = iWon && room.stakeNaira > 0 ? room.prizeKobo : 0;
-  root.innerHTML = '<div class="celebrate-anim" id="celebrate-anim">' +
-    (reduce ? '<div class="celebrate-static">' + (iWon ? '🏆' : '🃏') + '</div>' : '') + '</div>' +
+  const mode = store.get('whot_win_anim') || 'trophy';
+  root.innerHTML =
+    (iWon && !reduce ? '<div class="celebrate-rays" aria-hidden="true"></div>' : '') +
+    '<canvas class="celebrate-confetti" aria-hidden="true"></canvas>' +
+    '<div class="celebrate-stage">' +
+    '<div class="celebrate-anim" id="celebrate-anim">' + (iWon ? TROPHY_SVG : GOOD_GAME_SVG) + '</div>' +
     '<div class="celebrate-text">' + (iWon
       ? (prize ? 'You won <span id="celebrate-prize">₦0</span>' : 'You win!')
       : 'Good game') + '</div>' +
+    '</div>' +
     '<div class="celebrate-skip">Tap to continue</div>';
   document.body.appendChild(root);
+  requestAnimationFrame(() => root.classList.add('in'));
   sfx(iWon ? 'win' : 'turn');
+  let stopConfetti = null;
+  if (iWon && !reduce) {
+    const textEl = root.querySelector('.celebrate-text');
+    const maskTop = textEl ? Math.max(0, textEl.getBoundingClientRect().top - 12) : 0;
+    stopConfetti = confettiBurst(root.querySelector('.celebrate-confetti'), mode, maskTop);
+  }
   let done = false;
   const finish = () => {
     if (done) return;
     done = true;
+    if (stopConfetti) stopConfetti();
     root.classList.add('out');
-    setTimeout(() => root.remove(), 320);
+    setTimeout(() => {
+      root.remove();
+      document.body.classList.remove('celebrating');
+    }, 250);
   };
   root.addEventListener('click', finish);
   if (prize && !reduce) {
@@ -1682,7 +1824,7 @@ function celebrateFinish(room) {
     const t0 = performance.now();
     const tick = (now) => {
       const k = Math.max(0, Math.min(1, (now - t0) / 1600));
-      if (el) el.textContent = fmtKobo(Math.round(prize * (1 - Math.pow(1 - k, 3))));
+      if (el) el.textContent = fmtKobo(k >= 1 ? prize : Math.round(prize * (1 - Math.pow(1 - k, 3)) / 100) * 100);
       if (k < 1 && !done) requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
@@ -1690,19 +1832,7 @@ function celebrateFinish(room) {
     const el = root.querySelector('#celebrate-prize');
     if (el) el.textContent = fmtKobo(prize);
   }
-  if (!reduce) {
-    loadLottie().then((lottie) => {
-      if (!lottie || done) return;
-      try {
-        lottie.loadAnimation({
-          container: root.querySelector('#celebrate-anim'),
-          renderer: 'svg', loop: false, autoplay: true,
-          path: iWon ? '/vendor/win.json' : '/vendor/good-game.json'
-        });
-      } catch (e) { /* static text still shows */ }
-    });
-  }
-  setTimeout(finish, reduce ? 1400 : 2500);
+  setTimeout(finish, reduce ? 1400 : 2800);
 }
 async function shareWinCard(room) {
   const p = profileNow();
@@ -1869,7 +1999,12 @@ function connectWs(code) {
     let msg;
     try { msg = JSON.parse(ev.data); } catch (e) { return; }
     if (msg.type === 'room' && msg.room) onRoomUpdate(msg.room);
-    else if (msg.type === 'error') { toast(msg.message || 'Something went wrong.'); sfx('error'); }
+    else if (msg.type === 'error') {
+      const text = msg.message || 'Something went wrong.';
+      const gameplayError = /match is not running|match is paused|already finished|not your turn|not in your hand|does not match|must pick|pick from the Market|cannot be played|pick the shape/i.test(text);
+      if (gameplayError && state.room && state.room.status === 'finished') return;
+      toast(text); sfx('error');
+    }
     else if (msg.type === 'announce') onAnnounce(msg);
   });
   ws.addEventListener('close', () => {
@@ -1926,6 +2061,7 @@ function onAnnounce(msg) {
 }
 
 function onRoomUpdate(room) {
+  document.body.classList.toggle('finished-game', room.status === 'finished');
   const prev = state.room;
   state.room = room;
   if (room.serverNow) state.serverOffset = room.serverNow - Date.now();
@@ -2325,6 +2461,7 @@ document.addEventListener('click', async (ev) => {
   }
 
   if (action === 'play-card' && state.room) {
+    if (state.room.status === 'finished') return;
     if (Date.now() < suppressCardClick) return;
     playCardById(el, el.dataset.cardId);
     return;
@@ -2339,6 +2476,7 @@ document.addEventListener('click', async (ev) => {
     return;
   }
   if (action === 'draw-card' && state.room) {
+    if (state.room.status === 'finished') return;
     const g = state.room.game || {};
     if (roomPaused()) { toast('Game is paused. Waiting for a player to reconnect.'); return; }
     if (g.currentPlayerId !== state.room.youId) { toast('Wait for your turn to pick from Market.'); return; }
