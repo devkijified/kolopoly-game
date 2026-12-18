@@ -1211,3 +1211,56 @@ body[data-view='lobby'] #toast-root {
 }
 .table-topbar .brand small { display: none; }
 .table-topbar .top-actions { gap: 6px; }
+
+/* Real-life hand swiping: momentum fan, thumb focus, edge cues,
+   flick-up to play with a drop-target glow. */
+.hand-wrap { position: relative; }
+.hand-wrap::before, .hand-wrap::after {
+  content: '';
+  position: absolute; top: 0; bottom: 0; width: 34px;
+  z-index: 60; pointer-events: none;
+  opacity: 0; transition: opacity .25s ease;
+  display: flex; align-items: center;
+  font-family: 'Fredoka', sans-serif; font-size: 26px; font-weight: 700;
+  color: var(--gold); text-shadow: 0 2px 8px rgba(0,0,0,.8);
+}
+.hand-wrap::before {
+  left: -6px; justify-content: flex-start;
+  background: linear-gradient(90deg, rgba(6,27,27,.85), transparent);
+}
+.hand-wrap::after {
+  right: -6px; justify-content: flex-end;
+  background: linear-gradient(270deg, rgba(6,27,27,.85), transparent);
+}
+.hand-wrap.can-left::before { content: '‹'; opacity: 1; }
+.hand-wrap.can-right::after { content: '›'; opacity: 1; }
+.hand-scroll {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x;
+}
+.hand-scroll.fits {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.hand-scroll.fits::-webkit-scrollbar { display: none; }
+.hand-scroll.scrolls {
+  padding-left: 42px;
+  padding-right: 42px;
+  scroll-padding: 0 42px;
+}
+.hand-card.thumb-focus {
+  transform: translateY(calc(var(--arc, 0px) - 15px)) rotate(var(--rot, 0deg)) scale(1.06);
+  z-index: 45 !important;
+}
+.hand-card.thumb-focus .card {
+  box-shadow: 0 0 0 3px rgba(255,184,0,.85), 0 16px 26px rgba(0,0,0,.55);
+}
+.hand-card.flicking {
+  transition: none;
+  z-index: 70 !important;
+  will-change: transform;
+}
+.discard-slot.drop-glow .card {
+  box-shadow: 0 0 0 4px var(--gold), 0 0 34px rgba(255,184,0,.95), 0 14px 24px rgba(0,0,0,.5);
+}

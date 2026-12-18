@@ -919,7 +919,7 @@ function renderTable(room) {
     '<span class="spacer"></span>' +
     '<span class="chip dark">' + hand.length + (hand.length === 1 ? ' card' : ' cards') + '</span>' +
     '</div>' +
-    '<div class="hand-scroll' + (fits ? ' fits' : ' scrolls') + '" id="hand-scroll">' + (handHtml || '<div class="hand-hint">No cards in hand.</div>') + '</div>' +
+    '<div class="hand-wrap" id="hand-wrap"><div class="hand-scroll' + (fits ? ' fits' : ' scrolls') + '" id="hand-scroll">' + (handHtml || '<div class="hand-hint">No cards in hand.</div>') + '</div></div>' +
     (room.status === 'finished' ? '' :
       '<div class="hand-hint">' + (myTurn
         ? (g.pendingPick ? 'Block with a 2, or tap Market to pick.' : 'Tap a glowing card to play it.')
@@ -935,9 +935,120 @@ function renderTable(room) {
   state.knownHandIds = new Set(hand.map((c) => c.id));
   const hs = $('#hand-scroll');
   if (hs && prevScroll !== null) hs.scrollLeft = prevScroll;
+  bindHandGestures();
   updateTimer();
 }
 
+/* Real-life hand: swipe sideways through the fan with momentum, the
+   card under your thumb lifts as you glide, and a playable card can
+   be flicked upward onto the discard pile. Horizontal swiping and
+   vertical flicking never fight: touch-action pan-x gives sideways
+   motion to the scroller, upward motion to the card. */
+let suppressCardClick = 0;
+function playCardById(el, cardId) {
+  const room = state.room;
+  if (!room) return;
+  const g = room.game || {};
+  const card = (g.yourHand || []).find((c) => String(c.id) === String(cardId));
+  if (!card) return;
+  const playable = new Set((g.playableIds || []).map(String));
+  if (g.currentPlayerId !== room.youId) { toast('Wait for your turn.'); return; }
+  if (!playable.has(String(cardId))) {
+    toast(g.pendingPick ? 'That card cannot block. Play a 2 or tap Market.' : 'That card does not match. Match the shape or number, or pick from Market.');
+    sfx('error');
+    return;
+  }
+  if (card.shape === 'whot') { openShapePicker(card.id); return; }
+  sfx('play');
+  flyCard(el, $('.discard-slot'));
+  setTimeout(() => wsSend({ type: 'play', cardId: card.id }), 150);
+}
+function updateHandCues() {
+  const wrap = $('#hand-wrap');
+  const hs = $('#hand-scroll');
+  if (!wrap || !hs) return;
+  const max = hs.scrollWidth - hs.clientWidth;
+  wrap.classList.toggle('can-left', hs.scrollLeft > 8);
+  wrap.classList.toggle('can-right', max > 8 && hs.scrollLeft < max - 8);
+}
+function bindHandGestures() {
+  const hs = $('#hand-scroll');
+  if (!hs) return;
+  updateHandCues();
+  hs.addEventListener('scroll', updateHandCues, { passive: true });
+  let drag = null;
+  const clearFocus = () => {
+    $$('.hand-card.thumb-focus', hs).forEach((c) => c.classList.remove('thumb-focus'));
+  };
+  hs.addEventListener('pointerdown', (ev) => {
+    const cardEl = ev.target.closest('.hand-card');
+    drag = {
+      id: ev.pointerId,
+      cardEl,
+      cardId: cardEl ? cardEl.dataset.cardId : null,
+      playable: !!(cardEl && cardEl.classList.contains('playable')),
+      x0: ev.clientX, y0: ev.clientY, t0: performance.now(),
+      lastY: ev.clientY, lastT: performance.now(), vy: 0,
+      mode: null,
+    };
+  });
+  hs.addEventListener('pointermove', (ev) => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    const dx = ev.clientX - drag.x0;
+    const dy = ev.clientY - drag.y0;
+    const now = performance.now();
+    if (now > drag.lastT) drag.vy = (ev.clientY - drag.lastY) / (now - drag.lastT);
+    drag.lastY = ev.clientY;
+    drag.lastT = now;
+    if (!drag.mode) {
+      if (drag.playable && dy < -14 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+        drag.mode = 'flick';
+        drag.cardEl.classList.add('flicking');
+        const slot = $('.discard-slot');
+        if (slot) slot.classList.add('drop-glow');
+        clearFocus();
+      } else if (Math.abs(dx) > 8 && Math.abs(dx) >= Math.abs(dy)) {
+        drag.mode = 'swipe';
+      }
+    }
+    if (drag.mode === 'flick' && drag.cardEl) {
+      const lift = Math.max(dy, -170);
+      drag.cardEl.style.transform =
+        'translateY(calc(var(--arc, 0px) - 17px + ' + lift + 'px)) rotate(var(--rot, 0deg)) scale(1.07)';
+    } else if (drag.mode === 'swipe' || !drag.mode) {
+      const under = document.elementFromPoint(ev.clientX, ev.clientY);
+      const cardEl = under && under.closest ? under.closest('.hand-card') : null;
+      $$('.hand-card.thumb-focus', hs).forEach((c) => {
+        if (c !== cardEl) c.classList.remove('thumb-focus');
+      });
+      if (cardEl) cardEl.classList.add('thumb-focus');
+    }
+  });
+  const endDrag = (ev, cancelled) => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    const done = drag;
+    drag = null;
+    clearFocus();
+    const slot = $('.discard-slot');
+    if (slot) slot.classList.remove('drop-glow');
+    if (done.mode === 'flick' && done.cardEl) {
+      const dy = ev.clientY - done.y0;
+      const fastFlick = done.vy < -0.5 && dy < -24;
+      done.cardEl.classList.remove('flicking');
+      done.cardEl.style.transform = '';
+      suppressCardClick = Date.now() + 350;
+      if (!cancelled && (dy < -50 || fastFlick)) {
+        playCardById(done.cardEl, done.cardId);
+      }
+      // Released early: the CSS transition springs it back home.
+    } else if (done.mode === 'swipe') {
+      suppressCardClick = Date.now() + 250;
+    }
+    updateHandCues();
+  };
+  hs.addEventListener('pointerup', (ev) => endDrag(ev, false));
+  hs.addEventListener('pointercancel', (ev) => endDrag(ev, true));
+}
 function pauseVoteHtml(room) {
   return '<div class="table-overlay" role="alertdialog" aria-label="Pause request"><div class="overlay-card">' +
     '<h2>Pause the game?</h2>' +
@@ -1626,30 +1737,8 @@ document.addEventListener('click', async (ev) => {
   }
 
   if (action === 'play-card' && state.room) {
-    const g = state.room.game || {};
-    const cardId = el.dataset.cardId;
-    const card = (g.yourHand || []).find((c) => String(c.id) === String(cardId));
-    if (!card) return;
-    const playable = new Set((g.playableIds || []).map(String));
-    if (g.currentPlayerId !== state.room.youId) { toast('Wait for your turn.'); return; }
-    if (!playable.has(String(cardId))) {
-      toast(g.pendingPick ? 'That card cannot block. Play a 2 or tap Market.' : 'That card does not match. Match the shape or number, or pick from Market.');
-      sfx('error');
-      return;
-    }
-    if (card.shape === 'whot') { openShapePicker(card.id); return; }
-    sfx('play');
-    flyCard(el, $('.discard-slot'));
-    setTimeout(() => wsSend({ type: 'play', cardId: card.id }), 150);
-    return;
-  }
-  if (action === 'pick-shape') {
-    const cardId = state.pendingWhotCardId;
-    const shape = el.dataset.shape;
-    closeSheet();
-    sfx('play');
-    if (cardId != null) wsSend({ type: 'play', cardId, calledShape: shape });
-    toast('You called ' + SHAPE_LABEL[shape] + '.');
+    if (Date.now() < suppressCardClick) return;
+    playCardById(el, el.dataset.cardId);
     return;
   }
   if (action === 'draw-card' && state.room) {
