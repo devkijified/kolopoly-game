@@ -177,6 +177,11 @@ function isPlayable(state, card) {
   const top = topCard(state);
   if (!top) return true;
   if (state.calledShape) return card.shape === state.calledShape;
+  // 1 and 8 match each other across every shape, for whoever holds
+  // the turn: the Hold On follow-up, the next player after a draw,
+  // or the player after an 8 Suspension. Pending picks and a called
+  // shape are handled above and still win.
+  if ((top.value === 1 || top.value === 8) && (card.value === 1 || card.value === 8)) return true;
   return card.shape === top.shape || card.value === top.value;
 }
 

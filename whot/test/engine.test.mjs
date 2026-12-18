@@ -709,7 +709,9 @@ test('hold on chain: 8 starter needs eightHoldOn, except in 2 players', () => {
   playCard(three, 'a', eight.id);
   assert.equal(currentPlayerId(three), 'c');
   assert.equal(three.holdOnChain, false);
-  assert.equal(playCard(three, 'c', cOne.id).ok, false);
+  // No chain, but 1 still matches 8 across shapes for whoever holds
+  // the turn, so c can play the 1 Square on the 8 Circle.
+  assert.equal(playCard(three, 'c', cOne.id).ok, true);
 
   // Standard, 2 players: Suspension lands back on a, so a can chain.
   const eight2 = C('circle', 8);
@@ -971,4 +973,97 @@ test('bot against bot: every move is legal until the round ends', () => {
   }
   assert.ok(moves > 0);
   if (state.finished) assert.ok(state.playerIds.includes(state.winnerId));
+});
+
+test('1 and 8 match each other for the next player after a draw on Hold On', () => {
+  const one = C('circle', 1);
+  const eight = C('square', 8);
+  const state = makeState({
+    hands: { a: [one, C('cross', 4)], b: [eight, C('triangle', 6)] },
+    top: C('circle', 7),
+    current: 'a'
+  });
+  assert.equal(playCard(state, 'a', one.id).ok, true);
+  assert.equal(currentPlayerId(state), 'a', 'Hold On keeps the turn');
+  assert.equal(drawCards(state, 'a').ok, true);
+  assert.equal(currentPlayerId(state), 'b', 'draw passes the turn');
+  const playable = playableCards(state, 'b').map((c) => c.id);
+  assert.ok(playable.includes(eight.id), '8 Square is playable on 1 Circle for player b');
+  assert.equal(playCard(state, 'b', eight.id).ok, true);
+  assert.equal(topCard(state).id, eight.id);
+});
+
+test('1 plays on 8 of another shape after a 3-player Suspension', () => {
+  const eight = C('circle', 8);
+  const one = C('square', 1);
+  const state = makeState({
+    hands: {
+      a: [eight, C('cross', 4)],
+      b: [C('triangle', 6), C('star', 3)],
+      c: [one, C('cross', 9)]
+    },
+    top: C('circle', 7),
+    current: 'a'
+  });
+  assert.equal(playCard(state, 'a', eight.id).ok, true);
+  assert.equal(currentPlayerId(state), 'c', 'Suspension skips b');
+  const playable = playableCards(state, 'c').map((c) => c.id);
+  assert.ok(playable.includes(one.id), '1 Square is playable on 8 Circle for player c');
+  assert.equal(playCard(state, 'c', one.id).ok, true);
+  assert.equal(currentPlayerId(state), 'c', 'the played 1 is Hold On, c goes again');
+});
+
+test('8 plays on 1 and 1 plays on 8 across shapes on a plain turn', () => {
+  const eight = C('triangle', 8);
+  let state = makeState({
+    hands: { a: [C('cross', 4)], b: [eight, C('star', 6)] },
+    top: C('circle', 1),
+    current: 'b'
+  });
+  assert.ok(playableCards(state, 'b').some((c) => c.id === eight.id));
+  assert.equal(playCard(state, 'b', eight.id).ok, true);
+
+  const one = C('star', 1);
+  state = makeState({
+    hands: { a: [C('cross', 4)], b: [one, C('square', 6)] },
+    top: C('cross', 8),
+    current: 'b'
+  });
+  assert.ok(playableCards(state, 'b').some((c) => c.id === one.id));
+  assert.equal(playCard(state, 'b', one.id).ok, true);
+});
+
+test('1/8 cross-match never dodges a pending pick or a called shape', () => {
+  const eight = C('square', 8);
+  let state = makeState({
+    hands: { a: [C('cross', 4)], b: [eight, C('triangle', 6)] },
+    top: C('circle', 1),
+    current: 'b',
+    pendingPick: 2,
+    pendingKind: 2
+  });
+  assert.equal(playableCards(state, 'b').length, 0, 'pending Pick Two still blocks the 8');
+  assert.equal(playCard(state, 'b', eight.id).ok, false);
+
+  const one = C('square', 1);
+  state = makeState({
+    hands: { a: [C('cross', 4)], b: [one, C('triangle', 6)] },
+    top: C('whot', 20),
+    current: 'b',
+    calledShape: 'circle'
+  });
+  assert.equal(playableCards(state, 'b').length, 0, 'called shape still binds the 1');
+  assert.equal(playCard(state, 'b', one.id).ok, false);
+});
+
+test('bot can pick a cross-shape 1 or 8 through playableCards', () => {
+  const eight = C('square', 8);
+  const state = makeState({
+    hands: { a: [C('cross', 4)], b: [eight] },
+    top: C('circle', 1),
+    current: 'b'
+  });
+  const move = chooseMove(state, 'b');
+  assert.equal(move.type, 'play');
+  assert.equal(move.cardId, eight.id);
 });
