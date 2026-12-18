@@ -1741,6 +1741,15 @@ document.addEventListener('click', async (ev) => {
     playCardById(el, el.dataset.cardId);
     return;
   }
+  if (action === 'pick-shape') {
+    const cardId = state.pendingWhotCardId;
+    const shape = el.dataset.shape;
+    closeSheet();
+    sfx('play');
+    if (cardId != null) wsSend({ type: 'play', cardId, calledShape: shape });
+    toast('You called ' + SHAPE_LABEL[shape] + '.');
+    return;
+  }
   if (action === 'draw-card' && state.room) {
     const g = state.room.game || {};
     if (roomPaused()) { toast('Game is paused. Waiting for a player to reconnect.'); return; }

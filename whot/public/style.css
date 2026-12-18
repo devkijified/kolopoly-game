@@ -1189,9 +1189,11 @@ body[data-view='table'] .toast {
   white-space: nowrap; max-width: 94vw; overflow: hidden; text-overflow: ellipsis;
   box-shadow: 0 8px 20px rgba(0,0,0,.45);
 }
-/* Table lobby toasts sit below the TABLE CODE card, never over it. */
-body[data-view='lobby'] #toast-root {
-  top: clamp(206px, 27dvh, 236px);
+/* Non-table toasts (landing and table lobby) sit near the bottom,
+   so they never cover the TABLE CODE or Table/Prize cards. */
+body:not([data-view='table']) #toast-root {
+  top: auto;
+  bottom: calc(18px + env(safe-area-inset-bottom));
 }
 /* 8+ card hands: real side padding so the first card never clips,
    and a gentle edge fade that does not eat the card edge. */
