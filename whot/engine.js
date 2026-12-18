@@ -49,13 +49,14 @@ function normalizeRules(input) {
     noPick3: src.noPick3 === true,
     noBlockPick2: src.noBlockPick2 === true,
     eightHoldOn: src.eightHoldOn === true,
-    noWhot20: src.noWhot20 === true
+    noWhot20: src.noWhot20 === true,
+    noReshuffle: src.noReshuffle === true
   };
   let mode = 'standard';
   if (src.mode === 'custom') mode = 'custom';
-  else if (src.mode == null && (toggles.noPick3 || toggles.noBlockPick2 || toggles.eightHoldOn || toggles.noWhot20)) mode = 'custom';
+  else if (src.mode == null && (toggles.noPick3 || toggles.noBlockPick2 || toggles.eightHoldOn || toggles.noWhot20 || toggles.noReshuffle)) mode = 'custom';
   if (mode === 'standard') {
-    return { mode, noPick3: false, noBlockPick2: false, eightHoldOn: false, noWhot20: false };
+    return { mode, noPick3: false, noBlockPick2: false, eightHoldOn: false, noWhot20: false, noReshuffle: false };
   }
   return { mode, ...toggles };
 }
@@ -251,6 +252,12 @@ function countWinner(state) {
   return best ? best.id : null;
 }
 
+function tenderedHandsOf(state) {
+  const hands = {};
+  for (const id of activeIds(state)) hands[id] = (state.hands[id] || []).map(copyCard);
+  return hands;
+}
+
 function finishByCount(state, events) {
   const winnerId = countWinner(state);
   const values = handValuesOf(state);
@@ -259,7 +266,8 @@ function finishByCount(state, events) {
     kind: 'count-finish',
     playerId: winnerId,
     text: 'The Market is finished. Hands are counted.',
-    handValues: values
+    handValues: values,
+    tenderedHands: tenderedHandsOf(state)
   });
   return winnerId;
 }
@@ -267,6 +275,7 @@ function finishByCount(state, events) {
 // Cards the Market can still supply: what is in it, plus the discard
 // pile under the top card, which can be reshuffled back in.
 function marketSupply(state) {
+  if (state.rules && state.rules.noReshuffle) return state.market.length;
   return state.market.length + Math.max(0, state.discard.length - 1);
 }
 
@@ -276,6 +285,7 @@ function drawInto(state, playerId, count, events) {
   let drawn = 0;
   while (drawn < count) {
     if (state.market.length === 0) {
+      if (state.rules && state.rules.noReshuffle) break;
       const top = state.discard.pop();
       const rng = typeof state.rng === 'function' ? state.rng : Math.random;
       state.market = shuffle(state.discard, rng);
@@ -397,6 +407,25 @@ function playCard(state, playerId, cardId, calledShape) {
       advance(state, 2);
     } else if (card.value === 14) {
       const others = activeIds(state).filter((id) => id !== playerId);
+      if (state.rules.noReshuffle) {
+        const draws = [];
+        for (const id of others) {
+          if (state.market.length === 0) break;
+          drawInto(state, id, 1, events);
+          draws.push({ playerId: id, count: 1 });
+        }
+        events.push({
+          kind: 'general-market',
+          playerId,
+          text: 'General Market. Everyone else picks one. Play again.',
+          card: copyCard(card),
+          draws
+        });
+        if (hand.length === 1) events.push({ kind: 'last-card', playerId, text: 'Last Card!' });
+        if (state.market.length === 0) finishByCount(state, events);
+        recordEvents(state, events);
+        return { ok: true, events };
+      }
       if (marketSupply(state) < others.length) {
         if (hand.length === 1) events.push({ kind: 'last-card', playerId, text: 'Last Card!' });
         finishByCount(state, events);
@@ -443,6 +472,28 @@ function drawCards(state, playerId) {
   const events = [];
   state.turnCount++;
   state.holdOnChain = false;
+
+  if (state.rules && state.rules.noReshuffle) {
+    const wasPendingNR = state.pendingPick > 0;
+    const drawnNR = drawInto(state, playerId, Math.min(need, state.market.length), events);
+    state.pendingPick = 0;
+    state.pendingKind = null;
+    if (drawnNR > 0) {
+      events.push({
+        kind: 'draw',
+        playerId,
+        text: wasPendingNR ? 'Picked ' + drawnNR + ' from the Market.' : 'Picked one from the Market.',
+        count: drawnNR
+      });
+    }
+    if (state.market.length === 0) {
+      finishByCount(state, events);
+    } else {
+      advance(state, 1);
+    }
+    recordEvents(state, events);
+    return { ok: true, events, drawn: drawnNR };
+  }
 
   if (marketSupply(state) < need) {
     finishByCount(state, events);
@@ -518,7 +569,8 @@ function publicState(state, viewerId) {
     cardCounts,
     lastCardIds: activeIds(state).filter((id) => (state.hands[id] || []).length === 1),
     eliminated: state.eliminated.slice(),
-    handValues: state.finished ? handValuesOf(state) : null
+    handValues: state.finished ? handValuesOf(state) : null,
+    tenderedHands: state.finished ? tenderedHandsOf(state) : null
   };
 }
 

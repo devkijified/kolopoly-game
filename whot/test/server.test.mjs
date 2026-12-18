@@ -466,3 +466,23 @@ test('pause vote, offline timer freeze, no AFK bot, leaderboard records finish',
   b.close();
   back.close();
 });
+
+test('End at 0 Market rule is stored on custom rooms and forced off in standard', async () => {
+  const custom = await api('POST', '/api/rooms', {
+    name: 'Market Zero', guestId: 'guest-market-zero-1', stakeNaira: 0,
+    maxPlayers: 4, isPrivate: true,
+    rules: { mode: 'custom', noReshuffle: true }
+  });
+  assert.equal(custom.status, 200, JSON.stringify(custom.data));
+  assert.equal(custom.data.room.rules.mode, 'custom');
+  assert.equal(custom.data.room.rules.noReshuffle, true);
+
+  const standard = await api('POST', '/api/rooms', {
+    name: 'Market Standard', guestId: 'guest-market-zero-2', stakeNaira: 0,
+    maxPlayers: 4, isPrivate: true,
+    rules: { mode: 'standard', noReshuffle: true }
+  });
+  assert.equal(standard.status, 200, JSON.stringify(standard.data));
+  assert.equal(standard.data.room.rules.mode, 'standard');
+  assert.equal(standard.data.room.rules.noReshuffle, false);
+});

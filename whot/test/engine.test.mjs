@@ -90,14 +90,14 @@ test('deck is the standard 54 with per-shape counts and 5 whots', () => {
 });
 
 test('normalizeRules: standard forces toggles off, custom keeps them', () => {
-  assert.deepEqual(normalizeRules(null), { mode: 'standard', noPick3: false, noBlockPick2: false, eightHoldOn: false, noWhot20: false });
+  assert.deepEqual(normalizeRules(null), { mode: 'standard', noPick3: false, noBlockPick2: false, eightHoldOn: false, noWhot20: false, noReshuffle: false });
   assert.deepEqual(
     normalizeRules({ mode: 'standard', noPick3: true, noBlockPick2: true, eightHoldOn: true, noWhot20: true }),
-    { mode: 'standard', noPick3: false, noBlockPick2: false, eightHoldOn: false, noWhot20: false }
+    { mode: 'standard', noPick3: false, noBlockPick2: false, eightHoldOn: false, noWhot20: false, noReshuffle: false }
   );
   assert.deepEqual(
     normalizeRules({ mode: 'custom', noPick3: true, eightHoldOn: true }),
-    { mode: 'custom', noPick3: true, noBlockPick2: false, eightHoldOn: true, noWhot20: false }
+    { mode: 'custom', noPick3: true, noBlockPick2: false, eightHoldOn: true, noWhot20: false, noReshuffle: false }
   );
   assert.equal(normalizeRules({ noPick3: true }).mode, 'custom');
   assert.equal(normalizeRules({ noWhot20: true }).mode, 'custom');
@@ -1066,4 +1066,125 @@ test('bot can pick a cross-shape 1 or 8 through playableCards', () => {
   const move = chooseMove(state, 'b');
   assert.equal(move.type, 'play');
   assert.equal(move.cardId, eight.id);
+});
+
+test('End at 0 Market: drawing the last card ends on lowest total, no reshuffle', () => {
+  const last = C('cross', 3);
+  const state = makeState({
+    hands: { a: [C('circle', 4)], b: [C('star', 5), C('whot', 20)] },
+    top: C('circle', 7),
+    current: 'a',
+    market: [last],
+    discardBelow: [C('square', 9), C('triangle', 10)],
+    rules: { mode: 'custom', noReshuffle: true }
+  });
+  const result = drawCards(state, 'a');
+  assert.equal(result.ok, true);
+  assert.equal(result.drawn, 1);
+  assert.equal(state.finished, true);
+  assert.equal(state.finishReason, 'count');
+  assert.equal(state.market.length, 0);
+  assert.equal(state.discard.length, 3, 'discard pile was not reshuffled');
+  assert.ok(!result.events.some((e) => e.kind === 'reshuffle'));
+  // a: 4 + 3 = 7. b: star 5 double = 10, plus Whot 20 = 30.
+  assert.equal(state.winnerId, 'a');
+  const pub = publicState(state, 'b');
+  assert.deepEqual(pub.handValues, { a: 7, b: 30 });
+  assert.equal(pub.tenderedHands.a.length, 2);
+  assert.equal(pub.tenderedHands.b.length, 2);
+  assert.ok(pub.tenderedHands.b.some((c) => c.value === 20));
+});
+
+test('End at 0 Market: Pick Two draw takes what is left, then ends', () => {
+  const state = makeState({
+    hands: { a: [C('circle', 4)], b: [C('square', 6)] },
+    top: C('circle', 2),
+    current: 'b',
+    market: [C('cross', 11)],
+    pendingPick: 2,
+    pendingKind: 2,
+    rules: { mode: 'custom', noReshuffle: true }
+  });
+  const result = drawCards(state, 'b');
+  assert.equal(result.ok, true);
+  assert.equal(result.drawn, 1, 'drew the one card left of the two owed');
+  assert.equal(state.finished, true);
+  assert.equal(state.finishReason, 'count');
+  // a: 4. b: 6 + 11 = 17.
+  assert.equal(state.winnerId, 'a');
+});
+
+test('End at 0 Market: Pick Three empties the Market exactly and ends', () => {
+  const state = makeState({
+    hands: { a: [C('circle', 13)], b: [C('square', 6)] },
+    top: C('circle', 5),
+    current: 'b',
+    market: [C('cross', 3), C('triangle', 3), C('star', 1)],
+    pendingPick: 3,
+    pendingKind: 3,
+    rules: { mode: 'custom', noReshuffle: true }
+  });
+  const result = drawCards(state, 'b');
+  assert.equal(result.drawn, 3);
+  assert.equal(state.finished, true);
+  assert.equal(state.finishReason, 'count');
+  // a: 13. b: 6 + 3 + 3 + star 1 double 2 = 14.
+  assert.equal(state.winnerId, 'a');
+});
+
+test('End at 0 Market: General Market empties the Market and ends', () => {
+  const general = C('circle', 14);
+  const state = makeState({
+    hands: {
+      a: [general, C('circle', 4)],
+      b: [C('square', 6)],
+      c: [C('triangle', 9)]
+    },
+    top: C('circle', 7),
+    current: 'a',
+    market: [C('cross', 3)],
+    rules: { mode: 'custom', noReshuffle: true }
+  });
+  const result = playCard(state, 'a', general.id);
+  assert.equal(result.ok, true);
+  assert.equal(state.finished, true);
+  assert.equal(state.finishReason, 'count');
+  assert.equal(state.market.length, 0);
+  // a: 4. b: 6 + 3 = 9 (drew the last card). c: 9 (nothing left).
+  assert.equal(state.winnerId, 'a');
+  const pub = publicState(state, 'a');
+  assert.deepEqual(pub.handValues, { a: 4, b: 9, c: 9 });
+});
+
+test('End at 0 Market: game continues while cards remain in the Market', () => {
+  const state = makeState({
+    hands: { a: [C('circle', 4)], b: [C('square', 6)] },
+    top: C('circle', 7),
+    current: 'a',
+    market: [C('cross', 3), C('triangle', 3)],
+    rules: { mode: 'custom', noReshuffle: true }
+  });
+  const result = drawCards(state, 'a');
+  assert.equal(result.drawn, 1);
+  assert.equal(state.finished, false);
+  assert.equal(currentPlayerId(state), 'b');
+});
+
+test('Standard mode still reshuffles and forces noReshuffle off', () => {
+  assert.equal(normalizeRules({ mode: 'standard', noReshuffle: true }).noReshuffle, false);
+  assert.equal(normalizeRules({ noReshuffle: true }).mode, 'custom');
+  const state = makeState({
+    hands: { a: [C('circle', 4)], b: [C('square', 6)] },
+    top: C('circle', 7),
+    current: 'a',
+    market: [C('cross', 3)],
+    discardBelow: [C('square', 9), C('triangle', 10), C('star', 4)]
+  });
+  assert.equal(drawCards(state, 'a').drawn, 1);
+  assert.equal(state.finished, false);
+  assert.equal(currentPlayerId(state), 'b');
+  const second = drawCards(state, 'b');
+  assert.equal(second.drawn, 1);
+  assert.equal(state.finished, false, 'reshuffle supplied the draw');
+  assert.ok(second.events.some((e) => e.kind === 'reshuffle'));
 });

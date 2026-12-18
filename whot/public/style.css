@@ -1266,3 +1266,22 @@ body:not([data-view='table']) #toast-root {
 .discard-slot.drop-glow .card {
   box-shadow: 0 0 0 4px var(--gold), 0 0 34px rgba(255,184,0,.95), 0 14px 24px rgba(0,0,0,.5);
 }
+
+/* Market empty finish: ranked tendered hands. */
+.count-title {
+  font-family: 'Fredoka', sans-serif; font-weight: 700;
+  font-size: 19px; margin-top: 8px;
+}
+.count-row.tender-row { display: block; }
+.tender-head {
+  display: flex; justify-content: space-between; gap: 10px;
+}
+.tender-cards {
+  display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px;
+}
+.tender-pill {
+  background: #fffdf7;
+  border: 2px solid var(--ink); border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 12px; font-weight: 700;
+}
