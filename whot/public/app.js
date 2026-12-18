@@ -371,8 +371,89 @@ function muteBtnHtml() {
   const icon = state.soundMode === 'all' ? '🎵' : state.soundMode === 'sfx' ? '🔊' : '🔇';
   return '<button class="icon-btn" data-action="toggle-mute" aria-label="' + label + '. Tap to change." title="' + label + '">' + icon + '</button>';
 }
-function topbarHtml() {
-  return '<div class="topbar">' + brandHtml() + '<div class="top-actions">' + muteBtnHtml() + '</div></div>';
+function topbarHtml(showWinnings) {
+  return '<div class="topbar">' + brandHtml() + '<div class="top-actions">' +
+    (showWinnings === false ? '' : winningsChipHtml()) + muteBtnHtml() + '</div></div>';
+}
+
+/* Header winnings chip: same coin, pill and pop as the Kolopoly
+   landing wallet, copied here. Signed-in accounts only. */
+const WINNINGS_COIN_SVG = '<svg class="winnings-chip-coin" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="#FFD34D" stroke="#101010" stroke-width="2.4"/><circle cx="12" cy="12" r="6.2" fill="none" stroke="#101010" stroke-width="1.7"/><path d="M12 7.2 V16.8 M9.4 9.2 Q12 8.2 14.6 9.2 M9.4 14.8 Q12 15.8 14.6 14.8" fill="none" stroke="#101010" stroke-width="1.6" stroke-linecap="round"/></svg>';
+let winningsChipKobo = null;
+let winningsChipTimer = 0;
+function winningsKoboNow() {
+  if (state.balance && state.balance.balanceKobo != null) return Math.round(Number(state.balance.balanceKobo) || 0);
+  if (state.room && state.room.winningsKobo != null) return Math.round(Number(state.room.winningsKobo) || 0);
+  return 0;
+}
+function fmtWinningsChip(kobo) {
+  const naira = Math.round((Number(kobo) || 0) / 100);
+  if (naira > 999999) return '₦' + String(Math.round(naira / 100000) / 10).replace(/\.0$/, '') + 'M';
+  if (naira > 9999) return '₦' + String(Math.round(naira / 100) / 10).replace(/\.0$/, '') + 'k';
+  return fmtNaira(naira);
+}
+function winningsChipHtml() {
+  if (!state.player) return '';
+  const kobo = winningsKoboNow();
+  return '<button type="button" class="winnings-chip" id="winnings-chip" data-action="winnings-chip" ' +
+    'aria-label="Winnings ' + fmtKobo(kobo) + '">' + WINNINGS_COIN_SVG +
+    '<span class="winnings-chip-amt">' + fmtWinningsChip(kobo) + '</span></button>';
+}
+function spawnWinningsCoins(el) {
+  try {
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  } catch (e) { return; }
+  if (!el || !el.getBoundingClientRect) return;
+  const r = el.getBoundingClientRect();
+  for (let i = 0; i < 4; i++) {
+    const n = document.createElement('div');
+    n.className = 'winnings-coin-burst';
+    n.innerHTML = WINNINGS_COIN_SVG;
+    const dx = (8 + Math.random() * 28) * (i % 2 ? 1 : -1);
+    const dy = 18 + Math.random() * 22;
+    n.style.left = (r.left + r.width / 2 - 7) + 'px';
+    n.style.top = (r.top + r.height - 4) + 'px';
+    n.style.setProperty('--dx', dx + 'px');
+    n.style.setProperty('--dy', dy + 'px');
+    document.body.appendChild(n);
+    setTimeout(() => n.remove(), 750);
+  }
+}
+function paintWinningsChip() {
+  const el = document.getElementById('winnings-chip');
+  if (!state.player) { winningsChipKobo = null; return; }
+  if (!el) return;
+  const next = winningsKoboNow();
+  const prev = winningsChipKobo;
+  const amt = el.querySelector('.winnings-chip-amt');
+  if (!amt) return;
+  el.setAttribute('aria-label', 'Winnings ' + fmtKobo(next));
+  let reduce = false;
+  try { reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) { reduce = false; }
+  if (winningsChipTimer) { cancelAnimationFrame(winningsChipTimer); winningsChipTimer = 0; }
+  if (prev == null || prev === next || reduce) {
+    amt.textContent = fmtWinningsChip(next);
+  } else {
+    el.classList.remove('winnings-chip-pop');
+    void el.offsetWidth;
+    el.classList.add('winnings-chip-pop');
+    if (next > prev) spawnWinningsCoins(el);
+    const dur = 700;
+    const t0 = performance.now();
+    const tick = (now) => {
+      const k = Math.max(0, Math.min(1, (now - t0) / dur));
+      const eased = 1 - Math.pow(1 - k, 3);
+      amt.textContent = fmtWinningsChip(Math.round(prev + (next - prev) * eased));
+      if (k < 1) winningsChipTimer = requestAnimationFrame(tick);
+      else {
+        winningsChipTimer = 0;
+        amt.textContent = fmtWinningsChip(next);
+        el.classList.remove('winnings-chip-pop');
+      }
+    };
+    winningsChipTimer = requestAnimationFrame(tick);
+  }
+  winningsChipKobo = next;
 }
 
 function ruleChipsHtml(rules, small) {
@@ -535,6 +616,7 @@ async function loadBalance() {
   const panel = document.getElementById('winnings-panel');
   if (panel && !state.room) panel.outerHTML = winningsPanelHtml(false);
   else if (state.room && state.room.status === 'finished') render();
+  paintWinningsChip();
 }
 function renderHome() {
   const signedIn = !!state.player;
@@ -581,6 +663,7 @@ function renderHome() {
 
     '<p class="footer-note">Whot by <a href="https://kolopoly.fun">Kolopoly</a>. Free tables are for fun. Staked tables need sign in, and prizes are paid to your verified bank account.</p>' +
     '</div>';
+  paintWinningsChip();
 }
 
 async function loadOpenRooms() {
@@ -834,7 +917,7 @@ function renderRoomLobby(room) {
   if (staked && mySeat && !mySeat.paid) {
     const winnings = room.winningsKobo || 0;
     const stakeKobo = room.stakeNaira * 100;
-    actions += '<div class="panel" style="margin-bottom:12px"><h3>Pay your stake · ' + fmtNaira(room.stakeNaira) + '</h3>';
+    actions += '<div class="panel" id="stake-choice" style="margin-bottom:12px"><h3>Pay your stake · ' + fmtNaira(room.stakeNaira) + '</h3>';
     if (winnings > 0) {
       actions += '<p class="muted" style="margin:6px 0 10px">Winnings: <b>' + fmtKobo(winnings) + '</b>. Choose how to pay. Nothing leaves your winnings until you pick.</p>';
       if (winnings >= stakeKobo) {
@@ -974,8 +1057,9 @@ function renderTable(room) {
   const prevScroll = (() => { const el = $('.hand-scroll'); return el ? el.scrollLeft : null; })();
 
   $('#app').innerHTML = '<div class="table-wrap">' +
-    '<div class="topbar table-topbar">' + brandHtml() +
-    '<div class="top-actions"><span class="chip gold">' + esc(room.code) + '</span>' +
+    '<div class="topbar table-topbar' + (room.status === 'finished' ? ' finished-topbar' : '') + '">' + brandHtml() +
+    '<div class="top-actions">' + (room.status === 'finished' ? winningsChipHtml() : '') +
+    '<span class="chip gold">' + esc(room.code) + '</span>' +
     (room.status === 'playing' && !room.paused
       ? '<button class="btn btn-sm pause-btn" data-action="pause-request" ' + (room.pauseVote ? 'disabled' : '') + '>Pause</button>'
       : '') +
@@ -1183,7 +1267,7 @@ function winOverlayHtml(room) {
   const iWon = room.winnerId && room.winnerId === room.youId;
   const staked = room.stakeNaira > 0;
   const countFinish = g.finishReason === 'count' || g.finishReason === 'market' || (g.handValues && Object.keys(g.handValues).length && g.finishReason !== 'checkup');
-  let html = '<div class="table-overlay" role="dialog" aria-label="Game result"><div class="overlay-card">';
+  let html = '<div class="table-overlay result-overlay" role="dialog" aria-label="Game result"><div class="overlay-card">';
   if (!countFinish) html += '<div class="checkup-word">CHECK UP!</div>';
   html += '<h2 style="margin-top:6px">' + (iWon ? 'You win, ' + esc(room.winnerName || '') + '!' : esc(room.winnerName || 'Winner') + ' wins') + '</h2>';
   if (countFinish) {
@@ -1337,7 +1421,7 @@ function renderAdmin() {
         : '<div class="empty-note">No rooms right now.</div>') +
       '</div></div>';
   }
-  $('#app').innerHTML = '<div class="wrap">' + topbarHtml() + body +
+  $('#app').innerHTML = '<div class="wrap">' + topbarHtml(false) + body +
     '<p class="footer-note"><a href="/" data-action="go-home">Back to Whot</a></p></div>';
 }
 async function loadAdminQueue() {
@@ -1354,6 +1438,7 @@ function render() {
   if (!room) { renderHome(); return; }
   if (room.status === 'lobby' || room.status === 'cancelled') renderRoomLobby(room);
   else renderTable(room);
+  paintWinningsChip();
 }
 
 /* ---------------- Presence and challenges ---------------- */
@@ -1534,6 +1619,7 @@ function onRoomUpdate(room) {
   }
   if (room.status === 'cancelled' && prev && prev.status !== 'cancelled') {
     toast('This table was cancelled.' + (room.stakeNaira ? ' Paid stakes are refunded.' : ''));
+    loadBalance();
   }
   render();
 }
@@ -1706,6 +1792,13 @@ document.addEventListener('click', async (ev) => {
     return;
   }
   if (action === 'close-sheet') { closeSheet(); return; }
+  if (action === 'winnings-chip') {
+    const target = (state.room && state.room.status === 'lobby' && document.getElementById('stake-choice')) ||
+      document.getElementById('winnings-panel') ||
+      document.getElementById('stake-choice');
+    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return;
+  }
   if (action === 'toggle-mute') {
     state.soundMode = state.soundMode === 'all' ? 'sfx' : state.soundMode === 'sfx' ? 'off' : 'all';
     applySoundMode();
@@ -2343,6 +2436,7 @@ async function init() {
   connectPresence();
 }
 
+window.addEventListener('focus', () => { loadBalance(); });
 window.addEventListener('popstate', () => {
   if (state.demo) return;
   if (location.pathname === '/admin') { renderAdmin(); return; }

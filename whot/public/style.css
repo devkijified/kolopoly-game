@@ -124,6 +124,61 @@ p { margin: 0; }
   flex: 0 0 auto;
 }
 .top-actions { display: flex; gap: 8px; align-items: center; }
+/* Header winnings chip, copied from the Kolopoly landing wallet. */
+.winnings-chip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  height: 28px;
+  min-height: 28px;
+  margin: 0;
+  padding: 0 8px 0 5px;
+  border-radius: 999px;
+  cursor: pointer;
+  font: inherit;
+  color: #101010;
+  background: linear-gradient(180deg, #FFD34D 0%, #FFB800 100%);
+  border: 2px solid #101010;
+  box-shadow: 0 2px 0 #101010;
+  -webkit-tap-highlight-color: transparent;
+}
+.winnings-chip:active { transform: translateY(1px); box-shadow: 0 1px 0 #101010; }
+.winnings-chip-coin { width: 16px; height: 16px; flex: none; display: block; }
+.winnings-chip-amt {
+  font-family: 'Fredoka', system-ui, sans-serif;
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+@keyframes winnings-chip-pop {
+  0% { transform: scale(1); }
+  35% { transform: scale(1.12); }
+  100% { transform: scale(1); }
+}
+.winnings-chip-pop { animation: winnings-chip-pop 0.55s ease-out; }
+.winnings-coin-burst {
+  position: fixed;
+  z-index: 95;
+  width: 14px;
+  height: 14px;
+  pointer-events: none;
+  animation: winnings-coin-fly 0.7s ease-out forwards;
+}
+.winnings-coin-burst .winnings-chip-coin { width: 14px; height: 14px; }
+@keyframes winnings-coin-fly {
+  0% { opacity: 1; transform: translate(0, 0) scale(1) rotate(0deg); }
+  100% { opacity: 0; transform: translate(var(--dx), var(--dy)) scale(0.4) rotate(80deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .winnings-chip-pop,
+  .winnings-coin-burst { animation: none; }
+}
+.topbar .brand { flex: none; }
+.top-actions { flex: none; }
 .icon-btn {
   width: 42px; height: 42px;
   border: 3px solid var(--ink);
@@ -997,6 +1052,10 @@ input::placeholder { color: #9db0a8; font-weight: 400; }
   animation: sheet-up .28s cubic-bezier(.2,.9,.3,1.15);
 }
 .overlay-card h2 { font-size: 30px; font-weight: 700; line-height: 1.12; }
+/* Finish screen: header chip stays visible and tappable above the result. */
+.finished-topbar { position: relative; z-index: 56; }
+.result-overlay { align-items: flex-start; padding-top: 76px; }
+.result-overlay .overlay-card { max-height: calc(100dvh - 92px); }
 .checkup-word {
   font-family: 'Fredoka', sans-serif; font-weight: 700;
   font-size: clamp(38px, 11vw, 50px);

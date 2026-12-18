@@ -769,3 +769,36 @@ test('split fixes: mismatch returns winnings, pay full releases, expiry frees', 
   bal = await api('GET', '/api/balance', null, winner.token);
   assert.equal(bal.data.balanceKobo, 18000, 'expiry released the winnings');
 });
+
+test('header winnings chip: signed-in only, value follows stake payment', async () => {
+  const appRes = await fetch(BASE + '/app.js');
+  const appJs = await appRes.text();
+  assert.match(appJs, /function winningsChipHtml\(\) \{\s*if \(!state\.player\) return '';/,
+    'chip hidden for guests and signed-out players');
+  assert.match(appJs, /\(showWinnings === false \? '' : winningsChipHtml\(\)\) \+ muteBtnHtml\(\)/,
+    'chip sits before the mute button');
+  assert.match(appJs, /room\.status === 'finished' \? winningsChipHtml\(\) : ''/,
+    'chip on the finish screen, hidden during live play');
+  assert.match(appJs, /aria-label="Winnings ' \+ fmtKobo\(kobo\)/);
+  assert.match(appJs, /naira > 9999/);
+  const guestBal = await api('GET', '/api/balance');
+  assert.equal(guestBal.status, 401, 'no balance for guests');
+  const host = await signIn('Chip Host');
+  const guest = await signIn('Chip Guest');
+  let bal = await api('GET', '/api/balance', null, host.token);
+  assert.equal(bal.data.balanceKobo, 0, 'signed in with empty balance shows zero');
+  const { winner } = await playStakedToFinish(host, guest, 100);
+  bal = await api('GET', '/api/balance', null, winner.token);
+  assert.equal(bal.data.balanceKobo, 18000, 'chip value after the win');
+  const t = await api('POST', '/api/rooms', {
+    name: winner.name, stakeNaira: 100, maxPlayers: 2, isPrivate: true, rules: { mode: 'standard' }
+  }, winner.token);
+  assert.equal(t.data.room.winningsKobo, 18000, 'lobby room carries the chip value');
+  const pay = await api('POST', '/api/payments/initialize',
+    { code: t.data.room.code, useBalance: true }, winner.token);
+  assert.equal(pay.status, 200, JSON.stringify(pay.data));
+  assert.equal(pay.data.balanceKobo, 8000, 'chip value after paying the stake from winnings');
+  assert.equal(pay.data.room.winningsKobo, 8000);
+  bal = await api('GET', '/api/balance', null, winner.token);
+  assert.equal(bal.data.balanceKobo, 8000);
+});
