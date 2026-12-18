@@ -30,6 +30,12 @@ journal.
 apps would otherwise share `payments.json` and `payouts.json` and
 overwrite each other's money records.
 
+Winnings balances and their ledger live in `balances.json` in the same
+data directory. It is player money: back it up with `payouts.json` and
+`payments.json`, and never run a second Whot process against the same
+data directory. Test payment mode writes `balances-test.json` instead,
+so test prizes can never land in a real balance.
+
 ## 1. Service
 
 Run it as a new systemd unit. Point one `EnvironmentFile` at the
