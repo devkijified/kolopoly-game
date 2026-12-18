@@ -775,9 +775,9 @@ test('header winnings chip: signed-in only, value follows stake payment', async 
   const appJs = await appRes.text();
   assert.match(appJs, /function winningsChipHtml\(\) \{\s*if \(!state\.player\) return '';/,
     'chip hidden for guests and signed-out players');
-  assert.match(appJs, /\(showWinnings === false \? '' : winningsChipHtml\(\)\) \+ muteBtnHtml\(\)/,
+  assert.match(appJs, /\(showWinnings === false \? '' : streakChipHtml\(\) \+ winningsChipHtml\(\)\) \+ muteBtnHtml\(\)/,
     'chip sits before the mute button');
-  assert.match(appJs, /room\.status === 'finished' \? winningsChipHtml\(\) : ''/,
+  assert.match(appJs, /room\.status === 'finished' \? streakChipHtml\(\) \+ winningsChipHtml\(\) : ''/,
     'chip on the finish screen, hidden during live play');
   assert.match(appJs, /aria-label="Winnings ' \+ fmtKobo\(kobo\)/);
   assert.match(appJs, /naira > 9999/);
@@ -818,4 +818,163 @@ test('link preview: og tags and image are served', async () => {
   assert.ok(buf.length > 20000 && buf.length < 300000, 'preview image is a real, light jpeg: ' + buf.length);
   assert.equal(buf[0], 0xff);
   assert.equal(buf[1], 0xd8);
+});
+
+function lagosDayTest(offsetDays) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Lagos', year: 'numeric', month: '2-digit', day: '2-digit'
+  }).formatToParts(new Date());
+  const get = (t) => Number(parts.find((x) => x.type === t).value);
+  const d = new Date(Date.UTC(get('year'), get('month') - 1, get('day')) + (offsetDays || 0) * 86400000);
+  const pad = (x) => String(x).padStart(2, '0');
+  return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate());
+}
+async function playFreeBotGame(user) {
+  const created = await api('POST', '/api/rooms', {
+    name: user.name, stakeNaira: 0, maxPlayers: 2, isPrivate: true, rules: { mode: 'standard' }
+  }, user.token);
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  const code = created.data.room.code;
+  const c = new Client();
+  await c.connect({ code, token: user.token, name: user.name });
+  c.send({ type: 'add_bot' });
+  await c.waitRoom((r) => r.players.length === 2);
+  c.send({ type: 'start' });
+  await c.waitRoom((r) => r.status === 'playing');
+  let guard = 0;
+  while (c.room.status === 'playing' && guard < 800) {
+    guard += 1;
+    if (c.room.game.currentPlayerId !== user.id) {
+      const count = c.rooms.length;
+      await c.waitFor((m) => m.type === 'room' && c.rooms.length > count, 8000).catch(() => {});
+      continue;
+    }
+    const view = c.room;
+    const count = c.rooms.length;
+    if (view.game.playableIds.length) {
+      const card = view.game.yourHand.find((x) => x.id === view.game.playableIds[0]);
+      c.send({ type: 'play', cardId: card.id, calledShape: card.shape === 'whot' ? 'circle' : undefined });
+    } else c.send({ type: 'draw' });
+    await c.waitFor((m) => m.type === 'room' && c.rooms.length > count, 8000);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(c.room.status, 'finished', 'free bot game finished');
+  const won = c.room.winnerId === user.id;
+  c.close();
+  return { won, code };
+}
+
+test('streaks: Lagos day boundary, shield, reset, badges once', async () => {
+  const user = await signIn('Streak User');
+  let set = await api('POST', '/api/test/payment', {
+    action: 'profile-set',
+    fields: { dayStreak: 2, lastDay: lagosDayTest(-1), shield: false, badges: [] }
+  }, user.token);
+  assert.equal(set.status, 200, JSON.stringify(set.data));
+  await playFreeBotGame(user);
+  let prof = (await api('GET', '/api/profile', null, user.token)).data.profile;
+  assert.equal(prof.dayStreak, 3, 'yesterday plus today is a 3 day streak');
+  assert.equal(prof.todayCounted, true);
+  assert.equal(prof.badges.filter((b) => b.id === 'streak-3').length, 1, 'milestone badge awarded');
+  await playFreeBotGame(user);
+  prof = (await api('GET', '/api/profile', null, user.token)).data.profile;
+  assert.equal(prof.dayStreak, 3, 'second game same Lagos day does not double count');
+  assert.equal(prof.badges.filter((b) => b.id === 'streak-3').length, 1, 'badge awarded once only');
+  // One missed day, shield saves it.
+  await api('POST', '/api/test/payment', {
+    action: 'profile-set',
+    fields: { dayStreak: 6, lastDay: lagosDayTest(-2), shield: true }
+  }, user.token);
+  await playFreeBotGame(user);
+  prof = (await api('GET', '/api/profile', null, user.token)).data.profile;
+  assert.equal(prof.dayStreak, 7, 'shield saved the missed day');
+  assert.equal(prof.shield, true, '7 day streak grants a fresh shield');
+  // Missed days with no shield reset.
+  await api('POST', '/api/test/payment', {
+    action: 'profile-set',
+    fields: { dayStreak: 9, lastDay: lagosDayTest(-4), shield: false }
+  }, user.token);
+  await playFreeBotGame(user);
+  prof = (await api('GET', '/api/profile', null, user.token)).data.profile;
+  assert.equal(prof.dayStreak, 1, 'missed days reset the streak');
+});
+
+test('guest profile merges into account taking the higher', async () => {
+  const user = await signIn('Merge User');
+  await api('POST', '/api/test/payment', {
+    action: 'profile-set', fields: { dayStreak: 2, winStreak: 1, wins: 3, games: 9 }
+  }, user.token);
+  const merged = await api('POST', '/api/profile/merge', {
+    guest: { dayStreak: 5, winStreak: 4, wins: 2, games: 20, lastDay: lagosDayTest(0), badges: ['first-win', 'not-a-badge'] }
+  }, user.token);
+  assert.equal(merged.status, 200, JSON.stringify(merged.data));
+  assert.equal(merged.data.profile.dayStreak, 5);
+  assert.equal(merged.data.profile.winStreak, 4);
+  assert.equal(merged.data.profile.wins, 3, 'higher wins kept');
+  assert.equal(merged.data.profile.games, 20);
+  assert.ok(merged.data.profile.badges.some((b) => b.id === 'first-win'));
+  assert.ok(!merged.data.profile.badges.some((b) => b.id === 'not-a-badge'));
+});
+
+test('weekly leaderboard resets and challenge completes', async () => {
+  const user = await signIn('Weekly User');
+  await api('POST', '/api/test/payment', {
+    action: 'profile-set',
+    fields: { weekly: { weekKey: '2000-01-03', wins: 99, games: 99 } }
+  }, user.token);
+  let week = await api('GET', '/api/leaderboard?tab=week');
+  assert.ok(!week.data.players.some((p) => p.id === user.id && p.wins === 99),
+    'last week rows do not show this week');
+  const before = (await api('GET', '/api/profile', null, user.token)).data.profile;
+  // Force the challenge one step from done, then finish a game that
+  // satisfies win/play style challenges; for pick-3 and finish-1-8 the
+  // progress was already seeded by the hook below.
+  await api('POST', '/api/test/payment', {
+    action: 'profile-set',
+    fields: {
+      challenge: {
+        day: lagosDayTest(0), id: before.challenge.id,
+        progress: before.challenge.target - 1, done: false
+      }
+    }
+  }, user.token);
+  let done = false;
+  for (let i = 0; i < 6 && !done; i += 1) {
+    await playFreeBotGame(user);
+    const prof = (await api('GET', '/api/profile', null, user.token)).data.profile;
+    done = prof.challenge.done;
+    if (!done) {
+      await api('POST', '/api/test/payment', {
+        action: 'profile-set',
+        fields: { challenge: { day: lagosDayTest(0), id: prof.challenge.id, progress: prof.challenge.target - 1, done: false } }
+      }, user.token);
+    }
+  }
+  assert.ok(done, 'daily challenge completed and badge path ran');
+  week = await api('GET', '/api/leaderboard?tab=week');
+  const row = week.data.players.find((p) => p.id === user.id);
+  assert.ok(row && row.games >= 1 && row.wins < 99, 'this week row counts fresh games only');
+});
+
+test('health counts live games and lobbies', async () => {
+  const user = await signIn('Health User');
+  const beforeHealth = (await api('GET', '/api/health')).data;
+  assert.equal(typeof beforeHealth.liveGames, 'number');
+  assert.equal(typeof beforeHealth.lobbies, 'number');
+  const created = await api('POST', '/api/rooms', {
+    name: user.name, stakeNaira: 0, maxPlayers: 2, isPrivate: true, rules: { mode: 'standard' }
+  }, user.token);
+  assert.equal(created.status, 200);
+  const lobbyHealth = (await api('GET', '/api/health')).data;
+  assert.equal(lobbyHealth.lobbies, beforeHealth.lobbies + 1, 'new lobby counted');
+  const c = new Client();
+  await c.connect({ code: created.data.room.code, token: user.token, name: user.name });
+  c.send({ type: 'add_bot' });
+  await c.waitRoom((r) => r.players.length === 2);
+  c.send({ type: 'start' });
+  await c.waitRoom((r) => r.status === 'playing');
+  const liveHealth = (await api('GET', '/api/health')).data;
+  assert.equal(liveHealth.liveGames, beforeHealth.liveGames + 1, 'live game counted');
+  assert.equal(liveHealth.lobbies, beforeHealth.lobbies, 'lobby no longer waiting');
+  c.close();
 });

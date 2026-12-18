@@ -97,6 +97,10 @@ const state = {
   presenceTimer: null,
   leaderboard: [],
   leaderboardLoaded: false,
+  leaderboardTab: 'all',
+  weeklyLeaderboard: [],
+  weeklyLoaded: false,
+  profile: null,
   incomingChallenge: null,
   wsQueue: [],
   adminToken: '',
@@ -373,7 +377,7 @@ function muteBtnHtml() {
 }
 function topbarHtml(showWinnings) {
   return '<div class="topbar">' + brandHtml() + '<div class="top-actions">' +
-    (showWinnings === false ? '' : winningsChipHtml()) + muteBtnHtml() + '</div></div>';
+    (showWinnings === false ? '' : streakChipHtml() + winningsChipHtml()) + muteBtnHtml() + '</div></div>';
 }
 
 /* Header winnings chip: same coin, pill and pop as the Kolopoly
@@ -523,14 +527,20 @@ function onlinePanelHtml() {
   return '<div class="panel" id="online-panel"><h2>Online now</h2><div style="margin-top:10px">' + rows + '</div></div>';
 }
 function leaderboardPanelHtml() {
+  const tab = state.leaderboardTab === 'week' ? 'week' : 'all';
+  const rowsData = tab === 'week' ? state.weeklyLeaderboard : state.leaderboard;
+  const loaded = tab === 'week' ? state.weeklyLoaded : state.leaderboardLoaded;
   let body;
-  if (!state.leaderboardLoaded) {
+  if (!loaded) {
     body = '<div class="empty-note">Loading leaderboard...</div>';
-  } else if (!state.leaderboard.length) {
-    body = '<div class="empty-note">No games recorded yet. Finish a match and your name lands here.</div>';
+  } else if (!rowsData.length) {
+    body = '<div class="empty-note">' + (tab === 'week'
+      ? 'No games this week yet. Finish a match and lead the week.'
+      : 'No games recorded yet. Finish a match and your name lands here.') + '</div>';
   } else {
-    body = state.leaderboard.map((r, i) =>
-      '<div class="player-row"><span class="rank-dot">' + (i + 1) + '</span>' +
+    body = rowsData.map((r, i) =>
+      '<div class="player-row"><span class="rank-dot' + (i < 3 ? ' medal-' + (i + 1) : '') + '">' +
+      (i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : (i + 1)) + '</span>' +
       '<span class="grow"><span class="p-name">' + esc(r.name) + '</span>' +
       '<span class="p-meta" style="display:block">' + esc(r.wins) + (r.wins === 1 ? ' win' : ' wins') +
       ' · ' + esc(r.games) + (r.games === 1 ? ' game' : ' games') +
@@ -539,7 +549,10 @@ function leaderboardPanelHtml() {
       (r.wonKobo > 0 ? '<span class="stake-pill money">' + fmtKobo(r.wonKobo) + '</span>' : '') +
       '</div>').join('');
   }
-  return '<div class="panel" id="leaderboard-panel"><h2>Leaderboard</h2><div style="margin-top:10px">' + body + '</div></div>';
+  return '<div class="panel" id="leaderboard-panel"><div class="row-flex"><h2 class="grow" style="margin:0">Leaderboard</h2>' +
+    '<div class="tab-row"><button type="button" class="tab-btn' + (tab === 'all' ? ' on' : '') + '" data-action="leaderboard-tab" data-tab="all">All time</button>' +
+    '<button type="button" class="tab-btn' + (tab === 'week' ? ' on' : '') + '" data-action="leaderboard-tab" data-tab="week">This week</button></div></div>' +
+    '<div style="margin-top:10px">' + body + '</div></div>';
 }
 function howtoPanelHtml() {
   const open = state.howtoOpen;
@@ -638,12 +651,13 @@ function renderHome() {
 
     '<div class="signin-row">' +
     (signedIn
-      ? '<span class="avatar-dot">' + esc(initials(state.player.name)) + '</span><span class="grow">Signed in as <b>' + esc(state.player.name) + '</b><br><span class="small">' + esc(state.player.email) + '</span></span>' +
+      ? '<button type="button" class="profile-open" data-action="open-profile" aria-label="Open your profile"><span class="avatar-dot">' + esc(initials(state.player.name)) + '</span><span class="grow">Signed in as <b>' + esc(state.player.name) + '</b><br><span class="small">' + esc(state.player.email) + '</span></span></button>' +
         '<button class="btn btn-sm" data-action="sign-out">Sign out</button>'
       : '<span class="grow">Play free as a guest, or <b>sign in</b> to play for stakes and collect prizes. Same account as Kolopoly.</span>' +
         '<button class="btn btn-sm btn-gold" data-action="open-auth">Sign in</button>') +
     '</div>' +
 
+    streakPanelsHtml() +
     (signedIn ? winningsPanelHtml(false) : '') +
     '<div class="panel"><h2>Start a table</h2>' +
     '<label class="field"><span>Your name</span>' +
@@ -702,6 +716,11 @@ async function loadLeaderboard() {
   try {
     const data = await api('/api/leaderboard');
     state.leaderboard = data.players || [];
+    try {
+      const weekly = await api('/api/leaderboard?tab=week');
+      state.weeklyLeaderboard = weekly.players || [];
+    } catch (e) { state.weeklyLeaderboard = []; }
+    state.weeklyLoaded = true;
   } catch (e) {
     state.leaderboard = [];
   }
@@ -976,12 +995,13 @@ function oppHtml(p, room) {
   if (p.isBot) badges.push('<span class="badge bot">Bot</span>');
   if (!p.connected && !p.isBot && !justJoined(p)) badges.push('<span class="badge off">Offline</span>');
   if (p.eliminated) badges.push('<span class="badge off">Out</span>');
+  if (p.winStreak >= 3) badges.push('<span class="badge flame">🔥' + esc(p.winStreak) + '</span>');
   const fan = p.eliminated ? '' :
     '<div class="opp-fan">' + cardBackHtml() + cardBackHtml() + cardBackHtml() +
     '<span class="opp-count" aria-label="' + p.cardCount + ' cards">' + esc(p.cardCount) + '</span></div>';
   return '<div class="opp' + (p.isTurn ? ' is-turn' : '') + (p.eliminated ? ' eliminated' : '') + '">' +
     fan +
-    '<div class="opp-name">' + esc(p.name) + '</div>' +
+    '<div class="opp-name">' + (p.topBadge ? esc(p.topBadge.icon) + ' ' : '') + esc(p.name) + '</div>' +
     '<div class="opp-badges">' + badges.join('') + '</div></div>';
 }
 
@@ -1058,7 +1078,7 @@ function renderTable(room) {
 
   $('#app').innerHTML = '<div class="table-wrap">' +
     '<div class="topbar table-topbar' + (room.status === 'finished' ? ' finished-topbar' : '') + '">' + brandHtml() +
-    '<div class="top-actions">' + (room.status === 'finished' ? winningsChipHtml() : '') +
+    '<div class="top-actions">' + (room.status === 'finished' ? streakChipHtml() + winningsChipHtml() : '') +
     '<span class="chip gold">' + esc(room.code) + '</span>' +
     (room.status === 'playing' && !room.paused
       ? '<button class="btn btn-sm pause-btn" data-action="pause-request" ' + (room.pauseVote ? 'disabled' : '') + '>Pause</button>'
@@ -1088,7 +1108,9 @@ function renderTable(room) {
 
     '<div class="hand-zone">' +
     '<div class="you-row"><span class="avatar-dot">' + esc(initials(mySeat ? mySeat.name : state.name)) + '</span>' +
-    '<span class="you-name">' + esc(mySeat ? mySeat.name : state.name) + ' (you)</span>' +
+    '<span class="you-name">' + (mySeat && mySeat.topBadge ? esc(mySeat.topBadge.icon) + ' ' : '') +
+    esc(mySeat ? mySeat.name : state.name) + ' (you)' +
+    (mySeat && mySeat.winStreak >= 3 ? ' <span class="badge flame">🔥' + esc(mySeat.winStreak) + '</span>' : '') + '</span>' +
     (mySeat && mySeat.lastCard ? '<span class="badge last">Last Card!</span>' : '') +
     '<span class="spacer"></span>' +
     '<span class="chip dark">' + hand.length + (hand.length === 1 ? ' card' : ' cards') + '</span>' +
@@ -1308,9 +1330,12 @@ function winOverlayHtml(room) {
   }
 
   html += '<div class="btn-stack" style="margin-top:16px">';
+  if (iWon) {
+    html += '<button class="btn btn-green btn-big btn-block" data-action="share-win">Share your win</button>';
+  }
   if (isHost(room)) {
     html += '<button class="btn btn-gold btn-big btn-block" data-action="rematch">' +
-      (staked ? 'Rematch, same stake' : 'Play again') + '</button>';
+      (staked ? 'Rematch, same stake' : 'Rematch') + '</button>';
   } else {
     html += '<p class="muted small">The host can start a rematch. You will go back to the table lobby.</p>';
   }
@@ -1428,6 +1453,318 @@ async function loadAdminQueue() {
   const data = await api('/api/admin/queue', { admin: true });
   state.adminData = data;
   renderAdmin();
+}
+
+/* ---------------- Streaks, badges, challenge, celebration ---------------- */
+const BADGE_DEFS_CLIENT = [
+  { id: 'first-win', name: 'First win', icon: '🏆' },
+  { id: 'wins-5', name: '5 wins', icon: '⭐' },
+  { id: 'wins-25', name: '25 wins', icon: '🌟' },
+  { id: 'wins-100', name: '100 wins', icon: '👑' },
+  { id: 'last-card-king', name: 'Last card king', icon: '🃏' },
+  { id: 'comeback', name: 'Comeback', icon: '🔥' },
+  { id: 'market-sweeper', name: 'Market sweeper', icon: '🧹' },
+  { id: 'streak-3', name: '3 day streak', icon: '🔥' },
+  { id: 'streak-7', name: '7 day streak', icon: '🔥' },
+  { id: 'streak-14', name: '14 day streak', icon: '🔥' },
+  { id: 'streak-30', name: '30 day streak', icon: '🔥' },
+  { id: 'streak-100', name: '100 day streak', icon: '🔥' },
+  { id: 'challenge', name: 'Daily challenge', icon: '🎯' }
+];
+const CHALLENGES_CLIENT = [
+  { id: 'win-1', text: 'Win a game', target: 1 },
+  { id: 'pick-3', text: 'Play a Pick 3', target: 1 },
+  { id: 'finish-1-8', text: 'Finish with a 1 or 8', target: 1 },
+  { id: 'play-3', text: 'Play 3 games', target: 3 }
+];
+function lagosDayClient(ts) {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Lagos', year: 'numeric', month: '2-digit', day: '2-digit'
+    }).formatToParts(new Date(ts || Date.now()));
+    const get = (t) => parts.find((x) => x.type === t).value;
+    return get('year') + '-' + get('month') + '-' + get('day');
+  } catch (e) { return new Date(ts || Date.now()).toISOString().slice(0, 10); }
+}
+function dayNumClient(day) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(day || ''));
+  return m ? Math.round(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / 86400000) : null;
+}
+function guestProfile() {
+  try {
+    const raw = JSON.parse(store.get('whot_guest_profile') || 'null');
+    if (raw && typeof raw === 'object') return raw;
+  } catch (e) { /* fresh below */ }
+  return { dayStreak: 0, lastDay: null, shield: false, winStreak: 0, wins: 0, games: 0, badges: [], challenge: null, countedGames: [] };
+}
+function saveGuestProfile(p) { store.set('whot_guest_profile', JSON.stringify(p)); }
+function profileNow() {
+  if (state.player && state.profile) return state.profile;
+  const g = guestProfile();
+  const today = lagosDayClient();
+  const ch = CHALLENGES_CLIENT[Math.abs(dayNumClient(today) || 0) % CHALLENGES_CLIENT.length];
+  const mine = g.challenge && g.challenge.day === today ? g.challenge : { progress: 0, done: false };
+  const badges = (g.badges || []).map((id) => BADGE_DEFS_CLIENT.find((d) => d.id === id)).filter(Boolean);
+  return {
+    dayStreak: g.dayStreak || 0, lastDay: g.lastDay, shield: !!g.shield,
+    todayCounted: g.lastDay === today, winStreak: g.winStreak || 0,
+    wins: g.wins || 0, games: g.games || 0, badges,
+    badgeDefs: BADGE_DEFS_CLIENT,
+    topBadge: badges.length ? badges[badges.length - 1] : null,
+    challenge: { id: ch.id, text: ch.text, target: ch.target, progress: Math.min(mine.progress || 0, ch.target), done: !!mine.done },
+    returning: !!(g.lastDay && dayNumClient(today) - dayNumClient(g.lastDay) >= 2)
+  };
+}
+function recordGuestFinish(room) {
+  if (state.player || !room || !room.gameKey) return;
+  const g = guestProfile();
+  if ((g.countedGames || []).includes(room.gameKey)) return;
+  g.countedGames = (g.countedGames || []).concat(room.gameKey).slice(-50);
+  const today = lagosDayClient();
+  const won = room.winnerId === room.youId;
+  if (g.lastDay !== today) {
+    const diff = g.lastDay ? dayNumClient(today) - dayNumClient(g.lastDay) : null;
+    if (diff === 1) g.dayStreak += 1;
+    else if (diff === 2 && g.shield) { g.shield = false; g.dayStreak += 1; }
+    else g.dayStreak = 1;
+    g.lastDay = today;
+    if ([3, 7, 14, 30, 100].includes(g.dayStreak) && !g.badges.includes('streak-' + g.dayStreak)) {
+      g.badges.push('streak-' + g.dayStreak);
+    }
+    if (g.dayStreak % 7 === 0) g.shield = true;
+  }
+  g.games += 1;
+  if (won) {
+    g.wins += 1;
+    g.winStreak += 1;
+    if (!g.badges.includes('first-win')) g.badges.push('first-win');
+    if (g.wins >= 5 && !g.badges.includes('wins-5')) g.badges.push('wins-5');
+    if (g.wins >= 25 && !g.badges.includes('wins-25')) g.badges.push('wins-25');
+    if (g.wins >= 100 && !g.badges.includes('wins-100')) g.badges.push('wins-100');
+  } else g.winStreak = 0;
+  const ch = CHALLENGES_CLIENT[Math.abs(dayNumClient(today) || 0) % CHALLENGES_CLIENT.length];
+  if (!g.challenge || g.challenge.day !== today) g.challenge = { day: today, id: ch.id, progress: 0, done: false };
+  if (!g.challenge.done) {
+    if ((ch.id === 'win-1' && won) || ch.id === 'play-3') g.challenge.progress += 1;
+    if (g.challenge.progress >= ch.target) {
+      g.challenge.done = true;
+      if (!g.badges.includes('challenge')) g.badges.push('challenge');
+    }
+  }
+  saveGuestProfile(g);
+}
+async function loadProfile() {
+  if (!state.player || state.demo) return;
+  try {
+    const data = await api('/api/profile');
+    state.profile = data.profile;
+    if (!state.room && !state.demo) renderHome();
+    else if (state.room && state.room.status === 'finished') render();
+    const m = state.profile && state.profile.lastMilestone;
+    if (m && m.day === lagosDayClient() && store.get('whot_milestone_shown') !== m.day + ':' + m.days) {
+      store.set('whot_milestone_shown', m.day + ':' + m.days);
+      toast('🔥 ' + m.days + ' day streak. Badge unlocked.');
+    }
+  } catch (e) { /* profile can wait */ }
+}
+async function mergeGuestProfile() {
+  const g = guestProfile();
+  if (!g.games && !g.dayStreak) { loadProfile(); return; }
+  try {
+    const data = await api('/api/profile/merge', { body: { guest: g } });
+    state.profile = data.profile;
+    if (!state.room) renderHome();
+  } catch (e) { loadProfile(); }
+}
+function streakChipHtml() {
+  const p = profileNow();
+  if (!p.dayStreak) return '';
+  return '<button type="button" class="streak-chip" data-action="open-profile" aria-label="Day streak ' +
+    esc(p.dayStreak) + '">🔥<span class="streak-num">' + esc(p.dayStreak) + '</span>' +
+    '<span class="streak-word">day streak</span></button>';
+}
+function streakPanelsHtml() {
+  const p = profileNow();
+  let html = '';
+  const today = lagosDayClient();
+  if (p.returning && store.get('whot_welcome_seen') !== today) {
+    html += '<div class="panel welcome-card"><h2>Welcome back</h2>' +
+      '<p class="muted" style="margin-top:6px">' +
+      (p.dayStreak ? 'Your 🔥 ' + esc(p.dayStreak) + ' day streak is waiting. ' : '') +
+      'Today: ' + esc(p.challenge.text) + '.</p>' +
+      '<button class="btn btn-sm btn-gold" data-action="dismiss-welcome" style="margin-top:10px">Let us play</button></div>';
+  }
+  html += '<div class="panel" id="streak-panel"><div class="row-flex"><h2 class="grow" style="margin:0">🔥 ' +
+    esc(p.dayStreak) + ' day streak</h2>' +
+    (p.winStreak > 1 ? '<span class="chip gold">' + esc(p.winStreak) + ' win streak</span>' : '') +
+    '<button class="btn btn-sm" data-action="open-profile">Badges</button></div>';
+  if (!p.todayCounted && p.dayStreak > 0) {
+    html += '<p class="muted" style="margin-top:8px">Play a game today to keep your 🔥 ' + esc(p.dayStreak) + ' day streak</p>';
+  } else if (p.todayCounted) {
+    html += '<p class="muted" style="margin-top:8px">Today is counted. Come back tomorrow to grow it.' +
+      (p.shield ? ' Streak shield ready 🛡️' : '') + '</p>';
+  } else {
+    html += '<p class="muted" style="margin-top:8px">Finish a game today to start your streak.</p>';
+  }
+  const pct = Math.round(100 * (p.challenge.progress || 0) / Math.max(1, p.challenge.target));
+  html += '<div class="challenge-box"><div class="row-flex"><b class="grow">🎯 Daily challenge</b>' +
+    '<span class="chip' + (p.challenge.done ? ' green' : '') + '">' +
+    (p.challenge.done ? 'Done ✓' : esc(p.challenge.progress) + ' of ' + esc(p.challenge.target)) + '</span></div>' +
+    '<p class="muted" style="margin-top:6px">' + esc(p.challenge.text) + '</p>' +
+    '<div class="progress-track"><div class="progress-fill" style="width:' + pct + '%"></div></div></div></div>';
+  return html;
+}
+function openProfileSheet() {
+  const p = profileNow();
+  const earned = new Set((p.badges || []).map((b) => b.id));
+  const grid = (p.badgeDefs || BADGE_DEFS_CLIENT).map((d) =>
+    '<div class="badge-cell' + (earned.has(d.id) ? ' earned' : '') + '"><div class="badge-icon">' +
+    esc(d.icon) + '</div><div class="badge-name">' + esc(d.name) + '</div></div>').join('');
+  openSheet(
+    sheetHead('Your profile') +
+    '<div class="sheet-body"><div class="profile-stats">' +
+    '<div><b>🔥 ' + esc(p.dayStreak) + '</b><span>day streak</span></div>' +
+    '<div><b>' + esc(p.winStreak) + '</b><span>win streak</span></div>' +
+    '<div><b>' + esc(p.wins) + '</b><span>wins</span></div>' +
+    '<div><b>' + esc(p.games) + '</b><span>games</span></div></div>' +
+    '<h3 style="margin:16px 0 10px">Badges</h3><div class="badge-grid">' + grid + '</div>' +
+    '<button class="btn btn-block" data-action="close-sheet" style="margin-top:16px">Close</button>' +
+    '</div>');
+}
+let lottiePromise = null;
+function loadLottie() {
+  if (window.lottie) return Promise.resolve(window.lottie);
+  if (!lottiePromise) {
+    lottiePromise = new Promise((resolve) => {
+      const sc = document.createElement('script');
+      sc.src = '/vendor/lottie_light.min.js';
+      sc.onload = () => resolve(window.lottie || null);
+      sc.onerror = () => resolve(null);
+      document.head.appendChild(sc);
+    });
+  }
+  return lottiePromise;
+}
+function celebrateFinish(room) {
+  const iWon = room.winnerId === room.youId;
+  recordGuestFinish(room);
+  loadProfile();
+  const reduce = (() => {
+    try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); }
+    catch (e) { return false; }
+  })();
+  const old = document.getElementById('celebrate-root');
+  if (old) old.remove();
+  const root = document.createElement('div');
+  root.id = 'celebrate-root';
+  root.className = 'celebrate-root';
+  root.setAttribute('role', 'button');
+  root.setAttribute('aria-label', iWon ? 'You won. Tap to continue.' : 'Good game. Tap to continue.');
+  const prize = iWon && room.stakeNaira > 0 ? room.prizeKobo : 0;
+  root.innerHTML = '<div class="celebrate-anim" id="celebrate-anim">' +
+    (reduce ? '<div class="celebrate-static">' + (iWon ? '🏆' : '🃏') + '</div>' : '') + '</div>' +
+    '<div class="celebrate-text">' + (iWon
+      ? (prize ? 'You won <span id="celebrate-prize">₦0</span>' : 'You win!')
+      : 'Good game') + '</div>' +
+    '<div class="celebrate-skip">Tap to continue</div>';
+  document.body.appendChild(root);
+  sfx(iWon ? 'win' : 'turn');
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    root.classList.add('out');
+    setTimeout(() => root.remove(), 320);
+  };
+  root.addEventListener('click', finish);
+  if (prize && !reduce) {
+    const el = root.querySelector('#celebrate-prize');
+    const t0 = performance.now();
+    const tick = (now) => {
+      const k = Math.max(0, Math.min(1, (now - t0) / 1600));
+      if (el) el.textContent = fmtKobo(Math.round(prize * (1 - Math.pow(1 - k, 3))));
+      if (k < 1 && !done) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  } else if (prize) {
+    const el = root.querySelector('#celebrate-prize');
+    if (el) el.textContent = fmtKobo(prize);
+  }
+  if (!reduce) {
+    loadLottie().then((lottie) => {
+      if (!lottie || done) return;
+      try {
+        lottie.loadAnimation({
+          container: root.querySelector('#celebrate-anim'),
+          renderer: 'svg', loop: false, autoplay: true,
+          path: iWon ? '/vendor/win.json' : '/vendor/good-game.json'
+        });
+      } catch (e) { /* static text still shows */ }
+    });
+  }
+  setTimeout(finish, reduce ? 1400 : 2500);
+}
+async function shareWinCard(room) {
+  const p = profileNow();
+  const canvas = document.createElement('canvas');
+  canvas.width = 1080; canvas.height = 1350;
+  const ctx = canvas.getContext('2d');
+  const grad = ctx.createRadialGradient(820, 220, 80, 540, 675, 980);
+  grad.addColorStop(0, '#14532d'); grad.addColorStop(0.6, '#0b2a2a'); grad.addColorStop(1, '#07201e');
+  ctx.fillStyle = grad; ctx.fillRect(0, 0, 1080, 1350);
+  ctx.fillStyle = 'rgba(255,246,227,0.12)';
+  for (let x = 34; x < 1080; x += 54) for (let y = 34; y < 1350; y += 54) {
+    ctx.beginPath(); ctx.arc(x, y, 3, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffb800';
+  ctx.font = '700 44px Fredoka, sans-serif';
+  ctx.fillText('W H O T   B Y   K O L O P O L Y', 540, 150);
+  ctx.font = '150px sans-serif';
+  ctx.fillText('🏆', 540, 360);
+  ctx.fillStyle = '#ffb800';
+  ctx.font = '700 170px Fredoka, sans-serif';
+  ctx.fillText('I WON!', 540, 560);
+  ctx.fillStyle = '#fff6e3';
+  ctx.font = '600 56px Poppins, sans-serif';
+  ctx.fillText(room.winnerName || state.name || 'Winner', 540, 660);
+  let y = 780;
+  if (room.stakeNaira > 0 && room.prizeKobo) {
+    ctx.fillStyle = '#4ade80';
+    ctx.font = '700 96px Fredoka, sans-serif';
+    ctx.fillText(fmtKobo(room.prizeKobo), 540, y);
+    y += 110;
+  }
+  ctx.fillStyle = '#fff6e3';
+  ctx.font = '600 48px Poppins, sans-serif';
+  if (p.winStreak > 1) { ctx.fillText('🔥 ' + p.winStreak + ' win streak', 540, y); y += 84; }
+  if (p.dayStreak > 0) { ctx.fillText('🔥 ' + p.dayStreak + ' day streak', 540, y); y += 84; }
+  if (p.topBadge) { ctx.fillText(p.topBadge.icon + ' ' + p.topBadge.name, 540, y); y += 84; }
+  ctx.fillStyle = '#ffb800';
+  ctx.font = '700 46px Fredoka, sans-serif';
+  ctx.fillText('Last Card. Check Up. Collect.', 540, 1210);
+  ctx.fillStyle = 'rgba(255,246,227,0.85)';
+  ctx.font = '600 40px Poppins, sans-serif';
+  ctx.fillText('whot.kolopoly.fun', 540, 1280);
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+  const link = 'https://whot.kolopoly.fun' + (room.code ? '/r/' + room.code : '');
+  const text = 'I just won at Whot by Kolopoly. Come and play: ' + link;
+  if (blob && navigator.share && navigator.canShare) {
+    const file = new File([blob], 'whot-win.png', { type: 'image/png' });
+    if (navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file], text, url: link }); return; }
+      catch (e) { if (e && e.name === 'AbortError') return; }
+    }
+  }
+  if (blob) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'whot-win.png';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  }
+  try { await navigator.clipboard.writeText(text); toast('Win card saved. Link copied.'); }
+  catch (e) { toast('Win card saved.'); }
 }
 
 /* ---------------- Render dispatch ---------------- */
@@ -1606,7 +1943,7 @@ function onRoomUpdate(room) {
     if (toastRoot) toastRoot.innerHTML = '';
   }
   if (room.status === 'finished' && prev && prev.status !== 'finished') {
-    if (room.winnerId === room.youId) sfx('win');
+    celebrateFinish(room);
     loadBalance();
     state.collectMsg = '';
     if (room.winnerId === room.youId && room.stakeNaira > 0 && !room.bank) loadBanks();
@@ -1764,6 +2101,7 @@ function leaveRoom() {
   loadOpenRooms();
   loadLeaderboard();
   loadBalance();
+  loadProfile();
   connectPresence();
 }
 async function copyText(text, doneMsg) {
@@ -1884,6 +2222,7 @@ document.addEventListener('click', async (ev) => {
       if (data.player && data.player.name) { state.name = data.player.name; store.set('whot_name', state.name); }
       store.set('whot_token', state.token);
       closeSheet();
+      mergeGuestProfile();
       loadBalance();
       toast('Welcome, ' + (state.player ? state.player.name : state.name) + '. You are signed in.');
       sfx('win');
@@ -1954,6 +2293,18 @@ document.addEventListener('click', async (ev) => {
   if (action === 'kick-player') { wsSend({ type: 'kick', playerId: el.dataset.playerId }); return; }
   if (action === 'start-game') { wsSend({ type: 'start' }); return; }
   if (action === 'rematch') { wsSend({ type: 'rematch' }); return; }
+  if (action === 'open-profile') { openProfileSheet(); return; }
+  if (action === 'dismiss-welcome') {
+    store.set('whot_welcome_seen', lagosDayClient());
+    render();
+    return;
+  }
+  if (action === 'share-win') { if (state.room) shareWinCard(state.room); return; }
+  if (action === 'leaderboard-tab') {
+    state.leaderboardTab = el.dataset.tab === 'week' ? 'week' : 'all';
+    patchHomePanel('leaderboard-panel', leaderboardPanelHtml());
+    return;
+  }
   if (action === 'reclaim') { wsSend({ type: 'reclaim' }); toast('Welcome back. Your seat is yours again.'); return; }
   if (action === 'leave-room') { leaveRoom(); return; }
   if (action === 'room-mode' && state.room) {
@@ -2433,10 +2784,11 @@ async function init() {
   loadOpenRooms();
   loadLeaderboard();
   loadBalance();
+  loadProfile();
   connectPresence();
 }
 
-window.addEventListener('focus', () => { loadBalance(); });
+window.addEventListener('focus', () => { loadBalance(); loadProfile(); });
 window.addEventListener('popstate', () => {
   if (state.demo) return;
   if (location.pathname === '/admin') { renderAdmin(); return; }

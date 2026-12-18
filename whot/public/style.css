@@ -1344,3 +1344,40 @@ body:not([data-view='table']) #toast-root {
   padding: 2px 9px;
   font-size: 12px; font-weight: 700;
 }
+
+/* Streaks, badges, challenge, celebration */
+.streak-chip{display:inline-flex;align-items:center;gap:4px;min-height:38px;padding:6px 11px;border-radius:999px;border:2px solid #10201c;background:#fff1d6;color:#10201c;font-family:Fredoka,sans-serif;font-weight:700;font-size:15px;box-shadow:0 2px 0 #10201c;cursor:pointer}
+.streak-chip:active{transform:translateY(1px);box-shadow:none}
+.streak-word{font-size:12px;font-weight:600}
+@media (max-width:379px){.streak-word{display:none}.streak-chip{padding:6px 8px}}
+.row-flex{display:flex;align-items:center;gap:10px}
+.challenge-box{margin-top:14px;background:#f3fbf5;border:2px solid #d7ecd9;border-radius:14px;padding:12px}
+.progress-track{height:12px;border-radius:999px;background:#e3e8e2;overflow:hidden;margin-top:10px;border:1px solid #cfe0d2}
+.progress-fill{height:100%;background:linear-gradient(90deg,#16a34a,#ffb800);border-radius:999px;transition:width .4s ease}
+.tab-row{display:inline-flex;background:#eef3ee;border-radius:999px;padding:3px;gap:2px}
+.tab-btn{border:0;background:transparent;padding:7px 13px;border-radius:999px;font-family:Fredoka,sans-serif;font-weight:600;font-size:14px;color:#40534a;cursor:pointer}
+.tab-btn.on{background:#10201c;color:#fff6e3}
+.rank-dot.medal-1,.rank-dot.medal-2,.rank-dot.medal-3{background:transparent;font-size:22px}
+.badge.flame{background:#ffe4c7;color:#9a3412}
+.profile-open{display:flex;align-items:center;gap:10px;background:none;border:0;text-align:left;flex:1;min-width:0;cursor:pointer;font:inherit;color:inherit;padding:0}
+.profile-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;text-align:center}
+.profile-stats div{background:#f3fbf5;border-radius:12px;padding:10px 4px}
+.profile-stats b{display:block;font-family:Fredoka,sans-serif;font-size:20px}
+.profile-stats span{font-size:12px;color:#5b6b61}
+.badge-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.badge-cell{text-align:center;background:#f4f4f0;border-radius:14px;padding:14px 6px;opacity:.42;filter:grayscale(1)}
+.badge-cell.earned{opacity:1;filter:none;background:#fff7e0;border:2px solid #ffd34d}
+.badge-icon{font-size:32px;line-height:1.2}
+.badge-name{font-size:13px;font-weight:600;margin-top:4px}
+.celebrate-root{position:fixed;inset:0;z-index:80;background:rgba(7,32,30,.88);display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;transition:opacity .3s ease}
+.celebrate-root.out{opacity:0;pointer-events:none}
+.celebrate-anim{width:min(92vw,480px);height:min(58vh,480px);display:grid;place-items:center}
+.celebrate-anim svg{width:100%!important;height:100%!important}
+.celebrate-static{font-size:130px}
+.celebrate-text{font-family:Fredoka,sans-serif;font-weight:700;font-size:clamp(38px,10vw,64px);color:#ffb800;text-align:center;padding:0 16px;text-shadow:3px 3px 0 #10201c}
+.celebrate-skip{margin-top:14px;color:rgba(255,246,227,.85);font-weight:600;font-size:15px}
+.welcome-card{border:2px solid #ffd34d;background:#fffaf0}
+@media (prefers-reduced-motion:reduce){.progress-fill{transition:none}.celebrate-root{transition:none}}
+.table-topbar .streak-word{display:none}
+.table-topbar .top-actions{gap:6px}
+@media (max-width:430px){.streak-word{display:none}}

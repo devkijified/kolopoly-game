@@ -99,6 +99,7 @@ const namesStore = jsonStore(path.join(DATA_DIR, 'names.json'), { names: {} });
 const detailsStore = jsonStore(path.join(DATA_DIR, 'payout-details.json'), { accounts: {} });
 const roomsStore = jsonStore(path.join(DATA_DIR, 'rooms.json'), { rooms: [] });
 const leaderboardStore = jsonStore(path.join(DATA_DIR, 'leaderboard.json'), { players: {} });
+const streaksStore = jsonStore(path.join(DATA_DIR, 'streaks.json'), { accounts: {} });
 const balancesStore = jsonStore(
   path.join(DATA_DIR, payMode === 'test' ? 'balances-test.json' : 'balances.json'),
   { accounts: {}, movedPayouts: {}, withdrawals: {} });
@@ -299,6 +300,167 @@ function moneyView(room) {
 }
 function playerById(room, id) { return room.players.find((p) => p.id === id) || null; }
 
+// ---- streaks, badges, daily challenge ----------------------------------
+// Fun only. Streaks and badges never pay money or touch balances.
+const BADGE_DEFS = [
+  { id: 'first-win', name: 'First win', icon: '🏆' },
+  { id: 'wins-5', name: '5 wins', icon: '⭐' },
+  { id: 'wins-25', name: '25 wins', icon: '🌟' },
+  { id: 'wins-100', name: '100 wins', icon: '👑' },
+  { id: 'last-card-king', name: 'Last card king', icon: '🃏' },
+  { id: 'comeback', name: 'Comeback', icon: '🔥' },
+  { id: 'market-sweeper', name: 'Market sweeper', icon: '🧹' },
+  { id: 'streak-3', name: '3 day streak', icon: '🔥' },
+  { id: 'streak-7', name: '7 day streak', icon: '🔥' },
+  { id: 'streak-14', name: '14 day streak', icon: '🔥' },
+  { id: 'streak-30', name: '30 day streak', icon: '🔥' },
+  { id: 'streak-100', name: '100 day streak', icon: '🔥' },
+  { id: 'challenge', name: 'Daily challenge', icon: '🎯' }
+];
+const CHALLENGES = [
+  { id: 'win-1', text: 'Win a game', target: 1 },
+  { id: 'pick-3', text: 'Play a Pick 3', target: 1 },
+  { id: 'finish-1-8', text: 'Finish with a 1 or 8', target: 1 },
+  { id: 'play-3', text: 'Play 3 games', target: 3 }
+];
+function lagosDay(ts) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Lagos', year: 'numeric', month: '2-digit', day: '2-digit'
+  }).formatToParts(new Date(ts || Date.now()));
+  const get = (t) => parts.find((x) => x.type === t).value;
+  return get('year') + '-' + get('month') + '-' + get('day');
+}
+function dayNumber(day) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(day || ''));
+  if (!m) return null;
+  return Math.round(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / 86400000);
+}
+function lagosWeekKey(ts) {
+  const day = lagosDay(ts);
+  const n = dayNumber(day);
+  const dow = new Date(n * 86400000).getUTCDay(); // 0 Sunday
+  const monday = n - ((dow + 6) % 7);
+  const d = new Date(monday * 86400000);
+  const pad = (x) => String(x).padStart(2, '0');
+  return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate());
+}
+function challengeForDay(day) {
+  const n = dayNumber(day) || 0;
+  return CHALLENGES[Math.abs(n) % CHALLENGES.length];
+}
+function profileRecord(accountId, name) {
+  const doc = streaksStore.doc;
+  if (!doc.accounts || typeof doc.accounts !== 'object') doc.accounts = {};
+  let p = doc.accounts[accountId];
+  if (!p) {
+    p = {
+      accountId, name: name || '', dayStreak: 0, lastDay: null, shield: false,
+      winStreak: 0, bestWinStreak: 0, wins: 0, games: 0, badges: [],
+      weekly: { weekKey: lagosWeekKey(), wins: 0, games: 0 },
+      challenge: { day: null, id: null, progress: 0, done: false },
+      lastMilestone: null, returning: false, updatedAt: 0
+    };
+    doc.accounts[accountId] = p;
+  }
+  if (name) p.name = name;
+  return p;
+}
+function awardBadge(p, id) {
+  if (!p.badges.some((b) => b.id === id)) {
+    p.badges.push({ id, at: Date.now() });
+    return true;
+  }
+  return false;
+}
+function topBadgeOf(p) {
+  if (!p || !p.badges || !p.badges.length) return null;
+  const order = BADGE_DEFS.map((b) => b.id);
+  const best = p.badges.slice().sort((a, b) => order.indexOf(b.id) - order.indexOf(a.id))[0];
+  return BADGE_DEFS.find((b) => b.id === best.id) || null;
+}
+function publicProfile(p) {
+  const today = lagosDay();
+  const ch = challengeForDay(today);
+  const mine = p.challenge && p.challenge.day === today ? p.challenge : { day: today, id: ch.id, progress: 0, done: false };
+  return {
+    dayStreak: p.dayStreak, lastDay: p.lastDay, shield: !!p.shield,
+    todayCounted: p.lastDay === today,
+    winStreak: p.winStreak, bestWinStreak: p.bestWinStreak,
+    wins: p.wins, games: p.games,
+    badges: p.badges.map((b) => {
+      const def = BADGE_DEFS.find((d) => d.id === b.id) || { id: b.id, name: b.id, icon: '🏅' };
+      return { id: def.id, name: def.name, icon: def.icon, at: b.at };
+    }),
+    badgeDefs: BADGE_DEFS,
+    topBadge: topBadgeOf(p),
+    challenge: { id: ch.id, text: ch.text, target: ch.target, progress: Math.min(mine.progress || 0, ch.target), done: !!mine.done },
+    returning: !!p.returning,
+    lastMilestone: p.lastMilestone || null
+  };
+}
+function recordProfileFinish(room) {
+  if (room.profileRecorded) return;
+  room.profileRecorded = true;
+  const today = lagosDay();
+  const weekKey = lagosWeekKey();
+  const ch = challengeForDay(today);
+  for (const player of room.players) {
+    if (player.isBot || String(player.id).startsWith('g_')) continue;
+    const p = profileRecord(player.id, player.name);
+    const stats = (room.stats && room.stats[player.id]) || {};
+    const won = player.id === room.winnerId;
+    // Daily streak in Lagos days, one shield saves one missed day.
+    if (p.lastDay !== today) {
+      const diff = p.lastDay ? dayNumber(today) - dayNumber(p.lastDay) : null;
+      p.returning = diff != null && diff >= 2;
+      if (diff === 1) p.dayStreak += 1;
+      else if (diff === 2 && p.shield) { p.shield = false; p.dayStreak += 1; }
+      else p.dayStreak = 1;
+      p.lastDay = today;
+      if ([3, 7, 14, 30, 100].includes(p.dayStreak)) {
+        awardBadge(p, 'streak-' + p.dayStreak);
+        p.lastMilestone = { days: p.dayStreak, day: today };
+      }
+      if (p.dayStreak > 0 && p.dayStreak % 7 === 0) p.shield = true;
+    }
+    p.games += 1;
+    if (!p.weekly || p.weekly.weekKey !== weekKey) p.weekly = { weekKey, wins: 0, games: 0 };
+    p.weekly.games += 1;
+    if (won) {
+      p.wins += 1;
+      p.weekly.wins += 1;
+      p.winStreak += 1;
+      p.bestWinStreak = Math.max(p.bestWinStreak, p.winStreak);
+      awardBadge(p, 'first-win');
+      if (p.wins >= 5) awardBadge(p, 'wins-5');
+      if (p.wins >= 25) awardBadge(p, 'wins-25');
+      if (p.wins >= 100) awardBadge(p, 'wins-100');
+      if (stats.finalCardValue === 2 || stats.finalCardValue === 3) awardBadge(p, 'last-card-king');
+      if ((stats.maxHand || 0) >= 8) awardBadge(p, 'comeback');
+      if (room.game && room.game.finishReason === 'count') awardBadge(p, 'market-sweeper');
+    } else {
+      p.winStreak = 0;
+    }
+    if (!p.challenge || p.challenge.day !== today) {
+      p.challenge = { day: today, id: ch.id, progress: 0, done: false };
+    }
+    if (!p.challenge.done) {
+      let add = 0;
+      if (ch.id === 'win-1' && won) add = 1;
+      else if (ch.id === 'pick-3') add = stats.pick3 || 0;
+      else if (ch.id === 'finish-1-8' && won && (stats.finalCardValue === 1 || stats.finalCardValue === 8)) add = 1;
+      else if (ch.id === 'play-3') add = 1;
+      p.challenge.progress = Math.min(ch.target, (p.challenge.progress || 0) + add);
+      if (p.challenge.progress >= ch.target) {
+        p.challenge.done = true;
+        awardBadge(p, 'challenge');
+      }
+    }
+    p.updatedAt = Date.now();
+  }
+  streaksStore.save();
+}
+
 function roomView(room, viewerId) {
   const money = moneyView(room);
   const game = room.game ? engine.publicState(room.game, viewerId) : null;
@@ -339,7 +501,11 @@ function roomView(room, viewerId) {
       isTurn: !!(room.game && room.status === 'playing' && engine.currentPlayerId(room.game) === p.id),
       isHost: room.hostId === p.id,
       timeoutCount: p.timeoutCount || 0,
-      joinedAt: p.joinedAt || null
+      joinedAt: p.joinedAt || null,
+      winStreak: (!p.isBot && !String(p.id).startsWith('g_') && streaksStore.doc.accounts && streaksStore.doc.accounts[p.id])
+        ? streaksStore.doc.accounts[p.id].winStreak : 0,
+      topBadge: (!p.isBot && !String(p.id).startsWith('g_') && streaksStore.doc.accounts && streaksStore.doc.accounts[p.id])
+        ? topBadgeOf(streaksStore.doc.accounts[p.id]) : null
     })),
     game,
     paused: !!room.pausedFor,
@@ -536,9 +702,21 @@ function eventText(room, ev) {
   }
 }
 function applyEvents(room, events) {
+  if (!room.stats) room.stats = {};
   for (const ev of events || []) {
+    if (ev.playerId) {
+      const st = room.stats[ev.playerId] || (room.stats[ev.playerId] = { maxHand: 0, pick3: 0, finalCardValue: null });
+      if (ev.kind === 'pick-three') st.pick3 += 1;
+      if (ev.card && ev.card.value != null) st.finalCardValue = ev.card.value;
+    }
     audit(room, 'event', { eventKind: ev.kind, playerId: ev.playerId || null });
     announce(room, ev.kind, eventText(room, ev), ev.playerId);
+  }
+  if (room.game && room.game.hands) {
+    for (const pid of Object.keys(room.game.hands)) {
+      const st = room.stats[pid] || (room.stats[pid] = { maxHand: 0, pick3: 0, finalCardValue: null });
+      st.maxHand = Math.max(st.maxHand, room.game.hands[pid].length);
+    }
   }
   if (room.game && room.game.finished && room.status === 'playing') {
     finishRoom(room);
@@ -670,6 +848,7 @@ function finishRoom(room) {
     room.prizeKobo = 0;
   }
   recordLeaderboard(room);
+  recordProfileFinish(room);
   announce(room, 'finished', winner ? winner.name + ' wins the table.' : 'The match is finished.', room.winnerId);
   persistRooms();
   broadcast(room);
@@ -1325,6 +1504,7 @@ function contentType(file) {
   if (file.endsWith('.html')) return 'text/html; charset=utf-8';
   if (file.endsWith('.jpg') || file.endsWith('.jpeg')) return 'image/jpeg';
   if (file.endsWith('.png')) return 'image/png';
+  if (file.endsWith('.json')) return 'application/json; charset=utf-8';
   return 'application/octet-stream';
 }
 function sendFile(res, file, cache) {
@@ -1348,7 +1528,13 @@ const server = http.createServer((req, res) => {
   const guard = (fn) => fn().catch((err) => { console.log('Whot request failed: ' + (err && err.stack ? err.stack.split('\n')[0] : err)); if (!res.headersSent) json(res, 500, { ok: false, error: 'server', message: 'Something went wrong. Try again.' }); });
 
   if (pathname === '/api/health' && req.method === 'GET') {
-    json(res, 200, { ok: true, service: 'whot', payments: payMode !== 'off', payMode, payoutMode: process.env.KP_PAYOUT_MODE === 'auto' ? 'auto' : 'manual', housePercent: HOUSE });
+    let liveGames = 0;
+    let lobbies = 0;
+    for (const room of rooms.values()) {
+      if (room.status === 'playing') liveGames += 1;
+      else if (room.status === 'lobby') lobbies += 1;
+    }
+    json(res, 200, { ok: true, service: 'whot', payments: payMode !== 'off', payMode, payoutMode: process.env.KP_PAYOUT_MODE === 'auto' ? 'auto' : 'manual', housePercent: HOUSE, liveGames, lobbies });
     return;
   }
   if (pathname === '/api/config' && req.method === 'GET') {
@@ -1416,7 +1602,7 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === '/api/rooms' && req.method === 'POST') {
     guard(async () => {
-      if (!allow('create:' + clientIp(req), 30, 60 * 60 * 1000)) { json(res, 429, { ok: false, error: 'rate', message: 'Too many tables from here. Wait a bit.' }); return; }
+      if (!allow('create:' + clientIp(req), process.env.KP_TEST === '1' ? 10000 : 30, 60 * 60 * 1000)) { json(res, 429, { ok: false, error: 'rate', message: 'Too many tables from here. Wait a bit.' }); return; }
       let body;
       try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body', message: 'That request was not valid.' }); return; }
       const who = identity(req, body);
@@ -1426,7 +1612,46 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
+  if (pathname === '/api/profile' && req.method === 'GET') {
+    const acct = accountOf(req);
+    if (!acct) { json(res, 401, { ok: false, error: 'auth', message: 'Sign in first.' }); return; }
+    const p = profileRecord(acct.accountId, namesStore.doc.names[acct.accountId] || '');
+    json(res, 200, { ok: true, profile: publicProfile(p) });
+    return;
+  }
+  if (pathname === '/api/profile/merge' && req.method === 'POST') {
+    guard(async () => {
+      const acct = accountOf(req);
+      if (!acct) { json(res, 401, { ok: false, error: 'auth', message: 'Sign in first.' }); return; }
+      let body;
+      try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false }); return; }
+      const guest = body.guest || {};
+      const p = profileRecord(acct.accountId, namesStore.doc.names[acct.accountId] || '');
+      p.dayStreak = Math.max(p.dayStreak, Math.min(1000, Math.round(Number(guest.dayStreak) || 0)));
+      p.winStreak = Math.max(p.winStreak, Math.min(1000, Math.round(Number(guest.winStreak) || 0)));
+      p.bestWinStreak = Math.max(p.bestWinStreak, p.winStreak);
+      p.wins = Math.max(p.wins, Math.min(100000, Math.round(Number(guest.wins) || 0)));
+      p.games = Math.max(p.games, Math.min(100000, Math.round(Number(guest.games) || 0)));
+      if (guest.lastDay && (!p.lastDay || dayNumber(guest.lastDay) > dayNumber(p.lastDay))) p.lastDay = guest.lastDay;
+      for (const id of Array.isArray(guest.badges) ? guest.badges : []) {
+        if (BADGE_DEFS.some((d) => d.id === id)) awardBadge(p, id);
+      }
+      streaksStore.save();
+      json(res, 200, { ok: true, profile: publicProfile(p) });
+    });
+    return;
+  }
   if (pathname === '/api/leaderboard' && req.method === 'GET') {
+    if (url.searchParams.get('tab') === 'week') {
+      const weekKey = lagosWeekKey();
+      const weekly = Object.values(streaksStore.doc.accounts || {})
+        .filter((p) => p.weekly && p.weekly.weekKey === weekKey && p.weekly.games > 0)
+        .sort((a, b) => (b.weekly.wins - a.weekly.wins) || (a.weekly.games - b.weekly.games))
+        .slice(0, 20)
+        .map((p) => ({ id: p.accountId, name: p.name, games: p.weekly.games, wins: p.weekly.wins, streak: p.winStreak, bestStreak: p.bestWinStreak, wonKobo: 0 }));
+      json(res, 200, { ok: true, tab: 'week', weekKey, players: weekly });
+      return;
+    }
     const players = Object.values(leaderboardStore.doc.players || {})
       .sort((a, b) => (b.wins - a.wins) || (b.wonKobo - a.wonKobo) || (a.games - b.games))
       .slice(0, 20)
@@ -1506,6 +1731,15 @@ const server = http.createServer((req, res) => {
         }, 'test-hook');
         const room = rooms.get(rec.roomCode);
         json(res, 200, { ok: true, out, room: room ? roomView(room, acct.accountId) : null });
+        return;
+      }
+      if (body.action === 'profile-set') {
+        const p = profileRecord(acct.accountId, '');
+        for (const key of ['dayStreak', 'lastDay', 'shield', 'winStreak', 'wins', 'games', 'weekly', 'challenge', 'badges', 'returning']) {
+          if (body.fields && key in body.fields) p[key] = body.fields[key];
+        }
+        streaksStore.save();
+        json(res, 200, { ok: true, profile: publicProfile(p) });
         return;
       }
       if (body.action === 'age-room') {
@@ -1981,6 +2215,12 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === '/style.css' || pathname === '/app.js') {
     sendFile(res, path.join(PUBLIC, pathname.slice(1)), 'no-cache');
+    return;
+  }
+  if (pathname.startsWith('/vendor/')) {
+    const base = path.basename(pathname);
+    if (!/^[\w.-]+$/.test(base)) { res.writeHead(404); res.end(); return; }
+    sendFile(res, path.join(PUBLIC, 'vendor', base), 'public, max-age=604800');
     return;
   }
   if (pathname === '/og.jpg') {
