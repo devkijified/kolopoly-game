@@ -149,7 +149,6 @@ function unlockAudio() {
   const ctx = ensureAudio();
   if (!ctx) return;
   try {
-    if (ctx.state === 'suspended' || ctx.state === 'interrupted') ctx.resume();
     if (!audioUnlocked) {
       const buf = ctx.createBuffer(1, 1, 22050);
       const src = ctx.createBufferSource();
@@ -157,6 +156,19 @@ function unlockAudio() {
       src.connect(ctx.destination);
       src.start(0);
       audioUnlocked = true;
+    }
+    if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+      // iOS flips state async after resume(); start the groove when it
+      // actually lands, not while state still reads suspended.
+      ctx.onstatechange = () => {
+        if (ctx.state === 'running' && state.soundMode === 'all') startMusic();
+      };
+      const resumed = ctx.resume();
+      if (resumed && resumed.then) {
+        resumed.then(() => {
+          if (state.soundMode === 'all') startMusic();
+        }).catch(() => {});
+      }
     }
   } catch (e) {}
   if (state.soundMode === 'all') startMusic();
@@ -251,6 +263,11 @@ function musicShaker(at, vol) {
 }
 function scheduleMusic() {
   if (!audioCtx || state.soundMode !== 'all') return;
+  // Returning from a backgrounded tab or locked phone: drop the
+  // backlog instead of burst-scheduling every missed note at once.
+  if (MUSIC.nextAt < audioCtx.currentTime - 0.5) {
+    MUSIC.nextAt = audioCtx.currentTime + 0.06;
+  }
   const stepDur = 60 / 84 / 2;
   while (MUSIC.nextAt < audioCtx.currentTime + 0.35) {
     const bar = Math.floor(MUSIC.step / 8) % 4;
@@ -417,7 +434,7 @@ function onlinePanelHtml() {
         : '<button class="btn btn-sm btn-gold" data-action="challenge" data-player-id="' + esc(p.id) + '">Challenge</button>') +
       '</div>').join('')
     : '<div class="empty-note">Nobody else is online right now. Share the link and challenge a friend when they arrive.</div>';
-  return '<div class="panel"><h2>Online now</h2><div style="margin-top:10px">' + rows + '</div></div>';
+  return '<div class="panel" id="online-panel"><h2>Online now</h2><div style="margin-top:10px">' + rows + '</div></div>';
 }
 function leaderboardPanelHtml() {
   let body;
@@ -436,7 +453,7 @@ function leaderboardPanelHtml() {
       (r.wonKobo > 0 ? '<span class="stake-pill money">' + fmtKobo(r.wonKobo) + '</span>' : '') +
       '</div>').join('');
   }
-  return '<div class="panel"><h2>Leaderboard</h2><div style="margin-top:10px">' + body + '</div></div>';
+  return '<div class="panel" id="leaderboard-panel"><h2>Leaderboard</h2><div style="margin-top:10px">' + body + '</div></div>';
 }
 function howtoPanelHtml() {
   const open = state.howtoOpen;
@@ -519,6 +536,12 @@ async function loadOpenRooms() {
   }
 }
 
+/* Patch one landing card in place. A full renderHome would replace
+   #app, blur #home-name, drop the phone keyboard and wipe #join-code. */
+function patchHomePanel(id, html) {
+  const el = document.getElementById(id);
+  if (el) el.outerHTML = html;
+}
 async function loadLeaderboard() {
   if (state.demo) {
     state.leaderboard = [
@@ -536,7 +559,9 @@ async function loadLeaderboard() {
     state.leaderboard = [];
   }
   state.leaderboardLoaded = true;
-  if (!state.room && location.pathname === '/') renderHome();
+  if (!state.room && location.pathname === '/') {
+    patchHomePanel('leaderboard-panel', leaderboardPanelHtml());
+  }
 }
 function readName() {
   const input = $('#home-name');
@@ -1133,7 +1158,9 @@ function connectPresence() {
     if (msg.type === 'presence') {
       state.onlinePlayers = msg.players || [];
       if (msg.youId) state.presenceId = msg.youId;
-      if (!state.room && location.pathname === '/') renderHome();
+      if (!state.room && location.pathname === '/') {
+        patchHomePanel('online-panel', onlinePanelHtml());
+      }
     } else if (msg.type === 'challenge_incoming') {
       state.incomingChallenge = msg;
       sfx('turn');
@@ -1298,6 +1325,7 @@ function updatePause() {
 
 /* ---------------- Room actions ---------------- */
 async function enterRoom(room) {
+  window.scrollTo(0, 0);
   state.room = room;
   state.knownHandIds = new Set();
   state.lastTopId = null;
@@ -1393,6 +1421,8 @@ async function loadBanks() {
   finally { state.banksLoading = false; }
 }
 function leaveRoom() {
+  const calloutRoot = $('#callout-root');
+  if (calloutRoot) calloutRoot.innerHTML = '';
   if (state.room && !state.demo) wsSend({ type: 'leave' });
   disconnectWs();
   state.room = null;

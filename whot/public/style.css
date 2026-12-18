@@ -54,6 +54,7 @@ body {
   color: var(--ink);
   background:
     radial-gradient(125% 88% at 50% 36%, #1e6b4f 0%, #14493a 38%, var(--teal-2) 62%, var(--teal-1) 84%, #061b1b 100%);
+  background-color: #061b1b;
   background-attachment: fixed;
   overflow-x: hidden;
 }
