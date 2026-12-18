@@ -1323,6 +1323,8 @@ function contentType(file) {
   if (file.endsWith('.woff2')) return 'font/woff2';
   if (file.endsWith('.woff')) return 'font/woff';
   if (file.endsWith('.html')) return 'text/html; charset=utf-8';
+  if (file.endsWith('.jpg') || file.endsWith('.jpeg')) return 'image/jpeg';
+  if (file.endsWith('.png')) return 'image/png';
   return 'application/octet-stream';
 }
 function sendFile(res, file, cache) {
@@ -1979,6 +1981,10 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === '/style.css' || pathname === '/app.js') {
     sendFile(res, path.join(PUBLIC, pathname.slice(1)), 'no-cache');
+    return;
+  }
+  if (pathname === '/og.jpg') {
+    sendFile(res, path.join(PUBLIC, 'og.jpg'), 'public, max-age=604800');
     return;
   }
   if (pathname.startsWith('/api/')) { json(res, 404, { ok: false, error: 'unknown' }); return; }
