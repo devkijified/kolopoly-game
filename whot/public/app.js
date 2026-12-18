@@ -1677,7 +1677,7 @@ const GOOD_GAME_SVG = '<svg class="trophy-svg good-game-svg" viewBox="0 0 320 30
   '<circle cx="160" cy="150" r="46" fill="none" stroke="#D92B2B" stroke-width="17"/>' +
   '<text x="116" y="92" font-family="Fredoka, sans-serif" font-weight="700" font-size="40" fill="#D92B2B">7</text>' +
   '</g></svg>';
-function confettiBurst(canvas, mode) {
+function confettiBurst(canvas, mode, maskTopCss) {
   const ctx = canvas.getContext('2d');
   const W = canvas.width = canvas.clientWidth * 2;
   const H = canvas.height = canvas.clientHeight * 2;
@@ -1749,6 +1749,19 @@ function confettiBurst(canvas, mode) {
       }
       ctx.restore();
     }
+    // Text stays clear: fade every piece out from 12px above the
+    // celebration text down to the bottom of the screen.
+    if (maskTopCss) {
+      const top = maskTopCss * 2;
+      const grad = ctx.createLinearGradient(0, top, 0, Math.min(H, top + 48));
+      grad.addColorStop(0, 'rgba(0,0,0,0)');
+      grad.addColorStop(1, 'rgba(0,0,0,1)');
+      ctx.save();
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, top, W, H - top);
+      ctx.restore();
+    }
     if (alive && frame < 160) raf = requestAnimationFrame(tick);
     else ctx.clearRect(0, 0, W, H);
   };
@@ -1790,7 +1803,9 @@ function celebrateFinish(room) {
   sfx(iWon ? 'win' : 'turn');
   let stopConfetti = null;
   if (iWon && !reduce) {
-    stopConfetti = confettiBurst(root.querySelector('.celebrate-confetti'), mode);
+    const textEl = root.querySelector('.celebrate-text');
+    const maskTop = textEl ? Math.max(0, textEl.getBoundingClientRect().top - 12) : 0;
+    stopConfetti = confettiBurst(root.querySelector('.celebrate-confetti'), mode, maskTop);
   }
   let done = false;
   const finish = () => {
@@ -1985,8 +2000,10 @@ function connectWs(code) {
     try { msg = JSON.parse(ev.data); } catch (e) { return; }
     if (msg.type === 'room' && msg.room) onRoomUpdate(msg.room);
     else if (msg.type === 'error') {
-      if (state.room && state.room.status === 'finished') return;
-      toast(msg.message || 'Something went wrong.'); sfx('error');
+      const text = msg.message || 'Something went wrong.';
+      const gameplayError = /match is not running|match is paused|already finished|not your turn|not in your hand|does not match|must pick|pick from the Market|cannot be played|pick the shape/i.test(text);
+      if (gameplayError && state.room && state.room.status === 'finished') return;
+      toast(text); sfx('error');
     }
     else if (msg.type === 'announce') onAnnounce(msg);
   });
