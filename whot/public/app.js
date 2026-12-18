@@ -832,9 +832,29 @@ function renderRoomLobby(room) {
   const enough = (room.players || []).length >= 2;
   let actions = '<div class="btn-stack">';
   if (staked && mySeat && !mySeat.paid) {
-    actions += '<button class="btn btn-gold btn-big btn-block" data-action="pay-stake" ' + (state.payBusy ? 'disabled' : '') + '>' +
-      (state.payBusy ? 'Opening payment...' : 'Pay stake · ' + fmtNaira(room.stakeNaira)) + '</button>' +
-      '<p class="muted small" style="text-align:center">You pay by card or transfer. If the game never starts, your stake comes back.</p>';
+    const winnings = room.winningsKobo || 0;
+    const stakeKobo = room.stakeNaira * 100;
+    actions += '<div class="panel" style="margin-bottom:12px"><h3>Pay your stake · ' + fmtNaira(room.stakeNaira) + '</h3>';
+    if (winnings > 0) {
+      actions += '<p class="muted" style="margin:6px 0 10px">Winnings: <b>' + fmtKobo(winnings) + '</b>. Choose how to pay. Nothing leaves your winnings until you pick.</p>';
+      if (winnings >= stakeKobo) {
+        actions += '<button class="btn btn-green btn-big btn-block" data-action="pay-stake" data-use="balance" ' + (state.payBusy ? 'disabled' : '') + '>' +
+          (state.payBusy ? 'Paying...' : 'Use winnings · ' + fmtNaira(room.stakeNaira)) + '</button>' +
+          '<p class="muted small" style="text-align:center;margin:6px 0 10px">Balance left after: ' + fmtKobo(winnings - stakeKobo) + '</p>';
+      } else {
+        actions += '<button class="btn btn-green btn-big btn-block" data-action="pay-stake" data-use="balance" ' + (state.payBusy ? 'disabled' : '') + '>' +
+          (state.payBusy ? 'Opening payment...' : 'Use winnings ' + fmtKobo(winnings) + ' + pay ' + fmtKobo(stakeKobo - winnings) + ' by card') + '</button>' +
+          '<p class="muted small" style="text-align:center;margin:6px 0 10px">Your winnings go in first. If the card part fails, the winnings part comes back.</p>';
+      }
+      actions += '<button class="btn btn-gold btn-big btn-block" data-action="pay-stake" data-use="full" ' + (state.payBusy ? 'disabled' : '') + '>' +
+        (state.payBusy ? 'Opening payment...' : 'Pay full ' + fmtNaira(room.stakeNaira) + ' by card') + '</button>' +
+        '<p class="muted small" style="text-align:center;margin-top:6px">Your winnings stay untouched.</p>';
+    } else {
+      actions += '<button class="btn btn-gold btn-big btn-block" data-action="pay-stake" data-use="full" ' + (state.payBusy ? 'disabled' : '') + '>' +
+        (state.payBusy ? 'Opening payment...' : 'Pay stake · ' + fmtNaira(room.stakeNaira)) + '</button>' +
+        '<p class="muted small" style="text-align:center;margin-top:6px">You pay by card or transfer. If the game never starts, your stake comes back.</p>';
+    }
+    actions += '</div>';
   }
   if (host) {
     if (!staked && emptySeats > 0) {
@@ -854,10 +874,15 @@ function renderRoomLobby(room) {
     '<span class="small" style="color:rgba(255,246,227,.85)">' + (room.isPrivate ? 'Private table. Only people with the code can join.' : 'Open table. Anyone can join from the lobby.') + '</span></span>' +
     '<button class="btn btn-gold" data-action="copy-link">Copy link</button></div>' +
     moneyPanelHtml(room) +
-    (room.paidFromBalance ? '<div class="form-ok" style="margin-bottom:12px">Paid from your winnings. Balance left: ' + fmtKobo(room.winningsKobo || 0) + '.</div>' : '') +
+    (room.paidFromBalance ? '<div class="form-ok" style="margin-bottom:12px">' +
+      ((room.paidBalanceKobo || 0) >= room.stakeNaira * 100
+        ? 'Paid from your winnings. Balance left: ' + fmtKobo(room.winningsKobo || 0) + '.'
+        : 'Paid ' + fmtKobo(room.paidBalanceKobo || 0) + ' from your winnings and the rest by card. Balance left: ' + fmtKobo(room.winningsKobo || 0) + '.') +
+      '</div>' : '') +
+    actions +
     '<div class="panel"><h2>Players · ' + (room.players || []).length + ' of ' + room.maxPlayers + '</h2>' +
     '<div style="margin-top:10px">' + playersHtml + emptyHtml + '</div></div>' +
-    actions + rulesHtml +
+    rulesHtml +
     '<p class="footer-note">Share link: ' + esc(shareLink(room)) + '</p></div>';
 }
 
@@ -1598,14 +1623,14 @@ async function createRoom() {
     sfx('error');
   }
 }
-async function payStake() {
+async function payStake(useBalance) {
   const room = state.room;
   if (!room || state.payBusy) return;
   if (!state.player) { toast('Sign in first to pay your stake.'); openAuth(); return; }
   state.payBusy = true;
   render();
   try {
-    const data = await api('/api/payments/initialize', { body: { code: room.code } });
+    const data = await api('/api/payments/initialize', { body: { code: room.code, useBalance: !!useBalance } });
     if (data.authorizationUrl) { location.href = data.authorizationUrl; return; }
     if (data.room) onRoomUpdate(data.room);
     toast(data.message || (data.alreadyPaid ? 'Your stake is already paid.' : 'Stake paid. You are in.'));
@@ -1820,7 +1845,7 @@ document.addEventListener('click', async (ev) => {
 
   if (action === 'copy-link' && state.room) { copyText(shareLink(state.room), 'Link copied. Send it to your friends.'); return; }
   if (action === 'copy-text') { copyText(el.dataset.text, 'Copied.'); return; }
-  if (action === 'pay-stake') { payStake(); return; }
+  if (action === 'pay-stake') { payStake(el.dataset.use === 'balance'); return; }
   if (action === 'add-bot') { wsSend({ type: 'add_bot' }); return; }
   if (action === 'kick-player') { wsSend({ type: 'kick', playerId: el.dataset.playerId }); return; }
   if (action === 'start-game') { wsSend({ type: 'start' }); return; }
