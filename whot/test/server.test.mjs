@@ -802,3 +802,20 @@ test('header winnings chip: signed-in only, value follows stake payment', async 
   bal = await api('GET', '/api/balance', null, winner.token);
   assert.equal(bal.data.balanceKobo, 8000);
 });
+
+test('link preview: og tags and image are served', async () => {
+  const page = await fetch(BASE + '/');
+  const html = await page.text();
+  assert.match(html, /property="og:title" content="Whot by Kolopoly"/);
+  assert.match(html, /property="og:image" content="https:\/\/whot\.kolopoly\.fun\/og\.jpg"/);
+  assert.match(html, /property="og:image:width" content="1200"/);
+  assert.match(html, /property="og:image:height" content="630"/);
+  assert.match(html, /name="twitter:card" content="summary_large_image"/);
+  const img = await fetch(BASE + '/og.jpg');
+  assert.equal(img.status, 200);
+  assert.match(img.headers.get('content-type') || '', /image\/jpeg/);
+  const buf = Buffer.from(await img.arrayBuffer());
+  assert.ok(buf.length > 20000 && buf.length < 300000, 'preview image is a real, light jpeg: ' + buf.length);
+  assert.equal(buf[0], 0xff);
+  assert.equal(buf[1], 0xd8);
+});
