@@ -1393,7 +1393,7 @@ function onAnnounce(msg) {
   const now = Date.now();
   if (now - lastAnnounceAt < 250) return;
   lastAnnounceAt = now;
-  toast(text);
+  if (!(state.room && state.room.status === 'finished')) toast(text);
   if (kind === 'whot-called') sfx('whot');
   else if (kind === 'start') sfx('shuffle');
   else if (kind === 'pause-declined' || kind === 'paused' || kind === 'resumed') sfx('turn');
@@ -1414,6 +1414,10 @@ function onRoomUpdate(room) {
     (!prev || !prev.game || prev.game.currentPlayerId !== room.youId) &&
     room.status === 'playing';
   if (becameMyTurn && prev) sfx('turn');
+  if (room.status === 'finished') {
+    const toastRoot = $('#toast-root');
+    if (toastRoot) toastRoot.innerHTML = '';
+  }
   if (room.status === 'finished' && prev && prev.status !== 'finished') {
     if (room.winnerId === room.youId) sfx('win');
     state.collectMsg = '';
@@ -1707,8 +1711,7 @@ document.addEventListener('click', async (ev) => {
   if (action === 'create-privacy') { state.create.isPrivate = el.dataset.value === 'private'; refreshCreate(); return; }
   if (action === 'create-mode') {
     state.create.mode = el.dataset.value;
-    if (el.dataset.value === 'custom' && !state.create.customTouched) state.create.noReshuffle = true;
-    state.create.customTouched = true;
+    if (el.dataset.value === 'custom') state.create.noReshuffle = true;
     refreshCreate();
     return;
   }
