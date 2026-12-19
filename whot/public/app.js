@@ -123,6 +123,7 @@ const state = {
   },
   auth: { step: 'form', email: '', devCode: '', error: '', busy: false },
   joinBusy: false,
+  tut: null,
   payBusy: false,
 };
 if (!state.guestId) { state.guestId = newGuestId(); store.set('whot_guest', state.guestId); }
@@ -412,6 +413,7 @@ function fmtWinningsChip(kobo) {
 }
 function winningsChipHtml() {
   if (!state.player) return '';
+  if (state.room && state.room.isTutorial) return '';
   const kobo = winningsKoboNow();
   return '<button type="button" class="winnings-chip" id="winnings-chip" data-action="winnings-chip" ' +
     'aria-label="Winnings ' + fmtKobo(kobo) + '">' + WINNINGS_COIN_SVG +
@@ -687,6 +689,7 @@ function howtoPanelHtml() {
     '<button type="button" class="accordion-head" data-action="toggle-howto" aria-expanded="' + (open ? 'true' : 'false') + '">' +
     '<span class="grow">How to play</span><span class="chev' + (open ? ' open' : '') + '" aria-hidden="true">▾</span></button>' +
     '<div class="accordion-body' + (open ? ' open' : '') + '"><div class="accordion-inner">' +
+    '<button type="button" class="btn btn-gold btn-block" data-action="start-tutorial" style="margin-bottom:12px">Learn to play: 1-minute interactive tutorial</button>' +
     '<p class="muted">Match the top card by shape or number, or play Whot 20 and call a shape. First to play their last card wins. If you cannot play, pick 1 from Market.</p>' +
     '<div class="howto-grid">' +
     '<div class="howto-item"><span class="num">1</span><b>Hold On</b><br>Play again at once. On the follow-up you can also chain any 1 or 8, any shape.</div>' +
@@ -758,6 +761,13 @@ async function loadBalance() {
   else if (state.room && state.room.status === 'finished') render();
   paintWinningsChip();
 }
+function tutorialOfferHtml() {
+  if (tutSaved() || state.name || state.player || location.pathname !== '/') return '';
+  return '<div class="panel tut-offer"><h2>New to Whot?</h2>' +
+    '<p class="muted" style="margin:6px 0 12px">Learn by playing one short practice game with Coach Ada. No stakes, nothing recorded.</p>' +
+    '<button type="button" class="btn btn-gold btn-block btn-big" data-action="start-tutorial">Start 1-minute interactive tutorial</button>' +
+    '<button type="button" class="btn btn-block" data-action="skip-tutorial-offer" style="margin-top:10px">Skip for now</button></div>';
+}
 function renderHome() {
   const signedIn = !!state.player;
   const heroCards = [
@@ -776,6 +786,7 @@ function renderHome() {
     '<h1 class="wordmark">WHOT</h1>' +
     '<p class="hero-tag">Nigerian Whot with your people. <b>Last Card. Check Up. Collect.</b></p></section>' +
 
+    tutorialOfferHtml() +
     '<div class="signin-row">' +
     (signedIn
       ? '<button type="button" class="profile-open" data-action="open-profile" aria-label="Open your profile"><span class="avatar-dot">' + esc(initials(state.player.name)) + '</span><span class="grow">Signed in as <b>' + esc(state.player.name) + '</b><br><span class="small">' + esc(state.player.email) + '</span></span></button>' +
@@ -800,6 +811,8 @@ function renderHome() {
 
     onlinePanelHtml() +
     leaderboardPanelHtml() +
+    '<div class="row-flex" style="margin:0 2px 10px"><h2 class="grow" style="margin:0;color:#fff6e3">Learn the game</h2>' +
+    '<button type="button" class="btn btn-gold" data-action="start-tutorial">Learn to play</button></div>' +
     howtoPanelHtml() +
 
     '<p class="footer-note">Whot by <a href="https://kolopoly.fun">Kolopoly</a>. Free tables are for fun. Staked tables need sign in, and prizes are paid to your verified bank account.</p>' +
@@ -857,7 +870,7 @@ async function loadLeaderboard() {
   }
 }
 function readName() {
-  const input = $('#home-name');
+  const input = $('#create-name') || $('#home-name');
   const name = (input ? input.value : state.name).trim();
   if (name) { state.name = name; store.set('whot_name', name); }
   return state.name;
@@ -891,6 +904,9 @@ function createSheetHtml() {
     '" data-action="stake-chip" data-value="' + v + '">' + fmtNaira(v) + '</button>').join('');
 
   let body = '';
+  if (!state.name) {
+    body += '<label class="field"><span>Your name</span><input type="text" id="create-name" maxlength="24" autocomplete="name" placeholder="e.g. Tunde"></label>';
+  }
   body += '<div class="seg-label">Table type</div><div class="seg" role="group" aria-label="Table type">' +
     '<button type="button" class="' + (!c.staked ? 'on' : '') + '" data-action="create-type" data-value="free">Free</button>' +
     '<button type="button" class="' + (c.staked ? 'on' : '') + '" data-action="create-type" data-value="staked">Staked ₦</button></div>';
@@ -1147,7 +1163,7 @@ function pendingText(room) {
     const who = playerById(room, g.currentPlayerId);
     return kindWord + '! ' + (who ? esc(who.name) : 'Next player') + ' must pick ' + g.pendingPick + '.';
   }
-  if (g.pendingKind === 'pick2' && !(room.rules && room.rules.noBlockPick2)) {
+  if ((g.pendingKind === 'pick2' || g.pendingKind === 2) && !(room.rules && room.rules.noBlockPick2)) {
     return 'Pick Two! Play a 2 to block, or tap Market to pick ' + g.pendingPick + '.';
   }
   return kindWord + '! Tap Market to pick ' + g.pendingPick + ' cards.';
@@ -1208,8 +1224,10 @@ function renderTable(room) {
   $('#app').innerHTML = '<div class="table-wrap">' +
     '<div class="topbar table-topbar' + (room.status === 'finished' ? ' finished-topbar' : '') + '">' + brandHtml() +
     '<div class="top-actions">' + (room.status === 'finished' ? streakChipHtml() + winningsChipHtml() : '') +
-    '<span class="chip gold">' + esc(room.code) + '</span>' +
-    (room.status === 'playing' && !room.paused
+    (room.isTutorial
+      ? '<button class="btn btn-sm tut-top-skip" data-action="exit-tutorial">Skip tutorial</button>'
+      : '<span class="chip gold">' + esc(room.code) + '</span>') +
+    (room.status === 'playing' && !room.paused && !room.isTutorial
       ? '<button class="btn btn-sm pause-btn" data-action="pause-request" ' + (room.pauseVote ? 'disabled' : '') + '>Pause</button>'
       : '') +
     muteBtnHtml() +
@@ -1245,7 +1263,7 @@ function renderTable(room) {
     '<span class="chip dark">' + hand.length + (hand.length === 1 ? ' card' : ' cards') + '</span>' +
     '</div>' +
     '<div class="hand-wrap" id="hand-wrap"><div class="hand-scroll' + (fits ? ' fits' : ' scrolls') + '" id="hand-scroll">' + (handHtml || '<div class="hand-hint">No cards in hand.</div>') + '</div></div>' +
-    (room.status === 'finished' ? '' :
+    (room.status === 'finished' || room.isTutorial ? '' :
       '<div class="hand-hint">' + (myTurn
         ? (g.pendingPick ? 'Block with a 2, or tap Market to pick.' : 'Tap a glowing card to play it.')
         : 'Your cards glow when it is your turn.') + '</div>') +
@@ -1279,13 +1297,16 @@ function playCardById(el, cardId) {
   const playable = new Set((g.playableIds || []).map(String));
   if (g.currentPlayerId !== room.youId) { toast('Wait for your turn.'); return; }
   if (!playable.has(String(cardId))) {
+    if (room.isTutorial) { tutHint('Not that one. ' + tutPhase().text); return; }
     toast(g.pendingPick ? 'That card cannot block. Play a 2 or tap Market.' : 'That card does not match. Match the shape or number, or pick from Market.');
     sfx('error');
     return;
   }
-  if (card.shape === 'whot') { openShapePicker(card.id); return; }
+  if (room.isTutorial && card.id !== tutExpectedCardId()) { tutHint('Not that one. ' + tutPhase().text); return; }
+  if (card.shape === 'whot') { openShapePicker(card.id); if (room.isTutorial) { requestAnimationFrame(paintTutorialOverlay); setTimeout(paintTutorialOverlay, 700); } return; }
   sfx('play');
   flyCard(el, $('.discard-slot'));
+  if (room.isTutorial) { setTimeout(() => tutPlay(card.id), 150); return; }
   setTimeout(() => wsSend({ type: 'play', cardId: card.id }), 150);
 }
 function updateHandCues() {
@@ -1415,6 +1436,18 @@ function pauseOverlayHtml(room) {
 }
 
 function winOverlayHtml(room) {
+  if (room.isTutorial) {
+    return '<div class="table-overlay result-overlay" role="dialog" aria-label="Tutorial complete"><div class="overlay-card">' +
+      '<div class="checkup-word">CHECK UP!</div>' +
+      '<h2 style="margin-top:6px">You are ready to play!</h2>' +
+      '<p class="muted" style="margin-top:8px">Free tables are for fun. On staked tables, the winner takes the pot minus the 10% house fee. ' +
+      'On End at 0 Market tables, when the Market finishes the lowest hand total wins, and Stars count double.</p>' +
+      '<div class="btn-stack" style="margin-top:16px">' +
+      '<button class="btn btn-gold btn-big btn-block" data-action="tut-create">Create a free table</button>' +
+      '<button class="btn btn-block" data-action="start-tutorial">Replay tutorial</button>' +
+      '<button class="btn btn-block" data-action="tut-home">Back to home</button>' +
+      '</div></div></div>';
+  }
   const g = room.game || {};
   const iWon = room.winnerId && room.winnerId === room.youId;
   const staked = room.stakeNaira > 0;
@@ -1710,6 +1743,7 @@ async function mergeGuestProfile() {
   } catch (e) { loadProfile(); }
 }
 function streakChipHtml() {
+  if (state.room && state.room.isTutorial) return '';
   const p = profileNow();
   if (!p.dayStreak) return '';
   return '<button type="button" class="streak-chip" data-action="open-profile" aria-label="Day streak ' +
@@ -1903,8 +1937,7 @@ function confettiBurst(canvas, mode, maskTopCss) {
 }
 function celebrateFinish(room) {
   const iWon = room.winnerId === room.youId;
-  recordGuestFinish(room);
-  loadProfile();
+  if (!room.isTutorial) { recordGuestFinish(room); loadProfile(); }
   const reduce = (() => {
     try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); }
     catch (e) { return false; }
@@ -2039,6 +2072,7 @@ function render() {
   if (room.status === 'lobby' || room.status === 'cancelled') renderRoomLobby(room);
   else renderTable(room);
   paintWinningsChip();
+  if (room.isTutorial) { requestAnimationFrame(paintTutorialOverlay); setTimeout(paintTutorialOverlay, 700); }
 }
 
 /* ---------------- Presence and challenges ---------------- */
@@ -2513,6 +2547,20 @@ document.addEventListener('click', async (ev) => {
     return;
   }
 
+  if (action === 'start-tutorial') { startTutorial(); return; }
+  if (action === 'skip-tutorial-offer') { tutSave({ seen: true, skipped: true }); renderHome(); return; }
+  if (action === 'exit-tutorial') { exitTutorial(true); return; }
+  if (action === 'tut-next') { tutAdvance(); return; }
+  if (action === 'tut-home') { exitTutorial(false); return; }
+  if (action === 'tut-create') {
+    exitTutorial(false);
+    state.create.staked = false;
+    openSheet(createSheetHtml());
+    bindCustomStake();
+    const nameInput = $('#create-name');
+    if (nameInput) nameInput.focus();
+    return;
+  }
   if (action === 'open-create') { openCreate(); return; }
   if (action === 'create-type') { state.create.staked = el.dataset.value === 'staked'; refreshCreate(); return; }
   if (action === 'stake-chip') {
@@ -2592,7 +2640,7 @@ document.addEventListener('click', async (ev) => {
     return;
   }
   if (action === 'reclaim') { wsSend({ type: 'reclaim' }); toast('Welcome back. Your seat is yours again.'); return; }
-  if (action === 'leave-room') { leaveRoom(); return; }
+  if (action === 'leave-room') { if (state.tut) { exitTutorial(true); return; } leaveRoom(); return; }
   if (action === 'room-mode' && state.room) {
     const r = Object.assign({}, state.room.rules, { mode: el.dataset.value });
     if (el.dataset.value === 'custom' && (!state.room.rules || state.room.rules.mode !== 'custom')) {
@@ -2621,6 +2669,7 @@ document.addEventListener('click', async (ev) => {
     const shape = el.dataset.shape;
     closeSheet();
     sfx('play');
+    if (state.tut) { if (cardId != null) tutPlay(cardId, shape); return; }
     if (cardId != null) wsSend({ type: 'play', cardId, calledShape: shape });
     toast('You called ' + SHAPE_LABEL[shape] + '.');
     return;
@@ -2629,6 +2678,7 @@ document.addEventListener('click', async (ev) => {
     if (state.room.status === 'finished') return;
     const g = state.room.game || {};
     if (roomPaused()) { toast('Game is paused. Waiting for a player to reconnect.'); return; }
+    if (state.tut) { tutDraw(); return; }
     if (g.currentPlayerId !== state.room.youId) { toast('Wait for your turn to pick from Market.'); return; }
     sfx('draw');
     flyCard(el, $('.hand-scroll'), true);
@@ -3002,6 +3052,304 @@ function startDemo() {
     render();
   }
 }
+
+
+/* ---------------- Interactive tutorial ----------------
+   A scripted practice table against Coach Ada, run entirely in the
+   browser with the real engine. No server room, no recording: it
+   never touches leaderboard, streaks, rivals or money. */
+const TUT_DECK = [
+  { id: 'circle-7', shape: 'circle', value: 7 }, { id: 'square-11', shape: 'square', value: 11 },
+  { id: 'circle-11', shape: 'circle', value: 11 }, { id: 'circle-11-coach', shape: 'circle', value: 11 },
+  { id: 'circle-9', shape: 'circle', value: 9 }, { id: 'cross-14', shape: 'cross', value: 14 },
+  { id: 'circle-1', shape: 'circle', value: 1 }, { id: 'cross-2', shape: 'cross', value: 2 },
+  { id: 'cross-8', shape: 'cross', value: 8 }, { id: 'star-11', shape: 'star', value: 11 },
+  { id: 'circle-4', shape: 'circle', value: 4 },
+  { id: 'triangle-7', shape: 'triangle', value: 7 }, { id: 'square-14', shape: 'square', value: 14 },
+  { id: 'square-2', shape: 'square', value: 2 }, { id: 'whot-20-0', shape: 'whot', value: 20 },
+  { id: 'square-9', shape: 'square', value: 9 }, { id: 'circle-10', shape: 'circle', value: 10 },
+  { id: 'cross-9', shape: 'cross', value: 9 }, { id: 'star-9', shape: 'star', value: 9 },
+  { id: 'triangle-9', shape: 'triangle', value: 9 }, { id: 'star-10', shape: 'star', value: 10 },
+  { id: 'cross-10', shape: 'cross', value: 10 }, { id: 'triangle-3', shape: 'triangle', value: 3 },
+  { id: 'star-3', shape: 'star', value: 3 }, { id: 'triangle-10', shape: 'triangle', value: 10 }
+];
+const TUT_PHASES = [
+  { step: 1, kind: 'next', target: '.hand-scroll', text: 'Welcome to Whot! Everyone starts with 5 cards. First to empty their hand wins. These are your cards.' },
+  { step: 1, kind: 'next', target: '.discard-slot', text: 'This is the discard pile. The top card is Circle 4. You play on top of it.' },
+  { step: 1, kind: 'next', target: '[data-action="draw-card"]', text: 'This is the Market. When you cannot play, you pick a card from here. Coach Ada is teaching you today.' },
+  { step: 2, kind: 'play', cardId: 'circle-7', target: '[data-card-id="circle-7"]', text: 'Match the top card by shape or number. Tap Circle 7 to play it.' },
+  { step: 3, kind: 'coach', move: 'draw', text: 'Coach Ada picks from the Market. Your turn again.' },
+  { step: 3, kind: 'play', cardId: 'circle-11', target: '.hand-scroll', text: 'You can also swipe through your hand and flick a matching card upward onto the pile. Flick Circle 11 up, or tap it.' },
+  { step: 4, kind: 'coach', move: 'square-11', text: 'Coach Ada plays Square 11.' },
+  { step: 4, kind: 'draw', target: '[data-action="draw-card"]', text: 'No matching card? Tap the Market to pick 1 card and pass the turn.' },
+  { step: 5, kind: 'coach', move: 'circle-11-coach', text: 'Coach Ada plays Circle 11. Now look at your 1 and your 8.' },
+  { step: 5, kind: 'play', cardId: 'circle-1', target: '[data-card-id="circle-1"]', text: '1 is Hold On. Play your Circle 1.' },
+  { step: 5, kind: 'play', cardId: 'cross-8', target: '[data-card-id="cross-8"]', text: 'Hold On lets you play again right away, and 1s and 8s can chain across any shape. Play your 8 (Suspension)!' },
+  { step: 5, kind: 'draw', target: '[data-action="draw-card"]', text: 'Suspension skips Coach Ada, so it is still your turn. Tap the Market to pick 1 and pass.' },
+  { step: 6, kind: 'coach', move: 'cross-14', text: 'Coach Ada plays 14, General Market. You pick 1, and she plays again.' },
+  { step: 6, kind: 'coach', move: 'cross-2', text: 'Coach Ada plays a 2. Watch the banner.' },
+  { step: 6, kind: 'play', cardId: 'square-2', target: '[data-card-id="square-2"]', text: 'Pick Two! Normally you draw 2 and miss a turn, unless you block it with your own 2. Play your 2 to block!' },
+  { step: 7, kind: 'coach', move: 'draw', text: 'Blocked! Coach Ada picks 4 from the Market.' },
+  { step: 7, kind: 'draw', target: '[data-action="draw-card"]', text: 'Tap the Market to pick 1 and pass the turn.' },
+  { step: 7, kind: 'coach', move: 'draw', text: 'Coach Ada picks from the Market.' },
+  { step: 7, kind: 'play', cardId: 'square-14', target: '[data-card-id="square-14"]', text: '5 is Pick Three and cannot be blocked. 14 is General Market: everyone else picks 1 and you play again. Play your 14.' },
+  { step: 8, kind: 'play', cardId: 'whot-20-0', target: '[data-card-id="whot-20-0"]', text: '20 is the Whot wild card. Play it on almost anything and call the next shape.' },
+  { step: 9, kind: 'coach', move: 'response', text: 'Coach Ada matches the shape you called.' },
+  { step: 9, kind: 'play', cardId: 'last', target: '.hand-scroll', text: 'Two cards left. Play one and we shout Last Card for you.' },
+  { step: 9, kind: 'coach', move: 'draw', text: 'Coach Ada picks from the Market. One card left. Finish it!' },
+  { step: 9, kind: 'play', cardId: 'final', target: '.hand-scroll', text: 'Play your last card. Check Up!' },
+  { step: 10, kind: 'done', target: null, text: '' }
+];
+function tutSaved() {
+  try { return JSON.parse(store.get('whot_tutorial_v1') || 'null'); } catch (e) { return null; }
+}
+function tutSave(patch) {
+  const next = Object.assign({}, tutSaved() || {}, patch);
+  store.set('whot_tutorial_v1', JSON.stringify(next));
+}
+function tutRoom() {
+  const t = state.tut;
+  const E = window.WhotEngine;
+  const pub = E.publicState(t.game, 'you');
+  pub.pendingKind = pub.pendingKind === 2 ? 'pick2' : pub.pendingKind === 3 ? 'pick3' : pub.pendingKind;
+  const finished = t.game.finished;
+  return {
+    code: 'LEARN', status: finished ? 'finished' : 'playing', hostId: 'you', youId: 'you',
+    isTutorial: true, isPrivate: true, maxPlayers: 2, stakeNaira: 0, potKobo: 0,
+    housePercent: 10, houseKobo: 0, prizeKobo: 0, rules: { mode: 'standard' },
+    winnerId: t.game.winnerId, winnerName: t.game.winnerId === 'you' ? (state.name || 'You') : 'Coach Ada',
+    gameKey: 'tutorial', turnDeadline: null, paused: false, pauseVote: null,
+    players: [
+      { id: 'you', name: state.name || 'You', isBot: false, paid: false, connected: true,
+        cardCount: t.game.hands.you.length, lastCard: t.game.hands.you.length === 1 && !finished,
+        isTurn: E.currentPlayerId(t.game) === 'you' && !finished, isHost: true, winStreak: 0, topBadge: null, h2h: null },
+      { id: 'coach', name: 'Coach Ada', isBot: true, paid: false, connected: true,
+        cardCount: t.game.hands.coach.length, lastCard: t.game.hands.coach.length === 1 && !finished,
+        isTurn: E.currentPlayerId(t.game) === 'coach' && !finished, isHost: false, winStreak: 0, topBadge: null, h2h: null }
+    ],
+    game: pub
+  };
+}
+function tutPhase() { return TUT_PHASES[state.tut.phase]; }
+function tutExpectedCardId() {
+  const p = tutPhase();
+  if (!p || p.kind !== 'play') return null;
+  if (p.cardId === 'last') return state.tut.calledShape === 'triangle' ? 'triangle-9' : 'circle-9';
+  if (p.cardId === 'final') return state.tut.calledShape === 'triangle' ? 'circle-9' : 'triangle-9';
+  return p.cardId;
+}
+function tutEvents(events) {
+  for (const ev of events || []) {
+    const burst = CALLOUTS[ev.kind];
+    if (burst) { callout(burst[0]); sfx(burst[1]); }
+  }
+}
+function tutAdvance() {
+  const t = state.tut;
+  if (!t) return;
+  t.phase += 1;
+  t.hint = '';
+  document.body.classList.add('tut-running');
+  state.room = tutRoom();
+  render();
+  const p = tutPhase();
+  if (p && p.kind === 'coach') {
+    t.timer = setTimeout(tutCoachMove, 750);
+  }
+  if (p && p.kind === 'done') {
+    tutSave({ seen: true, completed: true, skipped: false, completedAt: Date.now() });
+    celebrateFinish(state.room);
+  }
+}
+function tutCoachMove() {
+  const t = state.tut;
+  if (!t) return;
+  const p = tutPhase();
+  if (!p || p.kind !== 'coach') return;
+  const E = window.WhotEngine;
+  let result;
+  if (p.move === 'draw') result = E.drawCards(t.game, 'coach');
+  else if (p.move === 'response') {
+    const resp = { circle: 'circle-10', triangle: 'triangle-7', cross: 'cross-9', square: 'square-9', star: 'star-9' }[t.calledShape] || 'circle-10';
+    result = E.playCard(t.game, 'coach', resp);
+  } else result = E.playCard(t.game, 'coach', p.move);
+  if (result && result.ok) { tutEvents(result.events); sfx('play'); }
+  tutAdvance();
+}
+function tutHint(text) {
+  if (!state.tut) return;
+  state.tut.hint = text;
+  paintTutorialOverlay();
+}
+function tutPlay(cardId, calledShape) {
+  const t = state.tut;
+  if (!t) return;
+  const expected = tutExpectedCardId();
+  if (cardId !== expected) { tutHint('Not that one. ' + tutPhase().text); return; }
+  const result = window.WhotEngine.playCard(t.game, 'you', cardId, calledShape);
+  if (!result.ok) { tutHint(result.message); return; }
+  if (calledShape) t.calledShape = calledShape;
+  tutEvents(result.events);
+  tutAdvance();
+}
+function tutDraw() {
+  const t = state.tut;
+  if (!t) return;
+  const p = tutPhase();
+  if (!p || p.kind !== 'draw') { tutHint('Not yet. ' + (p ? p.text : '')); return; }
+  const result = window.WhotEngine.drawCards(t.game, 'you');
+  if (!result.ok) { tutHint(result.message); return; }
+  sfx('draw');
+  tutAdvance();
+}
+function startTutorial() {
+  if (!window.WhotEngine) { toast('Tutorial is still loading. Try again.'); return; }
+  closeSheet();
+  disconnectWs();
+  state.tut = {
+    game: window.WhotEngine.createGame({ playerIds: ['you', 'coach'], rules: { mode: 'standard' }, deck: TUT_DECK }),
+    phase: 0, hint: '', calledShape: null, timer: null
+  };
+  state.knownHandIds = new Set();
+  state.lastTopId = null;
+  document.body.classList.add('tut-running');
+  state.room = tutRoom();
+  if (location.pathname !== '/') history.pushState({}, '', '/');
+  window.scrollTo(0, 0);
+  render();
+}
+function exitTutorial(markSkipped) {
+  const t = state.tut;
+  if (t && t.timer) clearTimeout(t.timer);
+  state.tut = null;
+  state.room = null;
+  document.body.classList.remove('tut-running');
+  removeTutorialOverlay();
+  document.body.classList.remove('celebrating', 'finished-game');
+  const cel = document.getElementById('celebrate-root');
+  if (cel) cel.remove();
+  tutSave(markSkipped ? { seen: true, skipped: true } : { seen: true });
+  if (location.pathname !== '/') history.pushState({}, '', '/');
+  renderHome();
+  loadOpenRooms();
+}
+function removeTutorialOverlay() {
+  const el = document.getElementById('tut-root');
+  if (el) el.remove();
+}
+function paintTutorialOverlay() {
+  removeTutorialOverlay();
+  const t = state.tut;
+  if (!t || !state.room || !state.room.isTutorial) return;
+  const p = tutPhase();
+  if (!p || p.kind === 'done') return;
+  const sheet = document.querySelector('.sheet');
+  const pickerOpen = !!(sheet && p.step === 8);
+  if (sheet && !pickerOpen) return;
+  const root = document.createElement('div');
+  root.id = 'tut-root';
+  const text = pickerOpen
+    ? 'Pick any shape to call. The next player must match it.'
+    : (t.hint || p.text);
+  root.innerHTML =
+    '<div class="tut-backdrop" aria-hidden="true"></div>' +
+    '<div class="tut-ring" aria-hidden="true"></div>' +
+    '<div class="tut-bubble' + (pickerOpen ? ' tut-compact' : '') + '" role="status">' +
+    '<div class="tut-step">Step ' + p.step + ' of 10 · Coach Ada</div>' +
+    '<p aria-live="polite">' + esc(text) + '</p>' +
+    (p.kind === 'next' && !pickerOpen
+      ? '<div class="tut-actions"><button type="button" class="btn btn-gold" data-action="tut-next">Next</button></div>'
+      : '') +
+    '</div>';
+  document.body.appendChild(root);
+  const bubble = root.querySelector('.tut-bubble');
+  const ring = root.querySelector('.tut-ring');
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const bw = Math.min(340, vw - 24);
+  bubble.style.width = bw + 'px';
+  bubble.style.left = Math.max(12, (vw - bw) / 2) + 'px';
+  const targetSel = p.kind === 'play' && p.cardId !== 'last' && p.cardId !== 'final'
+    ? '[data-card-id="' + tutExpectedCardId() + '"]' : p.target;
+  const target = targetSel ? document.querySelector(targetSel) : null;
+  if (!target && !pickerOpen) {
+    ring.style.display = 'none';
+    bubble.style.bottom = 'calc(16px + env(safe-area-inset-bottom))';
+    return;
+  }
+  // Ring: tight on a card, union of cards for the hand, clamped on screen.
+  let r = target ? target.getBoundingClientRect() : { left: vw / 2, top: vh / 2, right: vw / 2, bottom: vh / 2, width: 0, height: 0 };
+  const isHand = !!(target && target.classList.contains('hand-scroll'));
+  if (isHand) {
+    const cards = target.querySelectorAll('[data-card-id]');
+    if (cards.length) {
+      let l = 1e9, tp = 1e9, rt = -1e9, bt = -1e9;
+      cards.forEach((c) => {
+        const cr = c.getBoundingClientRect();
+        l = Math.min(l, cr.left); tp = Math.min(tp, cr.top);
+        rt = Math.max(rt, cr.right); bt = Math.max(bt, cr.bottom);
+      });
+      r = { left: l, top: tp, right: rt, bottom: bt, width: rt - l, height: bt - tp };
+    }
+  }
+  const pad = isHand ? 5 : 2;
+  const youRow = document.querySelector('.you-row');
+  const youBottom = youRow ? youRow.getBoundingClientRect().bottom : 0;
+  const ringL = Math.max(4, r.left - pad);
+  const ringT = Math.max(4, youBottom + 2, r.top - pad);
+  const ringR = Math.min(vw - 4, r.right + pad);
+  const ringB = Math.min(vh - 4, r.bottom + pad);
+  ring.style.left = ringL + 'px';
+  ring.style.top = ringT + 'px';
+  if (pickerOpen) ring.style.display = 'none';
+  ring.style.width = Math.max(0, ringR - ringL) + 'px';
+  ring.style.height = Math.max(0, ringB - ringT) + 'px';
+  // Obstacles the bubble must never cover.
+  const obstacles = [{ left: ringL, top: ringT, right: ringR, bottom: ringB }];
+  ['.topbar', '.opponents', '.table-rules', '.pile', '.turn-banner', '.you-row', '.pending-banner', '.hand-scroll', '.sheet']
+    .forEach((sel) => document.querySelectorAll(sel).forEach((el) => {
+      const er = el.getBoundingClientRect();
+      if (er.width && er.height) obstacles.push(er);
+    }));
+  const piles = document.querySelector('.piles');
+  const pilesR = piles ? piles.getBoundingClientRect() : null;
+  function place(compact) {
+    bubble.classList.toggle('tut-compact', compact);
+    const bh = bubble.offsetHeight || 150;
+    const left = Math.max(12, Math.min(r.left + r.width / 2 - bw / 2, vw - bw - 12));
+    const candidates = [64, r.bottom + 10, r.top - bh - 10];
+    obstacles.forEach((o) => { candidates.push(o.bottom + 8); candidates.push(o.top - bh - 8); });
+    if (pilesR) candidates.push(pilesR.bottom + 8);
+    let best = null;
+    candidates.forEach((top, i) => {
+      if (top < 12 || top + bh > vh - 12) return;
+      const rect = { left, top, right: left + bw, bottom: top + bh };
+      let overlap = 0;
+      obstacles.forEach((o) => {
+        const ox = Math.max(0, Math.min(rect.right + 10, o.right) - Math.max(rect.left - 10, o.left));
+        const oy = Math.max(0, Math.min(rect.bottom + 10, o.bottom) - Math.max(rect.top - 10, o.top));
+        overlap += ox * oy;
+      });
+      if (!best || overlap < best.overlap) best = { top, left, overlap, i };
+    });
+    return best;
+  }
+  let spot = place(true);
+  if (!spot || spot.overlap > 0) {
+    const normalSpot = place(false);
+    if (normalSpot && (!spot || normalSpot.overlap < spot.overlap)) spot = normalSpot;
+    else if (spot) place(true);
+  }
+  if (!spot) {
+    bubble.style.top = '64px';
+    return;
+  }
+  bubble.style.left = spot.left + 'px';
+  bubble.style.top = spot.top + 'px';
+}
+window.addEventListener('resize', () => { if (state.tut) paintTutorialOverlay(); });
+window.addEventListener('orientationchange', () => { if (state.tut) setTimeout(paintTutorialOverlay, 250); });
+
 
 /* ---------------- Init ---------------- */
 async function init() {

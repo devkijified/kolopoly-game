@@ -1345,3 +1345,54 @@ test('h2h: backfill upgrade adds missed proven game once', async () => {
   await new Promise((r) => setTimeout(r, 300));
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('tutorial: engine.js served for the browser', async () => {
+  const res = await fetch(BASE + '/engine.js');
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type') || '', /javascript/);
+  const body = await res.text();
+  assert.ok(body.includes('window.WhotEngine'));
+});
+
+test('tutorial: scripted deck plays from step 1 to check up', () => {
+  const engine = require('../engine.js');
+  const appJs = fs.readFileSync(path.join(root, 'whot', 'public', 'app.js'), 'utf8');
+  const match = appJs.match(/const TUT_DECK = (\[[\s\S]*?\]);/);
+  assert.ok(match, 'TUT_DECK found in app.js');
+  const deck = eval(match[1]);
+  for (const called of ['circle', 'triangle', 'cross', 'square', 'star']) {
+    const s = engine.createGame({ playerIds: ['you', 'coach'], rules: { mode: 'standard' }, deck });
+    assert.equal(s.hands.you.length, 5);
+    assert.equal(engine.topCard(s).id, 'circle-4');
+    const resp = { circle: 'circle-10', triangle: 'triangle-7', cross: 'cross-9', square: 'square-9', star: 'star-9' }[called];
+    const last = called === 'triangle' ? ['triangle-9', 'circle-9'] : ['circle-9', 'triangle-9'];
+    const moves = [
+      ['you', 'circle-7'], ['coach', 'draw'], ['you', 'circle-11'], ['coach', 'square-11'],
+      ['you', 'draw'], ['coach', 'circle-11-coach'], ['you', 'circle-1'], ['you', 'cross-8'],
+      ['you', 'draw'], ['coach', 'cross-14'], ['coach', 'cross-2'], ['you', 'square-2'],
+      ['coach', 'draw'], ['you', 'draw'], ['coach', 'draw'], ['you', 'square-14'],
+      ['you', 'whot-20-0', called], ['coach', resp], ['you', last[0]], ['coach', 'draw'], ['you', last[1]]
+    ];
+    let sawPending4 = false;
+    let sawChain = false;
+    let sawWhot = false;
+    let sawLast = false;
+    let sawCheck = false;
+    for (const [player, card, shape] of moves) {
+      const r = card === 'draw' ? engine.drawCards(s, player) : engine.playCard(s, player, card, shape);
+      assert.equal(r.ok, true, called + ' ' + player + ' ' + card + ': ' + (r.message || ''));
+      if (s.pendingPick === 4) sawPending4 = true;
+      if (s.holdOnChain) sawChain = true;
+      for (const ev of r.events || []) {
+        if (ev.kind === 'whot-called') { sawWhot = true; assert.equal(s.calledShape, called); }
+        if (ev.kind === 'last-card' && ev.playerId === 'you') sawLast = true;
+        if (ev.kind === 'check-up') sawCheck = true;
+      }
+    }
+    assert.ok(sawPending4, 'pendingPick stacks to 4');
+    assert.ok(sawChain, 'holdOnChain allows cross-shape 1 to 8');
+    assert.ok(sawWhot && sawLast && sawCheck);
+    assert.equal(s.finished, true);
+    assert.equal(s.winnerId, 'you');
+  }
+});
