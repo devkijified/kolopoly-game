@@ -333,13 +333,23 @@ function callout(text) {
 
 /* ---------------- Toasts ---------------- */
 function toast(text, big) {
+  if (!big && state.room && state.room.status === 'lobby') {
+    state.lobbyToast = text;
+    setTimeout(() => { if (state.lobbyToast === text) { state.lobbyToast = ''; render(); } }, 3400);
+    render();
+    return;
+  }
   const root = $('#toast-root');
   root.innerHTML = '';
   const el = document.createElement('div');
   el.className = 'toast' + (big ? ' big' : '');
   el.textContent = text;
   root.appendChild(el);
-  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 320); }, big ? 2600 : 3400);
+  document.body.classList.add('toast-visible');
+  setTimeout(() => {
+    el.classList.add('out');
+    setTimeout(() => { el.remove(); if (!root.children.length) document.body.classList.remove('toast-visible'); }, 320);
+  }, big ? 2600 : 3400);
 }
 
 /* ---------------- API ---------------- */
@@ -589,7 +599,7 @@ function rivalRowsHtml() {
     '<span class="avatar-dot">' + esc(initials(r.name)) + '</span>' +
     '<span class="grow rival-main"><span class="p-name">' + esc(r.name) + '</span>' +
     '<span class="p-meta" style="display:block">' + esc(r.games) + (r.games === 1 ? ' game' : ' games') + ' together' +
-    (r.lastPlayedAt ? ' · last played ' + esc(lagosDateText(r.lastPlayedAt)) : '') +
+    (r.lastPlayedAt ? ' · <span style="white-space:nowrap">last played ' + esc(lagosDateText(r.lastPlayedAt)) + '</span>' : '') +
     (r.other > 0 ? ' · ' + esc(r.other) + ' won by someone else' : '') + '</span></span>' +
     '<span class="rival-score"><span class="stake-pill money">You ' + esc(r.myWins) + '–' + esc(r.theirWins) + '</span>' +
     '<span class="rival-sub">You won ' + esc(r.myWins) + ' · ' + esc(r.name) + ' won ' + esc(r.theirWins) + '</span></span>' +
@@ -1100,6 +1110,7 @@ function renderRoomLobby(room) {
         : 'Paid ' + fmtKobo(room.paidBalanceKobo || 0) + ' from your winnings and the rest by card. Balance left: ' + fmtKobo(room.winningsKobo || 0) + '.') +
       '</div>' : '') +
     actions +
+    (state.lobbyToast ? '<div class="toast lobby-toast" role="status">' + esc(state.lobbyToast) + '</div>' : '') +
     '<div class="panel"><h2>Players · ' + (room.players || []).length + ' of ' + room.maxPlayers + '</h2>' +
     '<div style="margin-top:10px">' + playersHtml + emptyHtml + '</div></div>' +
     rulesHtml +

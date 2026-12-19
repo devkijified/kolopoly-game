@@ -435,6 +435,11 @@ function h2hBackfillScan() {
       if (counted) games += 1;
     }
   }
+  for (const pair of Object.values(doc.pairs)) {
+    if (pair && Array.isArray(pair.recent)) {
+      pair.recent = pair.recent.slice().sort((x, y) => (y.at || 0) - (x.at || 0)).slice(0, 10);
+    }
+  }
   return { games, skipped };
 }
 function backfillHeadToHead() {
@@ -494,7 +499,7 @@ function h2hForViewer(meId, withId) {
     const found = doc.pairs[h2hPairKey(meId, withId)];
     if (found) {
       pair = h2hPairView(found, meId);
-      pair.recent = (found.recent || []).slice(0, 10).map((r) => ({
+      pair.recent = (found.recent || []).slice().sort((x, y) => (y.at || 0) - (x.at || 0)).slice(0, 10).map((r) => ({
         at: r.at,
         result: r.winner === meId ? 'win' : (r.winner === withId ? 'loss' : 'other'),
         winnerName: r.winner ? h2hNameFor(r.winner, found) : 'Someone else',

@@ -1526,10 +1526,18 @@ button.rival-row { appearance: none; -webkit-appearance: none; box-sizing: borde
 .h2h-stats div { min-width: 0; padding: 10px 2px; }
 .h2h-stats span { display: block; font-size: 11px; white-space: nowrap; }
 .h2h-line { min-height: 44px; padding: 10px 14px; }
-body[data-view='lobby'] #toast-root {
-  top: calc(64px + env(safe-area-inset-top));
-  bottom: auto;
+body[data-view='lobby'].toast-visible .wrap {
+  padding-bottom: calc(96px + env(safe-area-inset-bottom));
 }
 .h2h-line { max-width: 100%; overflow: hidden; text-overflow: ellipsis; box-sizing: border-box; }
 .player-row .grow { min-width: 0; }
 .h2h-line { white-space: normal; overflow: visible; text-overflow: clip; text-align: center; line-height: 1.25; }
+.lobby-toast { display: block; margin: 0 auto 12px; white-space: normal; }
+@media (max-height: 820px) {
+  body[data-view='lobby'] .wrap { padding-top: 6px; }
+  body[data-view='lobby'] .topbar { margin-bottom: 8px; }
+  body[data-view='lobby'] .panel { padding: 12px; margin-bottom: 10px; }
+  body[data-view='lobby'] .btn-big { padding: 12px; }
+  body[data-view='lobby'] .lobby-toast { margin-bottom: 10px; padding: 7px 12px; }
+  body[data-view='lobby'] .player-row { padding: 8px 10px; }
+}
