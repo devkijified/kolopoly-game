@@ -468,3 +468,13 @@ label.live-toggle { display: flex; align-items: center; gap: 10px; min-height: 4
 .live-card .seg button { min-height: 36px; height: 36px; width: auto; padding: 0 16px; border: 0; border-radius: 0; background: #fff; color: var(--ink); box-shadow: none; }
 .live-card .seg button + button { box-shadow: inset 1px 0 0 #1c140e; }
 .live-card .seg button.on { background: var(--gold); color: var(--ink); }
+.music-panel .music-now { margin: 8px 0; overflow-wrap: anywhere; }
+.music-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 10px 0; }
+.music-row button, .music-upload { min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; cursor: pointer; }
+.music-vol { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
+.music-vol input { width: 130px; }
+.music-field { display: block; margin: 10px 0; }
+.music-field span { display: block; margin-bottom: 6px; font-weight: 600; }
+.music-field input { width: 100%; box-sizing: border-box; min-height: 48px; padding: 10px 12px; border-radius: 12px; border: 2px solid #10201c; font-size: 16px; }
+.music-panel button.ghost, .music-panel .music-upload { color: #1c140e; border: 2px solid #1c140e; border-radius: 12px; background: #fffaf1; font-weight: 700; }
+#music-preview { min-width: 132px; white-space: nowrap; }

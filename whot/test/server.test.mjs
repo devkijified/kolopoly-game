@@ -1345,3 +1345,69 @@ test('h2h: backfill upgrade adds missed proven game once', async () => {
   await new Promise((r) => setTimeout(r, 300));
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('music: admin auth, upload, rejects, range, volume, reset', async () => {
+  let res = await fetch(BASE + '/api/music');
+  let body = await res.json();
+  assert.equal(body.custom, false);
+  for (const [method, route] of [['GET', '/api/admin/music'], ['POST', '/api/admin/music/url'], ['POST', '/api/admin/music/upload'], ['POST', '/api/admin/music/volume'], ['POST', '/api/admin/music/reset']]) {
+    res = await fetch(BASE + route, { method, headers: { 'Content-Type': 'application/json' }, body: method === 'POST' ? '{}' : undefined });
+    assert.ok([401, 403].includes(res.status), route + ' ' + res.status);
+  }
+  res = await fetch(BASE + '/api/admin/unlock', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: 'whot-test-admin' })
+  });
+  assert.equal(res.status, 200);
+  const cookie = (res.headers.get('set-cookie') || '').split(';')[0];
+  const auth = { Cookie: cookie };
+  const mp3 = Buffer.concat([Buffer.from('ID3'), Buffer.alloc(2000, 7)]);
+  res = await fetch(BASE + '/api/admin/music/upload', {
+    method: 'POST', headers: { ...auth, 'Content-Type': 'audio/mpeg', 'x-file-name': 'whot-night.mp3' }, body: mp3
+  });
+  body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.custom, true);
+  assert.equal(body.name, 'whot-night.mp3');
+  const trackUrl = body.url;
+  res = await fetch(BASE + '/api/music');
+  body = await res.json();
+  assert.equal(body.url, trackUrl);
+  res = await fetch(BASE + trackUrl, { headers: { Range: 'bytes=0-99' } });
+  assert.equal(res.status, 206);
+  assert.match(res.headers.get('content-type') || '', /audio\/mpeg/);
+  res = await fetch(BASE + '/api/admin/music/upload', {
+    method: 'POST', headers: { ...auth, 'Content-Type': 'audio/ogg', 'x-file-name': 'x.ogg' },
+    body: Buffer.concat([Buffer.from('OggS'), Buffer.alloc(100)])
+  });
+  body = await res.json();
+  assert.equal(res.status, 400);
+  assert.match(body.message, /iPhone can't play/);
+  res = await fetch(BASE + '/api/admin/music/url', {
+    method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: 'https://open.spotify.com/track/abc' })
+  });
+  body = await res.json();
+  assert.equal(res.status, 400);
+  assert.match(body.message, /web page/);
+  const big = Buffer.concat([Buffer.from('ID3'), Buffer.alloc(20 * 1024 * 1024 + 10, 1)]);
+  res = await fetch(BASE + '/api/admin/music/upload', {
+    method: 'POST', headers: { ...auth, 'Content-Type': 'audio/mpeg', 'x-file-name': 'big.mp3' }, body: big
+  });
+  body = await res.json();
+  assert.equal(res.status, 413);
+  assert.match(body.message, /Max 20 MB/);
+  res = await fetch(BASE + '/api/admin/music/volume', {
+    method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ volume: 40 })
+  });
+  body = await res.json();
+  assert.equal(body.volume, 40);
+  res = await fetch(BASE + '/api/admin/music/reset', {
+    method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: '{}'
+  });
+  body = await res.json();
+  assert.equal(body.custom, false);
+  res = await fetch(BASE + '/api/music');
+  body = await res.json();
+  assert.equal(body.custom, false);
+});

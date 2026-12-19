@@ -19,7 +19,7 @@ const DESK_CSS = fs.readFileSync(path.join(OPS_DIR, 'desk.css'));
 const DESK_JS = fs.readFileSync(path.join(OPS_DIR, 'desk.js'));
 const LIVE_JS = fs.readFileSync(path.join(OPS_DIR, 'live.js'));
 const { createLive } = require('./ops-live');
-const ROUTES = new Set(['/ops', '/ops/desk.css', '/ops/desk.js', '/ops/live.js', '/ops/snapshot', '/ops/competition', '/ops/prizes', '/ops/money', '/ops/money/action', '/ops/unlock', '/ops/lock', '/ops/live', '/ops/live/act']);
+const ROUTES = new Set(['/ops', '/ops/desk.css', '/ops/desk.js', '/ops/live.js', '/ops/snapshot', '/ops/competition', '/ops/prizes', '/ops/money', '/ops/money/action', '/ops/unlock', '/ops/lock', '/ops/live', '/ops/live/act', '/ops/music', '/ops/music/url', '/ops/music/upload', '/ops/music/volume', '/ops/music/reset']);
 const QUERY_KEYS = ['token', 'key', 'password', 'secret', 'kp_admin_token'];
 const STRIP_KEYS = new Set([
   'clientId', 'reconnectToken', 'reconnect', 'privateKey', 'publicKey',
@@ -50,6 +50,7 @@ function createOps(opts) {
   const competition = opts.competition;
   const prizes = opts.prizes;
   const money = opts.money || null;
+  const music = opts.music || null;
   const bootAt = Date.now();
   const live = createLive({
     rooms,
@@ -214,7 +215,7 @@ function createOps(opts) {
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
       'X-Frame-Options': 'DENY',
-      'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+      'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; media-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
       'Cache-Control': 'private, no-store',
       'Cross-Origin-Resource-Policy': 'same-origin',
       'Permissions-Policy': 'camera=(), microphone=(), geolocation=()'
@@ -641,6 +642,31 @@ function createOps(opts) {
     sendJson(res, out.status, scrub(out.body, currentToken()));
   }
 
+  async function musicHandle(req, res, route) {
+    if (!music) { sendJson(res, 503, { ok: false, error: 'locked', message: 'Music is not wired on this host.' }); return; }
+    if (req.method === 'GET' && route === '/ops/music') {
+      if (!requireOwner(req, res)) return;
+      sendJson(res, 200, music.adminInfo());
+      return;
+    }
+    if (!originOk(req)) { sendJson(res, 403, { ok: false, error: 'origin', message: 'That request did not come from this desk.' }); return; }
+    if (!requireOwner(req, res)) return;
+    try {
+      if (route === '/ops/music/upload') {
+        const name = decodeURIComponent(String(req.headers['x-file-name'] || 'track.mp3'));
+        sendJson(res, 200, await music.upload(req, name));
+        return;
+      }
+      let parsed = {};
+      try { parsed = JSON.parse(await readJsonBody(req, 8192)); } catch (e) { parsed = {}; }
+      if (route === '/ops/music/url') sendJson(res, 200, await music.setFromUrl(parsed.url));
+      else if (route === '/ops/music/volume') sendJson(res, 200, music.setVolume(parsed.volume));
+      else if (route === '/ops/music/reset') sendJson(res, 200, music.reset());
+      else sendJson(res, 405, { ok: false, error: 'method' });
+    } catch (e) {
+      sendJson(res, e.status || 400, { ok: false, error: 'music', message: e.message || 'That track could not be used.' });
+    }
+  }
   async function dispatch(req, res, route) {
     if (leakedQuery(req)) {
       const message = 'The key does not travel in the address.';
@@ -729,6 +755,7 @@ function createOps(opts) {
       await moneyPost(req, res);
       return;
     }
+    if (route.startsWith('/ops/music')) { await musicHandle(req, res, route); return; }
     if (req.method === 'POST' && route === '/ops/unlock') {
       await unlock(req, res);
       return;
