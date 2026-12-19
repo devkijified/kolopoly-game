@@ -1016,3 +1016,332 @@ test('play or draw after the finish returns no player-facing error', async () =>
   assert.equal(errorsAfter, errorsBefore, 'no error toast after finish');
   c.close();
 });
+
+/* ---- Head-to-head (Rivals) ---- */
+async function h2h(body, token) {
+  return api('POST', '/api/h2h', body, token);
+}
+async function driveToFinish(clients, byId) {
+  let guard = 0;
+  while (guard < 1200) {
+    guard += 1;
+    const room = clients[0].room;
+    if (!room || room.status === 'finished') return room;
+    if (room.status !== 'playing') {
+      await new Promise((r) => setTimeout(r, 60));
+      continue;
+    }
+    const currentId = room.game.currentPlayerId;
+    const actor = byId[currentId];
+    if (!actor) { await new Promise((r) => setTimeout(r, 60)); continue; }
+    const view = actor.room;
+    if (!view || view.status !== 'playing' || view.game.currentPlayerId !== currentId) {
+      await new Promise((r) => setTimeout(r, 30));
+      continue;
+    }
+    const count = actor.rooms.length;
+    if (view.game.playableIds.length) {
+      const card = view.game.yourHand.find((x) => x.id === view.game.playableIds[0]);
+      actor.send({ type: 'play', cardId: card.id, calledShape: card.shape === 'whot' ? 'circle' : undefined });
+    } else actor.send({ type: 'draw' });
+    await actor.waitFor((m) => m.type === 'room' && actor.rooms.length > count, 8000).catch(() => {});
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  throw new Error('game did not finish');
+}
+async function makeTable(host, others, opts) {
+  const o = opts || {};
+  const created = await api('POST', '/api/rooms', {
+    name: host.name, stakeNaira: o.stakeNaira || 0, maxPlayers: o.maxPlayers || (others.length + 1 + (o.bots || 0)),
+    isPrivate: true, rules: { mode: 'standard' }
+  }, host.token);
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  const code = created.data.room.code;
+  const clients = [];
+  const byId = {};
+  const hostClient = new Client();
+  await hostClient.connect({ code, token: host.token, name: host.name });
+  clients.push(hostClient); byId[host.id] = hostClient;
+  for (const other of others) {
+    if (other.guestId) {
+      const joined = await api('POST', '/api/rooms/' + code + '/join', { name: other.name, guestId: other.guestId });
+      assert.equal(joined.status, 200, JSON.stringify(joined.data));
+      other.id = joined.data.room.youId;
+      const c = new Client();
+      await c.connect({ code, guestId: other.guestId, name: other.name });
+      clients.push(c); byId[other.id] = c;
+    } else {
+      const joined = await api('POST', '/api/rooms/' + code + '/join', { name: other.name }, other.token);
+      assert.equal(joined.status, 200, JSON.stringify(joined.data));
+      const c = new Client();
+      await c.connect({ code, token: other.token, name: other.name });
+      clients.push(c); byId[other.id] = c;
+    }
+  }
+  for (let i = 0; i < (o.bots || 0); i++) hostClient.send({ type: 'add_bot' });
+  if (o.bots) await hostClient.waitRoom((r) => r.players.length === others.length + 1 + o.bots);
+  if (o.stakeNaira) {
+    for (const user of [host, ...others]) {
+      const pay = await api('POST', '/api/payments/initialize', { code }, user.token);
+      assert.equal(pay.status, 200, JSON.stringify(pay.data));
+    }
+    await hostClient.waitRoom((r) => r.players.filter((p) => !p.isBot).every((p) => p.paid));
+  }
+  hostClient.send({ type: 'start' });
+  await hostClient.waitRoom((r) => r.status === 'playing');
+  return { code, clients, byId, hostClient };
+}
+
+test('h2h: free game, rematch counts again, never twice, API sides', async () => {
+  const a = await signIn('Rival A');
+  const b = await signIn('Rival B');
+  const t = await makeTable(a, [b]);
+  const finished = await driveToFinish(t.clients, t.byId);
+  assert.equal(finished.status, 'finished');
+  const winner = finished.winnerId === a.id ? a : b;
+  const loser = finished.winnerId === a.id ? b : a;
+  const winView = await h2h({ name: winner.name }, winner.token);
+  assert.equal(winView.status, 200);
+  const winRival = winView.data.rivals.find((r) => r.id === loser.id);
+  assert.ok(winRival, 'winner sees rival');
+  assert.deepEqual([winRival.games, winRival.myWins, winRival.theirWins, winRival.free, winRival.staked], [1, 1, 0, 1, 0]);
+  const loseView = await h2h({ name: loser.name, with: winner.id }, loser.token);
+  assert.deepEqual([loseView.data.pair.games, loseView.data.pair.myWins, loseView.data.pair.theirWins], [1, 0, 1]);
+  assert.equal(loseView.data.pair.recent[0].result, 'loss');
+  assert.equal(loseView.data.pair.recent[0].winnerName, winner.name);
+  // roomView line
+  const seat = t.hostClient.room.players.find((p) => p.id === b.id);
+  assert.ok(seat.h2h && seat.h2h.games === 1, 'roomView carries h2h');
+  // rematch
+  t.hostClient.send({ type: 'rematch' });
+  await t.hostClient.waitRoom((r) => r.status === 'lobby');
+  t.hostClient.send({ type: 'start' });
+  await t.hostClient.waitRoom((r) => r.status === 'playing');
+  await driveToFinish(t.clients, t.byId);
+  const after = await h2h({ name: a.name, with: b.id }, a.token);
+  assert.equal(after.data.pair.games, 2, 'rematch counted once more');
+  assert.equal(after.data.pair.myWins + after.data.pair.theirWins, 2);
+  t.clients.forEach((c) => c.close());
+});
+
+test('h2h: staked counts staked, forfeit counted', async () => {
+  const a = await signIn('Staked Rival A');
+  const b = await signIn('Staked Rival B');
+  const t = await makeTable(a, [b], { stakeNaira: 200 });
+  t.byId[b.id].send({ type: 'leave' });
+  await t.hostClient.waitRoom((r) => r.status === 'finished');
+  assert.equal(t.hostClient.room.winnerId, a.id);
+  const view = await h2h({ name: a.name, with: b.id }, a.token);
+  assert.deepEqual([view.data.pair.games, view.data.pair.myWins, view.data.pair.free, view.data.pair.staked], [1, 1, 0, 1]);
+  assert.equal(view.data.pair.recent[0].staked, true);
+  t.clients.forEach((c) => c.close());
+});
+
+test('h2h: four players, loser pair gets other', async () => {
+  const users = [];
+  for (const name of ['Four A', 'Four B', 'Four C', 'Four D']) users.push(await signIn(name));
+  const t = await makeTable(users[0], users.slice(1));
+  const finished = await driveToFinish(t.clients, t.byId);
+  const winner = users.find((u) => u.id === finished.winnerId);
+  const losers = users.filter((u) => u.id !== finished.winnerId);
+  const winView = await h2h({ name: winner.name }, winner.token);
+  for (const loser of losers) {
+    const r = winView.data.rivals.find((x) => x.id === loser.id);
+    assert.ok(r && r.games === 1 && r.myWins === 1 && r.theirWins === 0, 'winner beat ' + loser.name);
+  }
+  const pairView = await h2h({ name: losers[0].name, with: losers[1].id }, losers[0].token);
+  assert.deepEqual([pairView.data.pair.games, pairView.data.pair.myWins, pairView.data.pair.theirWins, pairView.data.pair.other], [1, 0, 0, 1]);
+  t.clients.forEach((c) => c.close());
+});
+
+test('h2h: bots excluded', async () => {
+  const solo = await signIn('Solo Human');
+  const t1 = await makeTable(solo, [], { bots: 1, maxPlayers: 2 });
+  await driveToFinish(t1.clients, t1.byId);
+  const soloView = await h2h({ name: solo.name }, solo.token);
+  assert.equal(soloView.data.rivals.length, 0, 'human vs bot records nothing');
+  t1.clients.forEach((c) => c.close());
+
+  const a = await signIn('Bot Table A');
+  const b = await signIn('Bot Table B');
+  const t2 = await makeTable(a, [b], { bots: 1, maxPlayers: 3 });
+  const finished = await driveToFinish(t2.clients, t2.byId);
+  const view = await h2h({ name: a.name }, a.token);
+  assert.equal(view.data.rivals.length, 1, 'only the human pair');
+  const r = view.data.rivals[0];
+  assert.equal(r.id, b.id);
+  assert.equal(r.games, 1);
+  if (String(finished.winnerId).startsWith('bot_')) assert.equal(r.other, 1, 'bot win is other');
+  else assert.equal(r.myWins + r.theirWins, 1);
+  t2.clients.forEach((c) => c.close());
+});
+
+test('h2h: 401 without identity, guest and account same name stay separate', async () => {
+  const noId = await h2h({ name: 'Nobody' });
+  assert.equal(noId.status, 401);
+  const acct = await signIn('Oluko');
+  const host = await signIn('Separate Host');
+  const guest = { name: 'Oluko', guestId: 'oluko-guest-12345' };
+  const t = await makeTable(host, [guest]);
+  await driveToFinish(t.clients, t.byId);
+  const guestView = await h2h({ guestId: guest.guestId, name: 'Oluko' });
+  assert.equal(guestView.status, 200);
+  assert.equal(guestView.data.rivals.length, 1);
+  assert.ok(String(guestView.data.me.id).startsWith('g_'));
+  const acctView = await h2h({ name: 'Oluko' }, acct.token);
+  assert.equal(acctView.data.rivals.length, 0, 'account Oluko has no guest games');
+  t.clients.forEach((c) => c.close());
+});
+
+test('h2h: persistence across restart and backfill from rooms.json', async () => {
+  const { spawn: spawnChild } = await import('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'whot-h2h-'));
+  const now = Date.now();
+  const room = (code, status, audit, game, players, stakeNaira) => ({
+    code, status, audit, game, players, stakeNaira: stakeNaira || 0,
+    hostId: players[0].id, maxPlayers: 4, rules: { mode: 'standard' },
+    gameKey: code + '-key', winnerId: null, createdAt: now
+  });
+  const P = (id, name) => ({ id, name, isBot: false, paid: false, connected: false });
+  const rooms = [
+    // one proven game
+    room('FIX001', 'finished', [
+      { at: now - 9000, kind: 'start', players: ['a_fix1', 'a_fix2'], stakeNaira: 0 },
+      { at: now - 8000, kind: 'finish', winnerId: 'a_fix1', reason: 'checkup' }
+    ], { playerIds: ['a_fix1', 'a_fix2'], hands: {}, eliminated: [] },
+    [P('a_fix1', 'Fix One'), P('a_fix2', 'Fix Two')]),
+    // rematch room, two proven games
+    room('FIX002', 'finished', [
+      { at: now - 7000, kind: 'start', players: ['a_fix1', 'a_fix3'], stakeNaira: 200 },
+      { at: now - 6000, kind: 'finish', winnerId: 'a_fix3', reason: 'checkup' },
+      { at: now - 5000, kind: 'rematch', hostId: 'a_fix1' },
+      { at: now - 4000, kind: 'start', players: ['a_fix1', 'a_fix3'], stakeNaira: 200 },
+      { at: now - 3000, kind: 'finish', winnerId: 'a_fix1', reason: 'checkup' }
+    ], { playerIds: ['a_fix1', 'a_fix3'], hands: {}, eliminated: [] },
+    [P('a_fix1', 'Fix One'), P('a_fix3', 'Fix Three')], 200),
+    // last finish lost its start, fallback to room.game
+    room('FIX003', 'finished', [
+      { at: now - 2000, kind: 'finish', winnerId: 'a_fix2', reason: 'checkup' }
+    ], { playerIds: ['a_fix2', 'a_fix3'], hands: {}, eliminated: [] },
+    [P('a_fix2', 'Fix Two'), P('a_fix3', 'Fix Three')]),
+    // unprovable: finish with no start, not last, then rematch
+    room('FIX004', 'lobby', [
+      { at: now - 1000, kind: 'finish', winnerId: 'a_fix1', reason: 'checkup' },
+      { at: now - 500, kind: 'rematch', hostId: 'a_fix1' }
+    ], null, [P('a_fix1', 'Fix One'), P('a_fix2', 'Fix Two')]),
+    // finish lost its start, rematch then start with same seats: proven
+    room('FIX005', 'lobby', [
+      { at: now - 900, kind: 'finish', winnerId: 'a_fix1', reason: 'checkup' },
+      { at: now - 800, kind: 'rematch', hostId: 'a_fix1' },
+      { at: now - 700, kind: 'start', players: ['a_fix1', 'a_fix2'], stakeNaira: 0 }
+    ], null, [P('a_fix1', 'Fix One'), P('a_fix2', 'Fix Two')]),
+    // seat change between finish and next start: skipped
+    room('FIX006', 'playing', [
+      { at: now - 600, kind: 'finish', winnerId: 'a_fix3', reason: 'checkup' },
+      { at: now - 500, kind: 'rematch', hostId: 'a_fix1' },
+      { at: now - 400, kind: 'joined', playerId: 'a_fix3' },
+      { at: now - 300, kind: 'start', players: ['a_fix1', 'a_fix3'], stakeNaira: 0 }
+    ], null, [P('a_fix1', 'Fix One'), P('a_fix3', 'Fix Three')])
+  ];
+  fs.writeFileSync(path.join(dir, 'rooms.json'), JSON.stringify({ rooms }));
+  const port2 = 4418;
+  const boot = () => new Promise((resolve, reject) => {
+    const proc = spawnChild(process.execPath, ['whot/server.js'], {
+      cwd: root,
+      env: Object.assign({}, process.env, {
+        PORT: String(port2), KP_TEST: '1', WHOT_PAY_MODE: 'test',
+        WHOT_DATA_DIR: dir, WHOT_PUBLIC_URL: 'http://127.0.0.1:' + port2,
+        KP_AUTH_SECRET: 'test-secret', KP_ADMIN_TOKEN: 'test-admin'
+      }),
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    let log = '';
+    proc.stdout.on('data', (d) => { log += d; });
+    proc.stderr.on('data', (d) => { log += d; });
+    const deadline = Date.now() + 15000;
+    const check = async () => {
+      try {
+        const res = await fetch('http://127.0.0.1:' + port2 + '/api/health');
+        if (res.ok) return resolve({ proc, log: () => log });
+      } catch (e) { /* wait */ }
+      if (Date.now() > deadline) return reject(new Error('boot failed: ' + log));
+      setTimeout(check, 150);
+    };
+    check();
+  });
+  const first = await boot();
+  const doc1 = JSON.parse(fs.readFileSync(path.join(dir, 'h2h.json'), 'utf8'));
+  assert.deepEqual([doc1.backfill.games, doc1.backfill.skipped, doc1.backfill.rulesVersion], [5, 2, 2], 'backfill counts');
+  const pair12 = doc1.pairs['a_fix1|a_fix2'];
+  assert.deepEqual([pair12.games, pair12.wins.a_fix1, pair12.free], [2, 2, 2], 'rematch-proven game recovered');
+  const pair13 = doc1.pairs['a_fix1|a_fix3'];
+  assert.deepEqual([pair13.games, pair13.wins.a_fix1, pair13.wins.a_fix3, pair13.staked], [2, 1, 1, 2]);
+  const pair23 = doc1.pairs['a_fix2|a_fix3'];
+  assert.deepEqual([pair23.games, pair23.wins.a_fix2], [1, 1]);
+  assert.match(first.log(), /Whot h2h backfill: 5 games, 2 skipped/);
+  first.proc.kill('SIGTERM');
+  await new Promise((r) => setTimeout(r, 500));
+  const second = await boot();
+  const doc2 = JSON.parse(fs.readFileSync(path.join(dir, 'h2h.json'), 'utf8'));
+  assert.equal(doc2.pairs['a_fix1|a_fix2'].games, 2, 'not doubled on restart');
+  assert.equal(doc2.backfill.doneAt, doc1.backfill.doneAt, 'backfill runs once');
+  second.proc.kill('SIGTERM');
+  await new Promise((r) => setTimeout(r, 300));
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('h2h: backfill upgrade adds missed proven game once', async () => {
+  const { spawn: spawnChild } = await import('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'whot-h2h-up-'));
+  const now = Date.now();
+  const P = (id, name) => ({ id, name, isBot: false, paid: false, connected: false });
+  const rooms = [{
+    code: 'UPG001', status: 'lobby', stakeNaira: 0, hostId: 'a_up1', maxPlayers: 2,
+    rules: { mode: 'standard' }, gameKey: 'UPG001-key', winnerId: null, createdAt: now,
+    players: [P('a_up1', 'Up One'), P('a_up2', 'Up Two')], game: null,
+    audit: [
+      { at: now - 3000, kind: 'finish', winnerId: 'a_up1', reason: 'checkup' },
+      { at: now - 2000, kind: 'rematch', hostId: 'a_up1' },
+      { at: now - 1000, kind: 'start', players: ['a_up1', 'a_up2'], stakeNaira: 0 }
+    ]
+  }];
+  fs.writeFileSync(path.join(dir, 'rooms.json'), JSON.stringify({ rooms }));
+  fs.writeFileSync(path.join(dir, 'h2h.json'), JSON.stringify({
+    version: 1, pairs: {}, recorded: {},
+    backfill: { doneAt: now - 5000, games: 0, skipped: 1 }
+  }));
+  const port3 = 4419;
+  const boot = () => new Promise((resolve, reject) => {
+    const proc = spawnChild(process.execPath, ['whot/server.js'], {
+      cwd: root,
+      env: Object.assign({}, process.env, {
+        PORT: String(port3), KP_TEST: '1', WHOT_PAY_MODE: 'test',
+        WHOT_DATA_DIR: dir, WHOT_PUBLIC_URL: 'http://127.0.0.1:' + port3,
+        KP_AUTH_SECRET: 'test-secret', KP_ADMIN_TOKEN: 'test-admin'
+      }),
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    const deadline = Date.now() + 15000;
+    const check = async () => {
+      try {
+        const res = await fetch('http://127.0.0.1:' + port3 + '/api/health');
+        if (res.ok) return resolve(proc);
+      } catch (e) { /* wait */ }
+      if (Date.now() > deadline) return reject(new Error('boot failed'));
+      setTimeout(check, 150);
+    };
+    check();
+  });
+  let proc = await boot();
+  let doc = JSON.parse(fs.readFileSync(path.join(dir, 'h2h.json'), 'utf8'));
+  assert.equal(doc.pairs['a_up1|a_up2'].games, 1, 'upgrade recovered the game');
+  assert.deepEqual([doc.backfill.games, doc.backfill.skipped, doc.backfill.rulesVersion], [1, 0, 2]);
+  proc.kill('SIGTERM');
+  await new Promise((r) => setTimeout(r, 500));
+  proc = await boot();
+  doc = JSON.parse(fs.readFileSync(path.join(dir, 'h2h.json'), 'utf8'));
+  assert.equal(doc.pairs['a_up1|a_up2'].games, 1, 'upgrade runs once');
+  proc.kill('SIGTERM');
+  await new Promise((r) => setTimeout(r, 300));
+  fs.rmSync(dir, { recursive: true, force: true });
+});
