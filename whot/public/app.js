@@ -3149,6 +3149,7 @@ function tutAdvance() {
   if (!t) return;
   t.phase += 1;
   t.hint = '';
+  document.body.classList.add('tut-running');
   state.room = tutRoom();
   render();
   const p = tutPhase();
@@ -3211,6 +3212,7 @@ function startTutorial() {
   };
   state.knownHandIds = new Set();
   state.lastTopId = null;
+  document.body.classList.add('tut-running');
   state.room = tutRoom();
   if (location.pathname !== '/') history.pushState({}, '', '/');
   window.scrollTo(0, 0);
@@ -3221,6 +3223,7 @@ function exitTutorial(markSkipped) {
   if (t && t.timer) clearTimeout(t.timer);
   state.tut = null;
   state.room = null;
+  document.body.classList.remove('tut-running');
   removeTutorialOverlay();
   document.body.classList.remove('celebrating', 'finished-game');
   const cel = document.getElementById('celebrate-root');
@@ -3266,24 +3269,17 @@ function paintTutorialOverlay() {
   const bw = Math.min(340, vw - 24);
   bubble.style.width = bw + 'px';
   bubble.style.left = Math.max(12, (vw - bw) / 2) + 'px';
-  if (pickerOpen) {
-    ring.style.display = 'none';
-    const sr = sheet.getBoundingClientRect();
-    const bh = bubble.offsetHeight || 110;
-    bubble.style.top = Math.max(64, Math.min(sr.top - bh - 10, vh - bh - 12)) + 'px';
-    return;
-  }
   const targetSel = p.kind === 'play' && p.cardId !== 'last' && p.cardId !== 'final'
     ? '[data-card-id="' + tutExpectedCardId() + '"]' : p.target;
   const target = targetSel ? document.querySelector(targetSel) : null;
-  if (!target) {
+  if (!target && !pickerOpen) {
     ring.style.display = 'none';
     bubble.style.bottom = 'calc(16px + env(safe-area-inset-bottom))';
     return;
   }
   // Ring: tight on a card, union of cards for the hand, clamped on screen.
-  let r = target.getBoundingClientRect();
-  const isHand = target.classList.contains('hand-scroll');
+  let r = target ? target.getBoundingClientRect() : { left: vw / 2, top: vh / 2, right: vw / 2, bottom: vh / 2, width: 0, height: 0 };
+  const isHand = !!(target && target.classList.contains('hand-scroll'));
   if (isHand) {
     const cards = target.querySelectorAll('[data-card-id]');
     if (cards.length) {
@@ -3297,17 +3293,20 @@ function paintTutorialOverlay() {
     }
   }
   const pad = isHand ? 5 : 2;
+  const youRow = document.querySelector('.you-row');
+  const youBottom = youRow ? youRow.getBoundingClientRect().bottom : 0;
   const ringL = Math.max(4, r.left - pad);
-  const ringT = Math.max(4, r.top - pad);
+  const ringT = Math.max(4, youBottom + 2, r.top - pad);
   const ringR = Math.min(vw - 4, r.right + pad);
   const ringB = Math.min(vh - 4, r.bottom + pad);
   ring.style.left = ringL + 'px';
   ring.style.top = ringT + 'px';
+  if (pickerOpen) ring.style.display = 'none';
   ring.style.width = Math.max(0, ringR - ringL) + 'px';
   ring.style.height = Math.max(0, ringB - ringT) + 'px';
   // Obstacles the bubble must never cover.
   const obstacles = [{ left: ringL, top: ringT, right: ringR, bottom: ringB }];
-  ['.topbar', '.table-rules', '.pile', '.you-row', '.pending-banner']
+  ['.topbar', '.opponents', '.table-rules', '.pile', '.turn-banner', '.you-row', '.pending-banner', '.hand-scroll', '.sheet']
     .forEach((sel) => document.querySelectorAll(sel).forEach((el) => {
       const er = el.getBoundingClientRect();
       if (er.width && er.height) obstacles.push(er);
@@ -3318,12 +3317,9 @@ function paintTutorialOverlay() {
     bubble.classList.toggle('tut-compact', compact);
     const bh = bubble.offsetHeight || 150;
     const left = Math.max(12, Math.min(r.left + r.width / 2 - bw / 2, vw - bw - 12));
-    const candidates = [
-      64,
-      r.bottom + 10,
-      r.top - bh - 10,
-      pilesR ? pilesR.bottom + 10 : vh - bh - 12
-    ];
+    const candidates = [64, r.bottom + 10, r.top - bh - 10];
+    obstacles.forEach((o) => { candidates.push(o.bottom + 8); candidates.push(o.top - bh - 8); });
+    if (pilesR) candidates.push(pilesR.bottom + 8);
     let best = null;
     candidates.forEach((top, i) => {
       if (top < 12 || top + bh > vh - 12) return;
@@ -3338,11 +3334,11 @@ function paintTutorialOverlay() {
     });
     return best;
   }
-  let spot = place(false);
+  let spot = place(true);
   if (!spot || spot.overlap > 0) {
-    const compactSpot = place(true);
-    if (compactSpot && (!spot || compactSpot.overlap < spot.overlap)) spot = compactSpot;
-    else if (spot) place(false);
+    const normalSpot = place(false);
+    if (normalSpot && (!spot || normalSpot.overlap < spot.overlap)) spot = normalSpot;
+    else if (spot) place(true);
   }
   if (!spot) {
     bubble.style.top = '64px';

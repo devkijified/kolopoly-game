@@ -1565,3 +1565,15 @@ body[data-view='lobby'].toast-visible .wrap {
 .tut-bubble.tut-compact p { font-size: 14px; margin: 2px 0 6px; }
 .tut-bubble.tut-compact .tut-actions { flex-wrap: nowrap; }
 .tut-bubble.tut-compact .tut-actions .btn { min-height: 44px; }
+.tut-bubble p { text-wrap: balance; }
+.tut-bubble.tut-compact { padding: 8px 12px; }
+.tut-bubble.tut-compact p { font-size: 13.5px; line-height: 1.35; margin: 1px 0 4px; }
+body.tut-running .opponents { zoom: .6; }
+body.tut-running .pile .card { width: 70px; height: 100px; }
+body.tut-running .turn-banner { font-size: 14px; }
+body.tut-running .pending-banner { font-size: 13px; padding: 6px 10px; }
+.tut-bubble:has(.tut-actions) { padding-right: 118px; min-height: 96px; }
+.tut-bubble .tut-actions { position: absolute; right: 12px; bottom: 12px; }
+.tut-bubble.tut-compact { padding: 7px 12px; }
+.tut-bubble.tut-compact p { font-size: 13px; line-height: 1.3; }
+.tut-bubble.tut-compact .tut-step { font-size: 12px; }
