@@ -100,6 +100,7 @@ const detailsStore = jsonStore(path.join(DATA_DIR, 'payout-details.json'), { acc
 const roomsStore = jsonStore(path.join(DATA_DIR, 'rooms.json'), { rooms: [] });
 const leaderboardStore = jsonStore(path.join(DATA_DIR, 'leaderboard.json'), { players: {} });
 const streaksStore = jsonStore(path.join(DATA_DIR, 'streaks.json'), { accounts: {} });
+const h2hStore = jsonStore(path.join(DATA_DIR, 'h2h.json'), { version: 1, pairs: {}, recorded: {}, backfill: null });
 const balancesStore = jsonStore(
   path.join(DATA_DIR, payMode === 'test' ? 'balances-test.json' : 'balances.json'),
   { accounts: {}, movedPayouts: {}, withdrawals: {} });
@@ -288,7 +289,188 @@ function loadRooms() {
     rooms.set(room.code, room);
   }
 }
+// ---- head-to-head records (Rivals) ------------------------------------
+// For fun only. Never touches money, stakes or prizes.
+function h2hDoc() {
+  const doc = h2hStore.doc;
+  if (!doc || typeof doc !== 'object') return { version: 1, pairs: {}, recorded: {}, backfill: null };
+  if (!doc.pairs || typeof doc.pairs !== 'object') doc.pairs = {};
+  if (!doc.recorded || typeof doc.recorded !== 'object') doc.recorded = {};
+  if (!('backfill' in doc)) doc.backfill = null;
+  doc.version = 1;
+  return doc;
+}
+function h2hPairKey(a, b) { return a < b ? a + '|' + b : b + '|' + a; }
+function h2hHumans(ids, room) {
+  const seen = new Set();
+  const out = [];
+  for (const id of ids || []) {
+    if (!id || seen.has(id) || String(id).startsWith('bot_')) continue;
+    const p = room ? playerById(room, id) : null;
+    if (p && p.isBot) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+function h2hApplyGame(humans, winnerId, stakeNaira, at, nameOf) {
+  if (humans.length < 2) return false;
+  const doc = h2hDoc();
+  const staked = stakeNaira > 0;
+  for (let i = 0; i < humans.length; i++) {
+    for (let j = i + 1; j < humans.length; j++) {
+      const a = humans[i] < humans[j] ? humans[i] : humans[j];
+      const b = humans[i] < humans[j] ? humans[j] : humans[i];
+      const key = a + '|' + b;
+      let pair = doc.pairs[key];
+      if (!pair || typeof pair !== 'object') {
+        pair = { a, b, names: {}, games: 0, wins: {}, other: 0, free: 0, staked: 0, lastPlayedAt: 0, recent: [] };
+        doc.pairs[key] = pair;
+      }
+      if (!pair.names || typeof pair.names !== 'object') pair.names = {};
+      if (!pair.wins || typeof pair.wins !== 'object') pair.wins = {};
+      if (!Array.isArray(pair.recent)) pair.recent = [];
+      pair.a = a; pair.b = b;
+      pair.games = (pair.games || 0) + 1;
+      if (staked) pair.staked = (pair.staked || 0) + 1;
+      else pair.free = (pair.free || 0) + 1;
+      if (winnerId === a || winnerId === b) pair.wins[winnerId] = (pair.wins[winnerId] || 0) + 1;
+      else pair.other = (pair.other || 0) + 1;
+      for (const id of [a, b]) {
+        const name = nameOf ? nameOf(id) : '';
+        if (name) pair.names[id] = name;
+      }
+      pair.lastPlayedAt = Math.max(pair.lastPlayedAt || 0, at);
+      pair.recent.unshift({ at, winner: winnerId || null, staked });
+      pair.recent = pair.recent.slice(0, 10);
+    }
+  }
+  return true;
+}
+function h2hPruneRecorded(now) {
+  const doc = h2hDoc();
+  const cutoff = now - 60 * 24 * 60 * 60 * 1000;
+  for (const key of Object.keys(doc.recorded)) {
+    if (!(doc.recorded[key] > cutoff)) delete doc.recorded[key];
+  }
+}
+function recordHeadToHead(room) {
+  try {
+    if (room.h2hRecorded) return;
+    room.h2hRecorded = true;
+    const doc = h2hDoc();
+    if (!room.gameKey || doc.recorded[room.gameKey]) return;
+    const humans = h2hHumans(room.game && room.game.playerIds, room);
+    const now = Date.now();
+    const counted = h2hApplyGame(humans, room.winnerId, room.stakeNaira, now, (id) => {
+      const p = playerById(room, id);
+      return p ? p.name : '';
+    });
+    doc.recorded[room.gameKey] = now;
+    h2hPruneRecorded(now);
+    if (counted || true) h2hStore.save();
+  } catch (e) {
+    console.log('Whot h2h could not be recorded: ' + (e && e.message ? e.message : e));
+  }
+}
+function backfillHeadToHead() {
+  try {
+    const doc = h2hDoc();
+    if (doc.backfill) return;
+    let games = 0;
+    let skipped = 0;
+    for (const room of rooms.values()) {
+      const auditLog = Array.isArray(room.audit) ? room.audit : [];
+      const finishIndexes = [];
+      auditLog.forEach((entry, idx) => { if (entry && entry.kind === 'finish') finishIndexes.push(idx); });
+      const lastFinishIdx = finishIndexes.length ? finishIndexes[finishIndexes.length - 1] : -1;
+      let pendingStart = null;
+      for (let idx = 0; idx < auditLog.length; idx++) {
+        const entry = auditLog[idx];
+        if (!entry) continue;
+        if (entry.kind === 'start') { pendingStart = entry; continue; }
+        if (entry.kind === 'rematch') { pendingStart = null; continue; }
+        if (entry.kind !== 'finish') continue;
+        const key = room.code + ':' + entry.at;
+        if (doc.recorded[key]) { pendingStart = null; continue; }
+        let players = null;
+        let stakeNaira = 0;
+        if (pendingStart && Array.isArray(pendingStart.players)) {
+          players = pendingStart.players;
+          stakeNaira = pendingStart.stakeNaira || 0;
+        } else if (idx === lastFinishIdx && room.status === 'finished' &&
+          !auditLog.slice(idx + 1).some((e) => e && e.kind === 'rematch') &&
+          room.game && Array.isArray(room.game.playerIds)) {
+          players = room.game.playerIds;
+          stakeNaira = room.stakeNaira || 0;
+        }
+        pendingStart = null;
+        if (!players) { skipped += 1; continue; }
+        const humans = h2hHumans(players, room);
+        if (humans.length < 2) { doc.recorded[key] = entry.at || Date.now(); continue; }
+        const counted = h2hApplyGame(humans, entry.winnerId, stakeNaira, entry.at || Date.now(), (id) => {
+          const p = playerById(room, id);
+          return p ? p.name : (namesStore.doc.names[id] || '');
+        });
+        doc.recorded[key] = entry.at || Date.now();
+        if (counted) games += 1;
+      }
+    }
+    doc.backfill = { doneAt: Date.now(), games, skipped };
+    h2hPruneRecorded(Date.now());
+    h2hStore.save();
+    console.log('Whot h2h backfill: ' + games + ' games, ' + skipped + ' skipped');
+  } catch (e) {
+    console.log('Whot h2h could not be recorded: ' + (e && e.message ? e.message : e));
+  }
+}
+function h2hNameFor(id, pair) {
+  if (pair && pair.names && pair.names[id]) return pair.names[id];
+  if (namesStore.doc.names && namesStore.doc.names[id]) return namesStore.doc.names[id];
+  const row = leaderboardStore.doc.players && leaderboardStore.doc.players[id];
+  if (row && row.name) return row.name;
+  return 'Player';
+}
+function h2hPairView(pair, meId) {
+  const otherId = pair.a === meId ? pair.b : pair.a;
+  return {
+    id: otherId,
+    name: h2hNameFor(otherId, pair),
+    games: pair.games || 0,
+    myWins: (pair.wins && pair.wins[meId]) || 0,
+    theirWins: (pair.wins && pair.wins[otherId]) || 0,
+    other: pair.other || 0,
+    free: pair.free || 0,
+    staked: pair.staked || 0,
+    lastPlayedAt: pair.lastPlayedAt || 0
+  };
+}
+function h2hForViewer(meId, withId) {
+  const doc = h2hDoc();
+  const rivals = [];
+  for (const pair of Object.values(doc.pairs)) {
+    if (!pair || (pair.a !== meId && pair.b !== meId)) continue;
+    rivals.push(h2hPairView(pair, meId));
+  }
+  rivals.sort((x, y) => (y.games - x.games) || (y.lastPlayedAt - x.lastPlayedAt));
+  let pair = null;
+  if (withId) {
+    const found = doc.pairs[h2hPairKey(meId, withId)];
+    if (found) {
+      pair = h2hPairView(found, meId);
+      pair.recent = (found.recent || []).slice(0, 10).map((r) => ({
+        at: r.at,
+        result: r.winner === meId ? 'win' : (r.winner === withId ? 'loss' : 'other'),
+        winnerName: r.winner ? h2hNameFor(r.winner, found) : 'Someone else',
+        staked: !!r.staked
+      }));
+    }
+  }
+  return { rivals: rivals.slice(0, 50), pair };
+}
+
 loadRooms();
+backfillHeadToHead();
 
 function stakeKobo(room) { return room.stakeNaira * 100; }
 function paidHumans(room) { return room.players.filter((p) => !p.isBot && p.paid); }
@@ -505,7 +687,13 @@ function roomView(room, viewerId) {
       winStreak: (!p.isBot && !String(p.id).startsWith('g_') && streaksStore.doc.accounts && streaksStore.doc.accounts[p.id])
         ? streaksStore.doc.accounts[p.id].winStreak : 0,
       topBadge: (!p.isBot && !String(p.id).startsWith('g_') && streaksStore.doc.accounts && streaksStore.doc.accounts[p.id])
-        ? topBadgeOf(streaksStore.doc.accounts[p.id]) : null
+        ? topBadgeOf(streaksStore.doc.accounts[p.id]) : null,
+      h2h: (() => {
+        if (!viewerId || p.isBot || p.id === viewerId) return null;
+        const pair = h2hDoc().pairs[h2hPairKey(viewerId, p.id)];
+        if (!pair || !(pair.games > 0)) return null;
+        return { games: pair.games || 0, myWins: (pair.wins && pair.wins[viewerId]) || 0, theirWins: (pair.wins && pair.wins[p.id]) || 0 };
+      })()
     })),
     game,
     paused: !!room.pausedFor,
@@ -849,6 +1037,7 @@ function finishRoom(room) {
   }
   recordLeaderboard(room);
   recordProfileFinish(room);
+  recordHeadToHead(room);
   announce(room, 'finished', winner ? winner.name + ' wins the table.' : 'The match is finished.', room.winnerId);
   persistRooms();
   broadcast(room);
@@ -1392,6 +1581,7 @@ function rematch(room, playerId) {
   room.adminMailed = false;
   room.adminMail = null;
   room.leaderboardRecorded = false;
+  room.h2hRecorded = false;
   room.pausedFor = null;
   room.pauseKind = null;
   room.pauseUntil = null;
@@ -1550,7 +1740,7 @@ const server = http.createServer((req, res) => {
   if (pathname === '/api/auth/request' && req.method === 'POST') {
     guard(async () => {
       if (mailer.testMode && !TEST) { json(res, 503, { ok: false, error: 'mail', message: 'Sign-in mail is not set up yet. Nothing was sent.' }); return; }
-      if (!allow('auth:' + clientIp(req), 30, 60 * 60 * 1000)) { json(res, 429, { ok: false, error: 'rate', message: 'Too many sign-in codes from this network. Wait a bit.' }); return; }
+      if (!allow('auth:' + clientIp(req), process.env.KP_TEST === '1' ? 10000 : 30, 60 * 60 * 1000)) { json(res, 429, { ok: false, error: 'rate', message: 'Too many sign-in codes from this network. Wait a bit.' }); return; }
       let body;
       try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body', message: 'That request was not valid.' }); return; }
       const name = displayName(body.name);
@@ -1638,6 +1828,24 @@ const server = http.createServer((req, res) => {
       }
       streaksStore.save();
       json(res, 200, { ok: true, profile: publicProfile(p) });
+    });
+    return;
+  }
+  if (pathname === '/api/h2h' && req.method === 'POST') {
+    guard(async () => {
+      if (!allow('h2h:' + clientIp(req), process.env.KP_TEST === '1' ? 10000 : 120, 60 * 60 * 1000)) { json(res, 429, { ok: false, error: 'rate', message: 'Too many requests. Wait a bit.' }); return; }
+      let body;
+      try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body', message: 'That request was not valid.' }); return; }
+      const who = identity(req, body);
+      if (!who) { json(res, 401, { ok: false, error: 'auth', message: 'Enter your name, or sign in with your email.' }); return; }
+      const withId = body.with ? String(body.with).slice(0, 80) : null;
+      const out = h2hForViewer(who.id, withId);
+      json(res, 200, {
+        ok: true,
+        me: { id: who.id, name: who.name || h2hNameFor(who.id, null) },
+        rivals: out.rivals,
+        pair: out.pair
+      });
     });
     return;
   }

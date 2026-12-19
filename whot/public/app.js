@@ -100,6 +100,10 @@ const state = {
   leaderboardTab: 'all',
   weeklyLeaderboard: [],
   weeklyLoaded: false,
+  rivals: [],
+  rivalsLoaded: false,
+  rivalsError: false,
+  rivalsMe: null,
   profile: null,
   incomingChallenge: null,
   wsQueue: [],
@@ -526,32 +530,139 @@ function onlinePanelHtml() {
     : '<div class="empty-note">Nobody else is online right now. Share the link and challenge a friend when they arrive.</div>';
   return '<div class="panel" id="online-panel"><h2>Online now</h2><div style="margin-top:10px">' + rows + '</div></div>';
 }
+
+function lagosDateText(ts) {
+  if (!ts) return '';
+  try {
+    return new Date(ts).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'Africa/Lagos' });
+  } catch (e) { return ''; }
+}
+function h2hLineHtml(p) {
+  if (!p || p.isBot || !p.h2h || !(p.h2h.games > 0)) return '';
+  return '<button type="button" class="h2h-line" data-action="open-rival" data-player-id="' + esc(p.id) +
+    '" data-player-name="' + esc(p.name) + '" aria-label="Your record against ' + esc(p.name) + '">' +
+    'You vs ' + esc(p.name) + ': ' + esc(p.h2h.myWins) + '–' + esc(p.h2h.theirWins) + '</button>';
+}
+async function loadRivals(withId) {
+  if (state.demo) {
+    state.rivals = [
+      { id: 'demo-olatide', name: 'Olatide', games: 3, myWins: 1, theirWins: 2, other: 0, free: 3, staked: 0, lastPlayedAt: Date.now() },
+      { id: 'demo-long', name: 'Abdulrahman Oluwaseun', games: 5, myWins: 3, theirWins: 1, other: 1, free: 2, staked: 3, lastPlayedAt: Date.now() - 86400000 },
+      { id: 'demo-ada', name: 'Adaeze', games: 2, myWins: 2, theirWins: 0, other: 0, free: 2, staked: 0, lastPlayedAt: Date.now() - 172800000 }
+    ];
+    state.rivalsLoaded = true;
+    state.rivalsError = false;
+    const found = state.rivals.find((r) => r.id === withId) || null;
+    return {
+      ok: true, rivals: state.rivals,
+      pair: found ? Object.assign({}, found, {
+        recent: [
+          { at: Date.now(), result: 'loss', winnerName: found.name, staked: found.staked > 0 },
+          { at: Date.now() - 86400000, result: 'win', winnerName: 'Tunde', staked: false },
+          { at: Date.now() - 172800000, result: 'loss', winnerName: found.name, staked: false }
+        ]
+      }) : null
+    };
+  }
+  try {
+    const data = await api('/api/h2h', { body: { guestId: state.guestId, name: state.name, with: withId || undefined } });
+    state.rivals = data.rivals || [];
+    state.rivalsMe = data.me || null;
+    state.rivalsLoaded = true;
+    state.rivalsError = false;
+    return data;
+  } catch (e) {
+    state.rivalsLoaded = true;
+    state.rivalsError = true;
+    return null;
+  }
+}
+async function openRivalSheet(playerId, playerName) {
+  const data = await loadRivals(playerId);
+  if (!data) { toast('Could not load rivals. Try again.'); return; }
+  const pair = data.pair;
+  if (!pair) { toast('You have not played ' + (playerName || 'them') + ' yet.'); return; }
+  const myName = (state.rivalsMe && state.rivalsMe.name) || state.name || 'You';
+  const recent = (pair.recent || []).map((r) =>
+    '<div class="h2h-recent-row"><span>' + esc(lagosDateText(r.at)) + '</span>' +
+    '<span class="grow">' + (r.result === 'win' ? 'You won' : esc(r.winnerName) + ' won') + '</span>' +
+    (r.staked ? '<span class="stake-pill money">Staked</span>' : '') + '</div>').join('');
+  openSheet(
+    sheetHead(myName + ' vs ' + pair.name) +
+    '<div class="sheet-body">' +
+    '<div class="h2h-score"><div><b>' + esc(pair.myWins) + '</b><span>You</span></div>' +
+    '<div class="h2h-dash">–</div>' +
+    '<div><b>' + esc(pair.theirWins) + '</b><span>' + esc(pair.name) + '</span></div></div>' +
+    '<div class="profile-stats h2h-stats">' +
+    '<div><b>' + esc(pair.games) + '</b><span>games together</span></div>' +
+    '<div><b>' + esc(pair.free) + '</b><span>free</span></div>' +
+    '<div><b>' + esc(pair.staked) + '</b><span>staked</span></div>' +
+    '<div><b>' + esc(lagosDateText(pair.lastPlayedAt) || '–') + '</b><span>last played</span></div></div>' +
+    (pair.other > 0 ? '<p class="muted small" style="margin-top:10px">' + esc(pair.other) + (pair.other === 1 ? ' game was' : ' games were') + ' won by someone else at the table.</p>' : '') +
+    '<h3 style="margin:16px 0 8px">Recent games</h3>' +
+    (recent || '<div class="empty-note">No recent games.</div>') +
+    '<button class="btn btn-block" data-action="close-sheet" style="margin-top:16px">Close</button>' +
+    '</div>');
+}
+
 function leaderboardPanelHtml() {
-  const tab = state.leaderboardTab === 'week' ? 'week' : 'all';
-  const rowsData = tab === 'week' ? state.weeklyLeaderboard : state.leaderboard;
-  const loaded = tab === 'week' ? state.weeklyLoaded : state.leaderboardLoaded;
+  const tab = state.leaderboardTab === 'week' ? 'week' : state.leaderboardTab === 'rivals' ? 'rivals' : 'all';
   let body;
-  if (!loaded) {
-    body = '<div class="empty-note">Loading leaderboard...</div>';
-  } else if (!rowsData.length) {
-    body = '<div class="empty-note">' + (tab === 'week'
-      ? 'No games this week yet. Finish a match and lead the week.'
-      : 'No games recorded yet. Finish a match and your name lands here.') + '</div>';
+  if (tab === 'rivals') {
+    if (!state.name && !state.player) {
+      body = '<div class="empty-note">Enter your name to see your rivals.</div>';
+    } else if (!state.rivalsLoaded) {
+      body = '<div class="empty-note">Loading rivals...</div>';
+    } else if (state.rivalsError) {
+      body = '<div class="empty-note">Could not load rivals. Try again.</div>';
+    } else if (!state.rivals.length) {
+      body = '<div class="empty-note">No rivals yet. Finish a game against another player and your record shows here.</div>';
+    } else {
+      body = state.rivals.map((r) =>
+        '<button type="button" class="player-row rival-row" data-action="open-rival" data-player-id="' + esc(r.id) +
+        '" data-player-name="' + esc(r.name) + '" aria-label="Your record against ' + esc(r.name) + '">' +
+        '<span class="avatar-dot">' + esc(initials(r.name)) + '</span>' +
+        '<span class="grow rival-main"><span class="p-name">' + esc(r.name) + '</span>' +
+        '<span class="p-meta" style="display:block">' + esc(r.games) + (r.games === 1 ? ' game' : ' games') + ' together' +
+        (r.lastPlayedAt ? ' · last played ' + esc(lagosDateText(r.lastPlayedAt)) : '') +
+        (r.other > 0 ? ' · ' + esc(r.other) + ' won by someone else' : '') + '</span></span>' +
+        '<span class="rival-score"><span class="stake-pill money">You ' + esc(r.myWins) + '–' + esc(r.theirWins) + '</span>' +
+        '<span class="rival-sub">You won ' + esc(r.myWins) + ' · ' + esc(r.name) + ' won ' + esc(r.theirWins) + '</span></span>' +
+        '</button>').join('');
+    }
   } else {
-    body = rowsData.map((r, i) =>
-      '<div class="player-row"><span class="rank-dot' + (i < 3 ? ' medal-' + (i + 1) : '') + '">' +
-      (i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : (i + 1)) + '</span>' +
-      '<span class="grow"><span class="p-name">' + esc(r.name) + '</span>' +
-      '<span class="p-meta" style="display:block">' + esc(r.wins) + (r.wins === 1 ? ' win' : ' wins') +
-      ' · ' + esc(r.games) + (r.games === 1 ? ' game' : ' games') +
-      (r.streak > 1 ? ' · ' + esc(r.streak) + ' win streak' : '') +
-      (r.bestStreak > 1 ? ' · best ' + esc(r.bestStreak) : '') + '</span></span>' +
-      (r.wonKobo > 0 ? '<span class="stake-pill money">' + fmtKobo(r.wonKobo) + '</span>' : '') +
-      '</div>').join('');
+    const rowsData = tab === 'week' ? state.weeklyLeaderboard : state.leaderboard;
+    const loaded = tab === 'week' ? state.weeklyLoaded : state.leaderboardLoaded;
+    const myId = state.rivalsMe ? state.rivalsMe.id : null;
+    if (!loaded) {
+      body = '<div class="empty-note">Loading leaderboard...</div>';
+    } else if (!rowsData.length) {
+      body = '<div class="empty-note">' + (tab === 'week'
+        ? 'No games this week yet. Finish a match and lead the week.'
+        : 'No games recorded yet. Finish a match and your name lands here.') + '</div>';
+    } else {
+      body = rowsData.map((r, i) => {
+        const inner = '<span class="rank-dot' + (i < 3 ? ' medal-' + (i + 1) : '') + '">' +
+          (i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : (i + 1)) + '</span>' +
+          '<span class="grow"><span class="p-name">' + esc(r.name) + '</span>' +
+          '<span class="p-meta" style="display:block">' + esc(r.wins) + (r.wins === 1 ? ' win' : ' wins') +
+          ' · ' + esc(r.games) + (r.games === 1 ? ' game' : ' games') +
+          (r.streak > 1 ? ' · ' + esc(r.streak) + ' win streak' : '') +
+          (r.bestStreak > 1 ? ' · best ' + esc(r.bestStreak) : '') + '</span></span>' +
+          (r.wonKobo > 0 ? '<span class="stake-pill money">' + fmtKobo(r.wonKobo) + '</span>' : '');
+        if (r.id && r.id !== myId) {
+          return '<button type="button" class="player-row rival-row" data-action="open-rival" data-player-id="' + esc(r.id) +
+            '" data-player-name="' + esc(r.name) + '" aria-label="Your record against ' + esc(r.name) + '">' + inner + '</button>';
+        }
+        return '<div class="player-row">' + inner + '</div>';
+      }).join('');
+    }
   }
   return '<div class="panel" id="leaderboard-panel"><div class="row-flex"><h2 class="grow" style="margin:0">Leaderboard</h2>' +
-    '<div class="tab-row"><button type="button" class="tab-btn' + (tab === 'all' ? ' on' : '') + '" data-action="leaderboard-tab" data-tab="all">All time</button>' +
-    '<button type="button" class="tab-btn' + (tab === 'week' ? ' on' : '') + '" data-action="leaderboard-tab" data-tab="week">This week</button></div></div>' +
+    '<div class="tab-row" role="tablist" aria-label="Leaderboard views">' +
+    '<button type="button" role="tab" aria-selected="' + (tab === 'all') + '" class="tab-btn' + (tab === 'all' ? ' on' : '') + '" data-action="leaderboard-tab" data-tab="all">All time</button>' +
+    '<button type="button" role="tab" aria-selected="' + (tab === 'week') + '" class="tab-btn' + (tab === 'week' ? ' on' : '') + '" data-action="leaderboard-tab" data-tab="week">This week</button>' +
+    '<button type="button" role="tab" aria-selected="' + (tab === 'rivals') + '" class="tab-btn' + (tab === 'rivals' ? ' on' : '') + '" data-action="leaderboard-tab" data-tab="rivals">Rivals</button></div></div>' +
     '<div style="margin-top:10px">' + body + '</div></div>';
 }
 function howtoPanelHtml() {
@@ -905,7 +1016,8 @@ function renderRoomLobby(room) {
     if (!p.connected && !p.isBot && !justJoined(p)) badges.push('<span class="badge off">Offline</span>');
     return '<div class="player-row"><span class="avatar-dot">' + esc(initials(p.name)) + '</span>' +
       '<span class="grow"><span class="p-name">' + esc(p.name) + (p.id === room.youId ? ' (you)' : '') + '</span>' +
-      '<span class="p-meta" style="display:block">' + (p.isBot ? 'Computer player' : p.connected || justJoined(p) ? 'At the table' : 'Reconnecting...') + '</span></span>' +
+      '<span class="p-meta" style="display:block">' + (p.isBot ? 'Computer player' : p.connected || justJoined(p) ? 'At the table' : 'Reconnecting...') + '</span>' +
+      h2hLineHtml(p) + '</span>' +
       '<span class="chip-row" style="justify-content:flex-end">' + badges.join('') +
       (host && p.id !== room.youId ? '<button class="btn btn-sm" data-action="kick-player" data-player-id="' + esc(p.id) + '">Remove</button>' : '') +
       '</span></div>';
@@ -1330,6 +1442,9 @@ function winOverlayHtml(room) {
     html += '<p class="muted" style="margin-top:10px">' + esc(room.winnerName || 'The winner') + ' has the prize in their winnings balance.</p>';
   }
 
+  const rivalLines = (room.players || []).filter((p) => p.id !== room.youId && !p.isBot && p.h2h && p.h2h.games > 0)
+    .map((p) => '<div class="h2h-finish-line">' + h2hLineHtml(p) + '</div>').join('');
+  if (rivalLines) html += '<div style="margin-top:14px">' + rivalLines + '</div>';
   html += '<div class="btn-stack" style="margin-top:16px">';
   if (iWon) {
     html += '<button class="btn btn-green btn-big btn-block" data-action="share-win">Share your win</button>';
@@ -1628,6 +1743,7 @@ function openProfileSheet() {
     '<div><b>' + esc(p.winStreak) + '</b><span>win streak</span></div>' +
     '<div><b>' + esc(p.wins) + '</b><span>wins</span></div>' +
     '<div><b>' + esc(p.games) + '</b><span>games</span></div></div>' +
+    '<button class="btn btn-gold btn-block" data-action="open-rivals" style="margin-top:14px">Rivals</button>' +
     '<h3 style="margin:16px 0 10px">Badges</h3><div class="badge-grid">' + grid + '</div>' +
     '<button class="btn btn-block" data-action="close-sheet" style="margin-top:16px">Close</button>' +
     '</div>');
@@ -2081,6 +2197,7 @@ function onRoomUpdate(room) {
   if (room.status === 'finished' && prev && prev.status !== 'finished') {
     celebrateFinish(room);
     loadBalance();
+    loadRivals();
     state.collectMsg = '';
     if (room.winnerId === room.youId && room.stakeNaira > 0 && !room.bank) loadBanks();
   }
@@ -2437,8 +2554,24 @@ document.addEventListener('click', async (ev) => {
   }
   if (action === 'share-win') { if (state.room) shareWinCard(state.room); return; }
   if (action === 'leaderboard-tab') {
-    state.leaderboardTab = el.dataset.tab === 'week' ? 'week' : 'all';
+    state.leaderboardTab = ['week', 'rivals'].includes(el.dataset.tab) ? el.dataset.tab : 'all';
     patchHomePanel('leaderboard-panel', leaderboardPanelHtml());
+    if (state.leaderboardTab === 'rivals') {
+      loadRivals().then(() => patchHomePanel('leaderboard-panel', leaderboardPanelHtml()));
+    }
+    return;
+  }
+  if (action === 'open-rival') { openRivalSheet(el.dataset.playerId, el.dataset.playerName); return; }
+  if (action === 'open-rivals') {
+    closeSheet();
+    state.leaderboardTab = 'rivals';
+    if (state.room) leaveRoom();
+    render();
+    loadRivals().then(() => patchHomePanel('leaderboard-panel', leaderboardPanelHtml()));
+    setTimeout(() => {
+      const panel = document.getElementById('leaderboard-panel');
+      if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
     return;
   }
   if (action === 'reclaim') { wsSend({ type: 'reclaim' }); toast('Welcome back. Your seat is yours again.'); return; }
