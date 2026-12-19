@@ -558,7 +558,7 @@ async function loadRivals(withId) {
       pair: found ? Object.assign({}, found, {
         recent: [
           { at: Date.now(), result: 'loss', winnerName: found.name, staked: found.staked > 0 },
-          { at: Date.now() - 86400000, result: 'win', winnerName: 'Tunde', staked: false },
+          { at: Date.now() - 86400000, result: 'win', winnerName: state.name || 'You', staked: false },
           { at: Date.now() - 172800000, result: 'loss', winnerName: found.name, staked: false }
         ]
       }) : null
@@ -577,6 +577,32 @@ async function loadRivals(withId) {
     return null;
   }
 }
+
+function rivalRowsHtml() {
+  if (!state.name && !state.player) return '<div class="empty-note">Enter your name to see your rivals.</div>';
+  if (!state.rivalsLoaded) return '<div class="empty-note">Loading rivals...</div>';
+  if (state.rivalsError) return '<div class="empty-note">Could not load rivals. Try again.</div>';
+  if (!state.rivals.length) return '<div class="empty-note">No rivals yet. Finish a game against another player and your record shows here.</div>';
+  return state.rivals.map((r) =>
+    '<button type="button" class="player-row rival-row" data-action="open-rival" data-player-id="' + esc(r.id) +
+    '" data-player-name="' + esc(r.name) + '" aria-label="Your record against ' + esc(r.name) + '">' +
+    '<span class="avatar-dot">' + esc(initials(r.name)) + '</span>' +
+    '<span class="grow rival-main"><span class="p-name">' + esc(r.name) + '</span>' +
+    '<span class="p-meta" style="display:block">' + esc(r.games) + (r.games === 1 ? ' game' : ' games') + ' together' +
+    (r.lastPlayedAt ? ' · last played ' + esc(lagosDateText(r.lastPlayedAt)) : '') +
+    (r.other > 0 ? ' · ' + esc(r.other) + ' won by someone else' : '') + '</span></span>' +
+    '<span class="rival-score"><span class="stake-pill money">You ' + esc(r.myWins) + '–' + esc(r.theirWins) + '</span>' +
+    '<span class="rival-sub">You won ' + esc(r.myWins) + ' · ' + esc(r.name) + ' won ' + esc(r.theirWins) + '</span></span>' +
+    '</button>').join('');
+}
+async function openRivalsSheet() {
+  await loadRivals();
+  openSheet(
+    sheetHead('Rivals') +
+    '<div class="sheet-body">' + rivalRowsHtml() +
+    '<button class="btn btn-block" data-action="close-sheet" style="margin-top:16px">Close</button>' +
+    '</div>');
+}
 async function openRivalSheet(playerId, playerName) {
   const data = await loadRivals(playerId);
   if (!data) { toast('Could not load rivals. Try again.'); return; }
@@ -584,8 +610,8 @@ async function openRivalSheet(playerId, playerName) {
   if (!pair) { toast('You have not played ' + (playerName || 'them') + ' yet.'); return; }
   const myName = (state.rivalsMe && state.rivalsMe.name) || state.name || 'You';
   const recent = (pair.recent || []).map((r) =>
-    '<div class="h2h-recent-row"><span>' + esc(lagosDateText(r.at)) + '</span>' +
-    '<span class="grow">' + (r.result === 'win' ? 'You won' : esc(r.winnerName) + ' won') + '</span>' +
+    '<div class="h2h-recent-row"><span class="h2h-recent-date">' + esc(lagosDateText(r.at)) + '</span>' +
+    '<span class="grow h2h-recent-result">' + (r.result === 'win' ? 'You won' : esc(r.winnerName) + ' won') + '</span>' +
     (r.staked ? '<span class="stake-pill money">Staked</span>' : '') + '</div>').join('');
   openSheet(
     sheetHead(myName + ' vs ' + pair.name) +
@@ -594,7 +620,7 @@ async function openRivalSheet(playerId, playerName) {
     '<div class="h2h-dash">–</div>' +
     '<div><b>' + esc(pair.theirWins) + '</b><span>' + esc(pair.name) + '</span></div></div>' +
     '<div class="profile-stats h2h-stats">' +
-    '<div><b>' + esc(pair.games) + '</b><span>games together</span></div>' +
+    '<div><b>' + esc(pair.games) + '</b><span>games</span></div>' +
     '<div><b>' + esc(pair.free) + '</b><span>free</span></div>' +
     '<div><b>' + esc(pair.staked) + '</b><span>staked</span></div>' +
     '<div><b>' + esc(lagosDateText(pair.lastPlayedAt) || '–') + '</b><span>last played</span></div></div>' +
@@ -609,27 +635,7 @@ function leaderboardPanelHtml() {
   const tab = state.leaderboardTab === 'week' ? 'week' : state.leaderboardTab === 'rivals' ? 'rivals' : 'all';
   let body;
   if (tab === 'rivals') {
-    if (!state.name && !state.player) {
-      body = '<div class="empty-note">Enter your name to see your rivals.</div>';
-    } else if (!state.rivalsLoaded) {
-      body = '<div class="empty-note">Loading rivals...</div>';
-    } else if (state.rivalsError) {
-      body = '<div class="empty-note">Could not load rivals. Try again.</div>';
-    } else if (!state.rivals.length) {
-      body = '<div class="empty-note">No rivals yet. Finish a game against another player and your record shows here.</div>';
-    } else {
-      body = state.rivals.map((r) =>
-        '<button type="button" class="player-row rival-row" data-action="open-rival" data-player-id="' + esc(r.id) +
-        '" data-player-name="' + esc(r.name) + '" aria-label="Your record against ' + esc(r.name) + '">' +
-        '<span class="avatar-dot">' + esc(initials(r.name)) + '</span>' +
-        '<span class="grow rival-main"><span class="p-name">' + esc(r.name) + '</span>' +
-        '<span class="p-meta" style="display:block">' + esc(r.games) + (r.games === 1 ? ' game' : ' games') + ' together' +
-        (r.lastPlayedAt ? ' · last played ' + esc(lagosDateText(r.lastPlayedAt)) : '') +
-        (r.other > 0 ? ' · ' + esc(r.other) + ' won by someone else' : '') + '</span></span>' +
-        '<span class="rival-score"><span class="stake-pill money">You ' + esc(r.myWins) + '–' + esc(r.theirWins) + '</span>' +
-        '<span class="rival-sub">You won ' + esc(r.myWins) + ' · ' + esc(r.name) + ' won ' + esc(r.theirWins) + '</span></span>' +
-        '</button>').join('');
-    }
+    body = rivalRowsHtml();
   } else {
     const rowsData = tab === 'week' ? state.weeklyLeaderboard : state.leaderboard;
     const loaded = tab === 'week' ? state.weeklyLoaded : state.leaderboardLoaded;
@@ -2563,9 +2569,9 @@ document.addEventListener('click', async (ev) => {
   }
   if (action === 'open-rival') { openRivalSheet(el.dataset.playerId, el.dataset.playerName); return; }
   if (action === 'open-rivals') {
+    if (state.room) { openRivalsSheet(); return; }
     closeSheet();
     state.leaderboardTab = 'rivals';
-    if (state.room) leaveRoom();
     render();
     loadRivals().then(() => patchHomePanel('leaderboard-panel', leaderboardPanelHtml()));
     setTimeout(() => {

@@ -27,7 +27,7 @@ for (const pair of pairs) {
   const winsB = (pair.wins && pair.wins[pair.b]) || 0;
   console.log(
     nameA + ' vs ' + nameB + ': ' + winsA + '-' + winsB +
-    ' (' + (pair.games || 0) + ' games, ' + (pair.free || 0) + ' free, ' +
+    ' (' + (pair.games || 0) + ((pair.games || 0) === 1 ? ' game, ' : ' games, ') + (pair.free || 0) + ' free, ' +
     (pair.staked || 0) + ' staked, last ' + dateText(pair.lastPlayedAt) + ')'
   );
 }

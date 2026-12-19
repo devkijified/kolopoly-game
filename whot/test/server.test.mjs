@@ -1228,7 +1228,20 @@ test('h2h: persistence across restart and backfill from rooms.json', async () =>
     room('FIX004', 'lobby', [
       { at: now - 1000, kind: 'finish', winnerId: 'a_fix1', reason: 'checkup' },
       { at: now - 500, kind: 'rematch', hostId: 'a_fix1' }
-    ], null, [P('a_fix1', 'Fix One'), P('a_fix2', 'Fix Two')])
+    ], null, [P('a_fix1', 'Fix One'), P('a_fix2', 'Fix Two')]),
+    // finish lost its start, rematch then start with same seats: proven
+    room('FIX005', 'lobby', [
+      { at: now - 900, kind: 'finish', winnerId: 'a_fix1', reason: 'checkup' },
+      { at: now - 800, kind: 'rematch', hostId: 'a_fix1' },
+      { at: now - 700, kind: 'start', players: ['a_fix1', 'a_fix2'], stakeNaira: 0 }
+    ], null, [P('a_fix1', 'Fix One'), P('a_fix2', 'Fix Two')]),
+    // seat change between finish and next start: skipped
+    room('FIX006', 'playing', [
+      { at: now - 600, kind: 'finish', winnerId: 'a_fix3', reason: 'checkup' },
+      { at: now - 500, kind: 'rematch', hostId: 'a_fix1' },
+      { at: now - 400, kind: 'joined', playerId: 'a_fix3' },
+      { at: now - 300, kind: 'start', players: ['a_fix1', 'a_fix3'], stakeNaira: 0 }
+    ], null, [P('a_fix1', 'Fix One'), P('a_fix3', 'Fix Three')])
   ];
   fs.writeFileSync(path.join(dir, 'rooms.json'), JSON.stringify({ rooms }));
   const port2 = 4418;
@@ -1258,21 +1271,77 @@ test('h2h: persistence across restart and backfill from rooms.json', async () =>
   });
   const first = await boot();
   const doc1 = JSON.parse(fs.readFileSync(path.join(dir, 'h2h.json'), 'utf8'));
-  assert.deepEqual([doc1.backfill.games, doc1.backfill.skipped], [4, 1], 'backfill counts');
+  assert.deepEqual([doc1.backfill.games, doc1.backfill.skipped, doc1.backfill.rulesVersion], [5, 2, 2], 'backfill counts');
   const pair12 = doc1.pairs['a_fix1|a_fix2'];
-  assert.deepEqual([pair12.games, pair12.wins.a_fix1, pair12.free], [1, 1, 1]);
+  assert.deepEqual([pair12.games, pair12.wins.a_fix1, pair12.free], [2, 2, 2], 'rematch-proven game recovered');
   const pair13 = doc1.pairs['a_fix1|a_fix3'];
   assert.deepEqual([pair13.games, pair13.wins.a_fix1, pair13.wins.a_fix3, pair13.staked], [2, 1, 1, 2]);
   const pair23 = doc1.pairs['a_fix2|a_fix3'];
   assert.deepEqual([pair23.games, pair23.wins.a_fix2], [1, 1]);
-  assert.match(first.log(), /Whot h2h backfill: 4 games, 1 skipped/);
+  assert.match(first.log(), /Whot h2h backfill: 5 games, 2 skipped/);
   first.proc.kill('SIGTERM');
   await new Promise((r) => setTimeout(r, 500));
   const second = await boot();
   const doc2 = JSON.parse(fs.readFileSync(path.join(dir, 'h2h.json'), 'utf8'));
-  assert.equal(doc2.pairs['a_fix1|a_fix2'].games, 1, 'not doubled on restart');
+  assert.equal(doc2.pairs['a_fix1|a_fix2'].games, 2, 'not doubled on restart');
   assert.equal(doc2.backfill.doneAt, doc1.backfill.doneAt, 'backfill runs once');
   second.proc.kill('SIGTERM');
+  await new Promise((r) => setTimeout(r, 300));
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('h2h: backfill upgrade adds missed proven game once', async () => {
+  const { spawn: spawnChild } = await import('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'whot-h2h-up-'));
+  const now = Date.now();
+  const P = (id, name) => ({ id, name, isBot: false, paid: false, connected: false });
+  const rooms = [{
+    code: 'UPG001', status: 'lobby', stakeNaira: 0, hostId: 'a_up1', maxPlayers: 2,
+    rules: { mode: 'standard' }, gameKey: 'UPG001-key', winnerId: null, createdAt: now,
+    players: [P('a_up1', 'Up One'), P('a_up2', 'Up Two')], game: null,
+    audit: [
+      { at: now - 3000, kind: 'finish', winnerId: 'a_up1', reason: 'checkup' },
+      { at: now - 2000, kind: 'rematch', hostId: 'a_up1' },
+      { at: now - 1000, kind: 'start', players: ['a_up1', 'a_up2'], stakeNaira: 0 }
+    ]
+  }];
+  fs.writeFileSync(path.join(dir, 'rooms.json'), JSON.stringify({ rooms }));
+  fs.writeFileSync(path.join(dir, 'h2h.json'), JSON.stringify({
+    version: 1, pairs: {}, recorded: {},
+    backfill: { doneAt: now - 5000, games: 0, skipped: 1 }
+  }));
+  const port3 = 4419;
+  const boot = () => new Promise((resolve, reject) => {
+    const proc = spawnChild(process.execPath, ['whot/server.js'], {
+      cwd: root,
+      env: Object.assign({}, process.env, {
+        PORT: String(port3), KP_TEST: '1', WHOT_PAY_MODE: 'test',
+        WHOT_DATA_DIR: dir, WHOT_PUBLIC_URL: 'http://127.0.0.1:' + port3,
+        KP_AUTH_SECRET: 'test-secret', KP_ADMIN_TOKEN: 'test-admin'
+      }),
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    const deadline = Date.now() + 15000;
+    const check = async () => {
+      try {
+        const res = await fetch('http://127.0.0.1:' + port3 + '/api/health');
+        if (res.ok) return resolve(proc);
+      } catch (e) { /* wait */ }
+      if (Date.now() > deadline) return reject(new Error('boot failed'));
+      setTimeout(check, 150);
+    };
+    check();
+  });
+  let proc = await boot();
+  let doc = JSON.parse(fs.readFileSync(path.join(dir, 'h2h.json'), 'utf8'));
+  assert.equal(doc.pairs['a_up1|a_up2'].games, 1, 'upgrade recovered the game');
+  assert.deepEqual([doc.backfill.games, doc.backfill.skipped, doc.backfill.rulesVersion], [1, 0, 2]);
+  proc.kill('SIGTERM');
+  await new Promise((r) => setTimeout(r, 500));
+  proc = await boot();
+  doc = JSON.parse(fs.readFileSync(path.join(dir, 'h2h.json'), 'utf8'));
+  assert.equal(doc.pairs['a_up1|a_up2'].games, 1, 'upgrade runs once');
+  proc.kill('SIGTERM');
   await new Promise((r) => setTimeout(r, 300));
   fs.rmSync(dir, { recursive: true, force: true });
 });

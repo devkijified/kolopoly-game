@@ -368,58 +368,94 @@ function recordHeadToHead(room) {
     });
     doc.recorded[room.gameKey] = now;
     h2hPruneRecorded(now);
-    if (counted || true) h2hStore.save();
+    h2hStore.save();
   } catch (e) {
     console.log('Whot h2h could not be recorded: ' + (e && e.message ? e.message : e));
   }
 }
-function backfillHeadToHead() {
-  try {
-    const doc = h2hDoc();
-    if (doc.backfill) return;
-    let games = 0;
-    let skipped = 0;
-    for (const room of rooms.values()) {
-      const auditLog = Array.isArray(room.audit) ? room.audit : [];
-      const finishIndexes = [];
-      auditLog.forEach((entry, idx) => { if (entry && entry.kind === 'finish') finishIndexes.push(idx); });
-      const lastFinishIdx = finishIndexes.length ? finishIndexes[finishIndexes.length - 1] : -1;
-      let pendingStart = null;
-      for (let idx = 0; idx < auditLog.length; idx++) {
-        const entry = auditLog[idx];
-        if (!entry) continue;
-        if (entry.kind === 'start') { pendingStart = entry; continue; }
-        if (entry.kind === 'rematch') { pendingStart = null; continue; }
-        if (entry.kind !== 'finish') continue;
-        const key = room.code + ':' + entry.at;
-        if (doc.recorded[key]) { pendingStart = null; continue; }
-        let players = null;
-        let stakeNaira = 0;
-        if (pendingStart && Array.isArray(pendingStart.players)) {
-          players = pendingStart.players;
-          stakeNaira = pendingStart.stakeNaira || 0;
-        } else if (idx === lastFinishIdx && room.status === 'finished' &&
+const H2H_SEAT_CHANGES = new Set(['joined', 'left-lobby', 'kicked', 'bot-added']);
+function h2hBackfillScan() {
+  const doc = h2hDoc();
+  let games = 0;
+  let skipped = 0;
+  for (const room of rooms.values()) {
+    const auditLog = Array.isArray(room.audit) ? room.audit : [];
+    const finishIndexes = [];
+    auditLog.forEach((entry, idx) => { if (entry && entry.kind === 'finish') finishIndexes.push(idx); });
+    const lastFinishIdx = finishIndexes.length ? finishIndexes[finishIndexes.length - 1] : -1;
+    let pendingStart = null;
+    for (let idx = 0; idx < auditLog.length; idx++) {
+      const entry = auditLog[idx];
+      if (!entry) continue;
+      if (entry.kind === 'start') { pendingStart = entry; continue; }
+      if (entry.kind === 'rematch') { pendingStart = null; continue; }
+      if (entry.kind !== 'finish') continue;
+      const key = room.code + ':' + entry.at;
+      if (doc.recorded[key]) { pendingStart = null; continue; }
+      let players = null;
+      let stakeNaira = 0;
+      if (pendingStart && Array.isArray(pendingStart.players)) {
+        players = pendingStart.players;
+        stakeNaira = pendingStart.stakeNaira || 0;
+      } else {
+        // A rematch keeps the same seats. If the next start or finish
+        // ahead is a start, a rematch sits between, and no seat changed
+        // between, that start proves who played this finish.
+        let sawRematch = false;
+        let seatChanged = false;
+        for (let j = idx + 1; j < auditLog.length; j++) {
+          const ahead = auditLog[j];
+          if (!ahead) continue;
+          if (ahead.kind === 'rematch') sawRematch = true;
+          if (H2H_SEAT_CHANGES.has(ahead.kind)) seatChanged = true;
+          if (ahead.kind === 'start' || ahead.kind === 'finish') {
+            if (ahead.kind === 'start' && sawRematch && !seatChanged && Array.isArray(ahead.players)) {
+              players = ahead.players;
+              stakeNaira = ahead.stakeNaira || 0;
+            }
+            break;
+          }
+        }
+        if (!players && idx === lastFinishIdx && room.status === 'finished' &&
           !auditLog.slice(idx + 1).some((e) => e && e.kind === 'rematch') &&
           room.game && Array.isArray(room.game.playerIds)) {
           players = room.game.playerIds;
           stakeNaira = room.stakeNaira || 0;
         }
-        pendingStart = null;
-        if (!players) { skipped += 1; continue; }
-        const humans = h2hHumans(players, room);
-        if (humans.length < 2) { doc.recorded[key] = entry.at || Date.now(); continue; }
-        const counted = h2hApplyGame(humans, entry.winnerId, stakeNaira, entry.at || Date.now(), (id) => {
-          const p = playerById(room, id);
-          return p ? p.name : (namesStore.doc.names[id] || '');
-        });
-        doc.recorded[key] = entry.at || Date.now();
-        if (counted) games += 1;
       }
+      pendingStart = null;
+      if (!players) { skipped += 1; continue; }
+      const humans = h2hHumans(players, room);
+      if (humans.length < 2) { doc.recorded[key] = entry.at || Date.now(); continue; }
+      const counted = h2hApplyGame(humans, entry.winnerId, stakeNaira, entry.at || Date.now(), (id) => {
+        const p = playerById(room, id);
+        return p ? p.name : (namesStore.doc.names[id] || '');
+      });
+      doc.recorded[key] = entry.at || Date.now();
+      if (counted) games += 1;
     }
-    doc.backfill = { doneAt: Date.now(), games, skipped };
+  }
+  return { games, skipped };
+}
+function backfillHeadToHead() {
+  try {
+    const doc = h2hDoc();
+    if (doc.backfill && doc.backfill.doneAt && (doc.backfill.rulesVersion || 0) >= 2) return;
+    const upgrading = !!(doc.backfill && doc.backfill.doneAt);
+    const scan = h2hBackfillScan();
+    if (upgrading) {
+      doc.backfill = {
+        doneAt: doc.backfill.doneAt,
+        games: (doc.backfill.games || 0) + scan.games,
+        skipped: scan.skipped,
+        rulesVersion: 2
+      };
+    } else {
+      doc.backfill = { doneAt: Date.now(), games: scan.games, skipped: scan.skipped, rulesVersion: 2 };
+    }
     h2hPruneRecorded(Date.now());
     h2hStore.save();
-    console.log('Whot h2h backfill: ' + games + ' games, ' + skipped + ' skipped');
+    console.log('Whot h2h backfill: ' + doc.backfill.games + ' games, ' + doc.backfill.skipped + ' skipped');
   } catch (e) {
     console.log('Whot h2h could not be recorded: ' + (e && e.message ? e.message : e));
   }

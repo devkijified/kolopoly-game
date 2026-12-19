@@ -1520,3 +1520,16 @@ body.finished-game .market-btn { pointer-events: none !important; }
 button.rival-row { appearance: none; -webkit-appearance: none; box-sizing: border-box; }
 .rival-row .grow { flex: 1 1 auto; min-width: 0; }
 .h2h-line { white-space: nowrap; }
+.h2h-recent-date { min-width: 58px; white-space: nowrap; flex-shrink: 0; }
+.h2h-recent-result { min-width: 0; overflow-wrap: anywhere; }
+.h2h-recent-row .stake-pill { white-space: nowrap; flex-shrink: 0; }
+.h2h-stats div { min-width: 0; padding: 10px 2px; }
+.h2h-stats span { display: block; font-size: 11px; white-space: nowrap; }
+.h2h-line { min-height: 44px; padding: 10px 14px; }
+body[data-view='lobby'] #toast-root {
+  top: calc(64px + env(safe-area-inset-top));
+  bottom: auto;
+}
+.h2h-line { max-width: 100%; overflow: hidden; text-overflow: ellipsis; box-sizing: border-box; }
+.player-row .grow { min-width: 0; }
+.h2h-line { white-space: normal; overflow: visible; text-overflow: clip; text-align: center; line-height: 1.25; }
