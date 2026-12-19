@@ -109,6 +109,8 @@ const state = {
   wsQueue: [],
   adminToken: '',
   adminData: null,
+  adminMusic: null,
+  adminMusicNote: '',
   banks: null,
   banksLoading: false,
   collectMsg: '',
@@ -294,8 +296,68 @@ function scheduleMusic() {
     MUSIC.nextAt += stepDur;
   }
 }
+let musicCustom = null; // {url, volume} from /api/music, null = synth lounge
+let customSrc = null;
+let customGain = null;
+function customTarget() { return 0.32 * ((musicCustom && musicCustom.volume != null ? musicCustom.volume : 60) / 100); }
+function startCustomMusic(fadeSec) {
+  if (state.soundMode !== 'all' || !musicCustom || customSrc) return;
+  const ctx = ensureAudio();
+  if (!ctx || ctx.state !== 'running') return;
+  const url = musicCustom.url;
+  fetch(url).then((r) => (r.ok ? r.arrayBuffer() : null))
+    .then((ab) => (ab ? ctx.decodeAudioData(ab) : null))
+    .then((buf) => {
+      if (!buf || customSrc || !musicCustom || musicCustom.url !== url || state.soundMode !== 'all') return;
+      const src = ctx.createBufferSource();
+      src.buffer = buf; src.loop = true;
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      src.connect(gain); gain.connect(ctx.destination);
+      const t = ctx.currentTime;
+      gain.gain.linearRampToValueAtTime(customTarget(), t + (fadeSec || 4));
+      try { src.start(); } catch (e) { return; }
+      customSrc = src; customGain = gain;
+    }).catch(() => {});
+}
+function stopCustomMusic(fadeSec) {
+  if (!customSrc || !audioCtx) { customSrc = null; customGain = null; return; }
+  const src = customSrc, gain = customGain;
+  customSrc = null; customGain = null;
+  const t = audioCtx.currentTime;
+  if (gain) {
+    gain.gain.cancelScheduledValues(t);
+    gain.gain.setValueAtTime(gain.gain.value, t);
+    gain.gain.linearRampToValueAtTime(0, t + (fadeSec || 0.8));
+  }
+  setTimeout(() => { try { src.stop(); } catch (e) {} }, ((fadeSec || 0.8) * 1000) + 100);
+}
+function applyMusicInfo(info) {
+  const next = info && info.custom && info.url ? { url: info.url, volume: info.volume == null ? 60 : info.volume } : null;
+  const sameTrack = JSON.stringify(next) === JSON.stringify(musicCustom);
+  const wasCustom = !!musicCustom;
+  musicCustom = next;
+  if (state.soundMode !== 'all' || !audioCtx || audioCtx.state !== 'running') return;
+  if (next && !sameTrack) {
+    // Crossfade: synth or old track fades out over 3s, new track in.
+    if (MUSIC.timer) { clearInterval(MUSIC.timer); MUSIC.timer = null; }
+    stopCustomMusic(3);
+    startCustomMusic(3);
+  } else if (next && sameTrack && customGain) {
+    const t = audioCtx.currentTime;
+    customGain.gain.cancelScheduledValues(t);
+    customGain.gain.setValueAtTime(customGain.gain.value, t);
+    customGain.gain.linearRampToValueAtTime(customTarget(), t + 1);
+  } else if (!next && wasCustom) {
+    stopCustomMusic(3);
+    startMusic();
+  }
+}
+fetch('/api/music').then((r) => (r.ok ? r.json() : null)).then((info) => { if (info) applyMusicInfo(info); }).catch(() => {});
 function startMusic() {
-  if (state.soundMode !== 'all' || MUSIC.timer) return;
+  if (state.soundMode !== 'all') return;
+  if (musicCustom) { startCustomMusic(4); return; }
+  if (MUSIC.timer) return;
   const ctx = ensureAudio();
   if (!ctx || ctx.state !== 'running') return;
   MUSIC.nextAt = ctx.currentTime + 0.06;
@@ -305,6 +367,7 @@ function startMusic() {
 function stopMusic() {
   if (MUSIC.timer) clearInterval(MUSIC.timer);
   MUSIC.timer = null;
+  stopCustomMusic(0.8);
 }
 function applySoundMode() {
   store.set('whot_sound', state.soundMode);
@@ -1527,6 +1590,34 @@ function openShapePicker(cardId) {
 }
 
 /* ---------------- Admin ---------------- */
+function adminMusicHtml() {
+  const m = state.adminMusic || { custom: false, name: 'Default', source: 'Built in', volume: 60 };
+  const size = m.sizeBytes ? (m.sizeBytes > 1048576 ? (m.sizeBytes / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(m.sizeBytes / 1024)) + ' KB') : '';
+  const len = m.durationSec ? Math.floor(m.durationSec / 60) + ':' + String(Math.round(m.durationSec % 60)).padStart(2, '0') : '';
+  const meta = [m.custom ? m.source : 'Built in', size, len].filter(Boolean).join(' · ');
+  return '<div class="panel"><h2>Ambient music</h2>' +
+    '<p class="muted small">Replace the background track every player hears. It loops soft under the game.</p>' +
+    '<p style="margin:10px 0;overflow-wrap:anywhere"><b>' + esc(m.custom ? m.name : 'Default') + '</b> <span class="muted small">' + esc(meta) + '</span></p>' +
+    '<div class="btn-row"><button class="btn" data-action="music-preview">Preview</button>' +
+    '<label style="display:inline-flex;align-items:center;gap:8px;min-height:44px">Volume ' +
+    '<input id="music-volume" type="range" min="10" max="100" step="5" value="' + esc(m.volume == null ? 60 : m.volume) + '" style="width:88px">' +
+    '<span id="music-volume-val">' + esc(m.volume == null ? 60 : m.volume) + '%</span></label></div>' +
+    '<label class="field" style="margin-top:10px"><span>Paste audio link</span>' +
+    '<input type="url" id="music-url" inputmode="url" placeholder="https://example.com/track.mp3" autocomplete="off"></label>' +
+    '<div class="btn-row"><button class="btn btn-gold" data-action="music-use">Use this track</button>' +
+    '<label class="btn" style="display:inline-flex;align-items:center;cursor:pointer">Upload file' +
+    '<input id="music-file" type="file" accept=".mp3,.m4a,.aac,.wav,audio/mpeg,audio/mp4,audio/wav" hidden></label>' +
+    '<button class="btn" data-action="music-reset">Back to default</button></div>' +
+    (state.adminMusicNote ? '<p class="muted small" role="status" style="margin-top:8px">' + esc(state.adminMusicNote) + '</p>' : '') +
+    '</div>';
+}
+let adminMusicAudio = null;
+async function musicAdminCall(path, body) {
+  const res = await fetch(path, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.ok === false) throw new Error(data.message || 'That track could not be used.');
+  return data;
+}
 function renderAdmin() {
   let body = '';
   if (!state.adminData) {
@@ -1570,6 +1661,7 @@ function renderAdmin() {
         '</span></span><span class="badge paid">' + fmtKobo(b.balanceKobo) + '</span></div>').join('')
         : '<div class="empty-note">No winnings balances yet.</div>') +
       '</div></div>';
+    body += adminMusicHtml();
     body += '<div class="panel"><h2>Rooms</h2><div style="margin-top:8px">' +
       (rooms.length ? rooms.map((r) =>
         '<div class="copy-row"><span class="grow"><b>' + esc(r.code) + '</b> · ' + esc(r.status) + ' · ' +
@@ -1585,6 +1677,7 @@ function renderAdmin() {
 async function loadAdminQueue() {
   const data = await api('/api/admin/queue', { admin: true });
   state.adminData = data;
+  try { state.adminMusic = await api('/api/admin/music', { admin: true }); } catch (e) { /* keep card */ }
   renderAdmin();
 }
 
@@ -2065,6 +2158,7 @@ function connectPresence() {
   ws.addEventListener('message', (ev) => {
     let msg;
     try { msg = JSON.parse(ev.data); } catch (e) { return; }
+    if (msg.type === 'music-changed') { applyMusicInfo(msg); return; }
     if (msg.type === 'presence') {
       state.onlinePlayers = msg.players || [];
       if (msg.youId) state.presenceId = msg.youId;
@@ -2131,7 +2225,8 @@ function connectWs(code) {
   ws.addEventListener('message', (ev) => {
     let msg;
     try { msg = JSON.parse(ev.data); } catch (e) { return; }
-    if (msg.type === 'room' && msg.room) onRoomUpdate(msg.room);
+    if (msg.type === 'music-changed') applyMusicInfo(msg);
+    else if (msg.type === 'room' && msg.room) onRoomUpdate(msg.room);
     else if (msg.type === 'error') {
       const text = msg.message || 'Something went wrong.';
       const gameplayError = /match is not running|match is paused|already finished|not your turn|not in your hand|does not match|must pick|pick from the Market|cannot be played|pick the shape/i.test(text);
@@ -2726,6 +2821,34 @@ document.addEventListener('click', async (ev) => {
     }
     return;
   }
+  if (action === 'music-use' || action === 'music-reset' || action === 'music-preview') {
+    try {
+      if (action === 'music-preview') {
+        if (adminMusicAudio && !adminMusicAudio.paused) { adminMusicAudio.pause(); el.textContent = 'Preview'; return; }
+        const m = state.adminMusic;
+        if (!m || !m.custom) { state.adminMusicNote = 'Default is the built-in lounge music. Set a track to preview it here.'; renderAdmin(); return; }
+        adminMusicAudio = new Audio(m.url);
+        adminMusicAudio.loop = true;
+        adminMusicAudio.volume = ((m.volume || 60) / 100) * 0.5;
+        adminMusicAudio.addEventListener('loadedmetadata', () => {
+          if (state.adminMusic && !state.adminMusic.durationSec && isFinite(adminMusicAudio.duration)) {
+            state.adminMusic.durationSec = Math.round(adminMusicAudio.duration);
+          }
+        });
+        await adminMusicAudio.play();
+        el.textContent = 'Stop preview';
+        return;
+      }
+      state.adminMusicNote = action === 'music-use' ? 'Fetching the track...' : '';
+      renderAdmin();
+      state.adminMusic = action === 'music-use'
+        ? await musicAdminCall('/api/admin/music/url', { url: ($('#music-url') || {}).value || '' })
+        : await musicAdminCall('/api/admin/music/reset');
+      state.adminMusicNote = action === 'music-use' ? 'Track is live. Players crossfade to it.' : 'Back to the built-in lounge music.';
+    } catch (e) { state.adminMusicNote = e.message; }
+    renderAdmin();
+    return;
+  }
   if (action === 'admin-refresh') {
     try { await loadAdminQueue(); } catch (e) { toast(e.message); }
     return;
@@ -2755,7 +2878,36 @@ document.addEventListener('keydown', (ev) => {
     if (ev.target.id === 'admin-token') { const b = $('[data-action="admin-unlock"]'); if (b) b.click(); }
   }
 });
+document.addEventListener('change', async (ev) => {
+  if (ev.target.id === 'music-file') {
+    const file = ev.target.files && ev.target.files[0];
+    if (!file) return;
+    state.adminMusicNote = 'Uploading...';
+    renderAdmin();
+    try {
+      const res = await fetch('/api/admin/music/upload', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': file.type || 'application/octet-stream', 'x-file-name': encodeURIComponent(file.name) },
+        body: file
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) throw new Error(data.message || 'That track could not be used.');
+      state.adminMusic = data;
+      state.adminMusicNote = 'Track is live. Players crossfade to it.';
+    } catch (e) { state.adminMusicNote = e.message; }
+    renderAdmin();
+  }
+  if (ev.target.id === 'music-volume') {
+    try {
+      state.adminMusic = await musicAdminCall('/api/admin/music/volume', { volume: Number(ev.target.value) });
+      renderAdmin();
+    } catch (e) { state.adminMusicNote = e.message; renderAdmin(); }
+  }
+});
 document.addEventListener('input', (ev) => {
+  if (ev.target.id === 'music-volume') {
+    const v = $('#music-volume-val'); if (v) v.textContent = ev.target.value + '%';
+  }
   if (ev.target.id === 'home-name') {
     state.name = ev.target.value;
     store.set('whot_name', state.name.trim());

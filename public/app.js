@@ -320,7 +320,50 @@ let musicLevel = (() => {
   return 'low';
 })();
 let musicBus = null, musicSrc = null, musicBuf = null, musicFetch = null, musicWanted = false, musicGestured = false, musicDuckUntil = 0;
-function musicTarget() { return muted || !musicWanted ? 0 : MUSIC_LEVELS[musicLevel] || 0; }
+let musicCustom = null; // {url, volume} from /api/music, null = built-in track
+let musicSrcGain = null;
+function musicUrlNow() { return musicCustom && musicCustom.url ? musicCustom.url : MUSIC_URL; }
+function applyMusicInfo(info) {
+  const next = info && info.custom && info.url ? { url: info.url, volume: info.volume == null ? 60 : info.volume } : null;
+  const changed = JSON.stringify(next) !== JSON.stringify(musicCustom);
+  musicCustom = next;
+  if (!changed) return;
+  musicBuf = null; musicFetch = null;
+  if (musicSrc && audioCtx && musicTarget()) {
+    // Crossfade: fetch and decode the new bed, fade old out, new in.
+    const ctx = audioCtx;
+    const oldSrc = musicSrc, oldGain = musicSrcGain;
+    fetch(musicUrlNow()).then((r) => (r.ok ? r.arrayBuffer() : null))
+      .then((ab) => (ab ? ctx.decodeAudioData(ab) : null))
+      .then((buf) => {
+        if (!buf) return; // keep current music silently
+        musicBuf = buf;
+        const src = ctx.createBufferSource();
+        src.buffer = buf; src.loop = true; src.loopStart = 0;
+        src.loopEnd = musicCustom ? buf.duration : Math.min(buf.duration, 16);
+        const gain = ctx.createGain();
+        gain.gain.value = 0;
+        src.connect(gain); gain.connect(musicBus);
+        const t = ctx.currentTime;
+        gain.gain.linearRampToValueAtTime(1, t + 3);
+        if (oldGain) {
+          oldGain.gain.cancelScheduledValues(t);
+          oldGain.gain.setValueAtTime(oldGain.gain.value, t);
+          oldGain.gain.linearRampToValueAtTime(0, t + 3);
+        }
+        musicBus.gain.cancelScheduledValues(t);
+        musicBus.gain.setValueAtTime(musicBus.gain.value, t);
+        musicBus.gain.linearRampToValueAtTime(musicTarget(), t + 3);
+        try { src.start(); } catch (e) { return; }
+        musicSrc = src; musicSrcGain = gain;
+        setTimeout(() => { try { oldSrc.stop(); } catch (e) {} }, 3200);
+      }).catch(() => {});
+  } else {
+    syncMusic();
+  }
+}
+fetch('/api/music').then((r) => (r.ok ? r.json() : null)).then((info) => { if (info) applyMusicInfo(info); }).catch(() => {});
+function musicTarget() { const base = muted || !musicWanted ? 0 : MUSIC_LEVELS[musicLevel] || 0; return musicCustom ? base * ((musicCustom.volume == null ? 60 : musicCustom.volume) / 100) : base; }
 function duckMusic() {
   if (!audioCtx || !musicBus || !musicSrc) return;
   const nowMs = performance.now();
@@ -362,7 +405,7 @@ function syncMusic() {
     // cold server can answer 503 while it wakes, and a decode can
     // hiccup. Clear musicFetch on any failure so the next sync
     // retries the fetch instead of reusing a dead promise.
-    musicFetch = fetch(MUSIC_URL).then((r) => (r.ok ? r.arrayBuffer() : null))
+    musicFetch = fetch(musicUrlNow()).then((r) => (r.ok ? r.arrayBuffer() : null))
       .then((ab) => (ab ? ctx.decodeAudioData(ab) : null))
       .then((buf) => { musicBuf = buf; if (!buf) musicFetch = null; return buf; })
       .catch(() => { musicFetch = null; return null; });
@@ -372,8 +415,12 @@ function syncMusic() {
     whenRunning(ctx, () => {
       if (musicSrc || !musicTarget()) return;
       const src = ctx.createBufferSource();
-      src.buffer = buf; src.loop = true; src.loopStart = 0; src.loopEnd = Math.min(buf.duration, 16);
-      src.connect(musicBus);
+      src.buffer = buf; src.loop = true; src.loopStart = 0;
+      src.loopEnd = musicCustom ? buf.duration : Math.min(buf.duration, 16);
+      const srcGain = ctx.createGain();
+      srcGain.gain.value = 1;
+      src.connect(srcGain); srcGain.connect(musicBus);
+      musicSrcGain = srcGain;
       const t = ctx.currentTime;
       musicBus.gain.cancelScheduledValues(t);
       musicBus.gain.setValueAtTime(0, t);
@@ -1318,6 +1365,7 @@ function connect() {
     if (resumeWatchdog) { clearTimeout(resumeWatchdog); resumeWatchdog = null; }
     let msg;
     try { msg = JSON.parse(ev.data); } catch { return; }
+    if (msg.type === 'music-changed') { applyMusicInfo(msg); return; }
     if (msg.type === 'switch_room' && msg.code && window.KOLOPOLY_EDGE) {
       if (lastEntry) pendingEntry = lastEntry;
       edgePath = '/room/' + String(msg.code).toUpperCase();

@@ -657,6 +657,96 @@
   const compSaveBtn = $('comp-save-btn');
   if (compSaveBtn) compSaveBtn.addEventListener('click', saveCompetition);
 
+
+  // Ambient music card
+  let musicInfo = null;
+  let musicAudio = null;
+  function musicNote(text, bad) {
+    const n = $('music-note');
+    if (n) { n.textContent = text || ''; n.className = 'comp-note' + (bad ? ' bad' : ''); }
+  }
+  function fmtSize(bytes) {
+    if (!bytes) return '';
+    return bytes > 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(bytes / 1024)) + ' KB';
+  }
+  function fmtLen(sec) {
+    if (!sec) return '';
+    return Math.floor(sec / 60) + ':' + String(Math.round(sec % 60)).padStart(2, '0');
+  }
+  function renderMusic(info) {
+    musicInfo = info;
+    const name = $('music-name'); if (!name) return;
+    name.textContent = info.custom ? info.name : 'Default';
+    const bits = [info.custom ? info.source : 'Built in', fmtSize(info.sizeBytes), fmtLen(info.durationSec)].filter(Boolean);
+    $('music-meta').textContent = bits.join(' · ');
+    $('music-volume').value = info.volume == null ? 60 : info.volume;
+    $('music-volume-val').textContent = (info.volume == null ? 60 : info.volume) + '%';
+    $('music-preview').textContent = musicAudio && !musicAudio.paused ? 'Stop preview' : 'Preview';
+  }
+  async function musicCall(path, body) {
+    const res = await fetch(path, {
+      method: 'POST', credentials: 'same-origin', cache: 'no-store',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(body || {})
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) throw new Error(data.message || 'That track could not be used.');
+    return data;
+  }
+  async function loadMusic() {
+    try {
+      const res = await fetch('/ops/music', { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } });
+      if (res.ok) renderMusic(await res.json());
+    } catch (e) { /* card keeps default text */ }
+  }
+  if ($('music-use')) {
+    $('music-use').addEventListener('click', async () => {
+      musicNote('Fetching the track...');
+      try { renderMusic(await musicCall('/ops/music/url', { url: $('music-url').value.trim() })); musicNote('Track is live. Players crossfade to it.'); }
+      catch (e) { musicNote(e.message, true); }
+    });
+    $('music-file').addEventListener('change', async (ev) => {
+      const file = ev.target.files && ev.target.files[0];
+      if (!file) return;
+      musicNote('Uploading...');
+      try {
+        const res = await fetch('/ops/music/upload', {
+          method: 'POST', credentials: 'same-origin', cache: 'no-store',
+          headers: { 'Content-Type': file.type || 'application/octet-stream', 'x-file-name': encodeURIComponent(file.name), Accept: 'application/json' },
+          body: file
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.ok === false) throw new Error(data.message || 'That track could not be used.');
+        renderMusic(data); musicNote('Track is live. Players crossfade to it.');
+      } catch (e) { musicNote(e.message, true); }
+      ev.target.value = '';
+    });
+    $('music-reset').addEventListener('click', async () => {
+      try { renderMusic(await musicCall('/ops/music/reset')); musicNote('Back to the built-in track.'); }
+      catch (e) { musicNote(e.message, true); }
+    });
+    $('music-volume').addEventListener('input', (ev) => { $('music-volume-val').textContent = ev.target.value + '%'; });
+    $('music-volume').addEventListener('change', async (ev) => {
+      try { renderMusic(await musicCall('/ops/music/volume', { volume: Number(ev.target.value) })); }
+      catch (e) { musicNote(e.message, true); }
+    });
+    $('music-preview').addEventListener('click', () => {
+      if (musicAudio && !musicAudio.paused) { musicAudio.pause(); renderMusic(musicInfo || {}); return; }
+      const src = musicInfo && musicInfo.custom ? musicInfo.url : '/sfx/ambient-highlife.mp3';
+      musicAudio = new Audio(src);
+      musicAudio.loop = true;
+      musicAudio.volume = ((musicInfo && musicInfo.volume) || 60) / 100 * 0.5;
+      musicAudio.addEventListener('loadedmetadata', () => {
+        if (musicInfo && !musicInfo.durationSec && isFinite(musicAudio.duration)) {
+          musicInfo.durationSec = Math.round(musicAudio.duration); renderMusic(musicInfo);
+        }
+      });
+      musicAudio.play().then(() => renderMusic(musicInfo || {})).catch(() => musicNote('Preview could not play.', true));
+    });
+    loadMusic();
+    setInterval(() => { const d = $('desk'); if (document.visibilityState === 'visible' && d && !d.hidden && !musicInfo) loadMusic(); }, 5000);
+  }
+
   const preset = document.body.dataset.error || '';
   if (preset) setGateError(preset);
 

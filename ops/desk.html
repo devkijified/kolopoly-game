@@ -84,6 +84,27 @@
         </form>
       </dialog>
 
+      <section class="panel music-panel" aria-label="Ambient music">
+        <div class="panel-head stack">
+          <h2>Ambient music</h2>
+          <p class="fine">Replace the background track every player hears. It loops soft under the game.</p>
+        </div>
+        <p class="music-now"><b id="music-name">Default</b> <span class="fine" id="music-meta">Built in</span></p>
+        <div class="music-row">
+          <button id="music-preview" class="ghost" type="button">Preview</button>
+          <label class="music-vol">Volume <input id="music-volume" type="range" min="10" max="100" step="5" value="60"> <span id="music-volume-val">60%</span></label>
+        </div>
+        <label class="music-field"><span>Paste audio link</span>
+          <input id="music-url" type="url" inputmode="url" placeholder="https://example.com/track.mp3" autocomplete="off">
+        </label>
+        <div class="music-row">
+          <button id="music-use" class="gold" type="button">Use this track</button>
+          <label class="ghost music-upload">Upload file<input id="music-file" type="file" accept=".mp3,.m4a,.aac,.wav,audio/mpeg,audio/mp4,audio/wav" hidden></label>
+          <button id="music-reset" class="ghost" type="button">Back to default</button>
+        </div>
+        <p id="music-note" class="comp-note" role="status"></p>
+      </section>
+
       <section class="stats legacy" aria-label="Live now">
         <article class="stat">
           <p class="kicker">Tables live</p>

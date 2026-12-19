@@ -18,6 +18,7 @@ const { createPayProvider } = require('../pay-provider');
 const { createPayouts } = require('../payouts');
 const engine = require('./engine');
 const bot = require('./bot');
+const { createMusicStore } = require('../music-store');
 
 const PUBLIC = path.join(__dirname, 'public');
 const FONT_DIR = path.join(__dirname, '..', 'public', 'fonts');
@@ -54,6 +55,8 @@ function naira(kobo) {
   return '₦' + String(whole).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
 
+let musicBroadcast = () => {};
+const musicStore = createMusicStore({ dataDir: DATA_DIR, broadcast: (info) => musicBroadcast(info) });
 const auth = createAuth({});
 const mailer = createMailer({});
 if (auth.ephemeral) console.log('Whot sign-in uses a boot secret. Set KP_AUTH_SECRET so a Kolopoly account is the same person here.');
@@ -2256,6 +2259,33 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  if (pathname === '/api/music' && req.method === 'GET') { json(res, 200, musicStore.publicInfo()); return; }
+  if (pathname.startsWith('/music/') && req.method === 'GET') {
+    if (musicStore.serve(req, res, pathname)) return;
+    json(res, 404, { ok: false, error: 'not-found' }); return;
+  }
+  if (pathname.startsWith('/api/admin/music')) {
+    guard(async () => {
+      if (!adminToken()) { json(res, 503, { ok: false, error: 'locked', message: 'Admin is locked until KP_ADMIN_TOKEN is set.' }); return; }
+      if (!adminOk(req)) { json(res, 401, { ok: false, error: 'auth', message: 'Open the desk first.' }); return; }
+      try {
+        if (pathname === '/api/admin/music' && req.method === 'GET') { json(res, 200, musicStore.adminInfo()); return; }
+        if (pathname === '/api/admin/music/upload' && req.method === 'POST') {
+          const name = decodeURIComponent(String(req.headers['x-file-name'] || 'track.mp3'));
+          json(res, 200, await musicStore.upload(req, name)); return;
+        }
+        let body = {};
+        try { body = await readJson(req); } catch (e) { body = {}; }
+        if (pathname === '/api/admin/music/url' && req.method === 'POST') json(res, 200, await musicStore.setFromUrl(body.url));
+        else if (pathname === '/api/admin/music/volume' && req.method === 'POST') json(res, 200, musicStore.setVolume(body.volume));
+        else if (pathname === '/api/admin/music/reset' && req.method === 'POST') json(res, 200, musicStore.reset());
+        else json(res, 405, { ok: false, error: 'method' });
+      } catch (e) {
+        json(res, e.status || 400, { ok: false, error: 'music', message: e.message || 'That track could not be used.' });
+      }
+    });
+    return;
+  }
   // ---- admin desk ------------------------------------------------------
   if (pathname === '/api/admin/unlock' && req.method === 'POST') {
     guard(async () => {
@@ -2485,6 +2515,10 @@ const server = http.createServer((req, res) => {
 
 // ---- WebSocket ---------------------------------------------------------
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 });
+musicBroadcast = (info) => {
+  const msg = JSON.stringify(Object.assign({ type: 'music-changed' }, info));
+  for (const client of wss.clients) { try { if (client.readyState === 1) client.send(msg); } catch (e) {} }
+};
 wss.on('connection', (ws) => {
   const rec = { ws, room: null, playerId: null };
   const helloTimer = setTimeout(() => { try { ws.close(4001, 'hello timeout'); } catch (e) { /* gone */ } }, 15000);

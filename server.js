@@ -12,6 +12,7 @@ const { WebSocketServer } = require('ws');
 const { createGameHost } = require('./game-host');
 const { createRetention } = require('./retention');
 const { createOps } = require('./ops');
+const { createMusicStore } = require('./music-store');
 const { createCompetition } = require('./competition');
 const { createPrizeLedger } = require('./prize-ledger');
 const { createTestProvider, createRedirectProvider, createOffProvider } = require('./pay-provider');
@@ -514,7 +515,10 @@ function errorRate() {
   while (recentErrors.length && recentErrors[0] < cut) recentErrors.shift();
   return recentErrors.length;
 }
+let musicBroadcast = () => {};
+const musicStore = createMusicStore({ dataDir: DATA_DIR, broadcast: (info) => musicBroadcast(info) });
 const ops = createOps({
+  music: musicStore,
   rooms, retention, competition, prizes: prizeLedger,
   money: { view: moneyView, action: moneyAction },
   seed: TEST,
@@ -559,6 +563,11 @@ const server = http.createServer((req, res) => {
   if (ops.accepts(req)) { ops.handle(req, res); return; }
   if (retention.accepts(req)) { retention.handle(req, res); return; }
   const cleanUrl = req.url.split('?')[0];
+  if (cleanUrl === '/api/music' && req.method === 'GET') { sendJson(res, 200, musicStore.publicInfo()); return; }
+  if (cleanUrl.startsWith('/music/') && req.method === 'GET') {
+    if (musicStore.serve(req, res, cleanUrl)) return;
+    res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('Not found'); return;
+  }
   // Email sign-in for paid play. The code goes out through the mailer
   // seam; in test mode on the test transport the response also carries
   // the code, which is how the suite proves the flow without a mailbox.
@@ -947,6 +956,10 @@ function allowWsMessage(ip) { return noteWindow(msgTimes, ip, WS_MSG_WINDOW_MS, 
 
 const wss = new WebSocketServer({ server, perMessageDeflate: false, maxPayload: WS_MAX_PAYLOAD });
 socketCount = () => wss.clients.size;
+musicBroadcast = (info) => {
+  const msg = JSON.stringify(Object.assign({ type: 'music-changed' }, info));
+  for (const client of wss.clients) { try { if (client.readyState === 1) client.send(msg); } catch (e) {} }
+};
 wss.on('connection', (ws, req) => {
   // An oversized frame is an 'error' on this socket. Without a listener
   // the whole process dies, which is the opposite of a payload cap.
