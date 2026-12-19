@@ -870,7 +870,7 @@ async function loadLeaderboard() {
   }
 }
 function readName() {
-  const input = $('#home-name');
+  const input = $('#create-name') || $('#home-name');
   const name = (input ? input.value : state.name).trim();
   if (name) { state.name = name; store.set('whot_name', name); }
   return state.name;
@@ -904,6 +904,9 @@ function createSheetHtml() {
     '" data-action="stake-chip" data-value="' + v + '">' + fmtNaira(v) + '</button>').join('');
 
   let body = '';
+  if (!state.name) {
+    body += '<label class="field"><span>Your name</span><input type="text" id="create-name" maxlength="24" autocomplete="name" placeholder="e.g. Tunde"></label>';
+  }
   body += '<div class="seg-label">Table type</div><div class="seg" role="group" aria-label="Table type">' +
     '<button type="button" class="' + (!c.staked ? 'on' : '') + '" data-action="create-type" data-value="free">Free</button>' +
     '<button type="button" class="' + (c.staked ? 'on' : '') + '" data-action="create-type" data-value="staked">Staked ₦</button></div>';
@@ -1260,7 +1263,7 @@ function renderTable(room) {
     '<span class="chip dark">' + hand.length + (hand.length === 1 ? ' card' : ' cards') + '</span>' +
     '</div>' +
     '<div class="hand-wrap" id="hand-wrap"><div class="hand-scroll' + (fits ? ' fits' : ' scrolls') + '" id="hand-scroll">' + (handHtml || '<div class="hand-hint">No cards in hand.</div>') + '</div></div>' +
-    (room.status === 'finished' ? '' :
+    (room.status === 'finished' || room.isTutorial ? '' :
       '<div class="hand-hint">' + (myTurn
         ? (g.pendingPick ? 'Block with a 2, or tap Market to pick.' : 'Tap a glowing card to play it.')
         : 'Your cards glow when it is your turn.') + '</div>') +
@@ -1300,7 +1303,7 @@ function playCardById(el, cardId) {
     return;
   }
   if (room.isTutorial && card.id !== tutExpectedCardId()) { tutHint('Not that one. ' + tutPhase().text); return; }
-  if (card.shape === 'whot') { openShapePicker(card.id); if (room.isTutorial) removeTutorialOverlay(); return; }
+  if (card.shape === 'whot') { openShapePicker(card.id); if (room.isTutorial) { requestAnimationFrame(paintTutorialOverlay); setTimeout(paintTutorialOverlay, 700); } return; }
   sfx('play');
   flyCard(el, $('.discard-slot'));
   if (room.isTutorial) { setTimeout(() => tutPlay(card.id), 150); return; }
@@ -2069,7 +2072,7 @@ function render() {
   if (room.status === 'lobby' || room.status === 'cancelled') renderRoomLobby(room);
   else renderTable(room);
   paintWinningsChip();
-  if (room.isTutorial) requestAnimationFrame(paintTutorialOverlay);
+  if (room.isTutorial) { requestAnimationFrame(paintTutorialOverlay); setTimeout(paintTutorialOverlay, 700); }
 }
 
 /* ---------------- Presence and challenges ---------------- */
@@ -2551,8 +2554,11 @@ document.addEventListener('click', async (ev) => {
   if (action === 'tut-home') { exitTutorial(false); return; }
   if (action === 'tut-create') {
     exitTutorial(false);
-    if (state.name) { state.create.staked = false; openCreate(); }
-    else { toast('Enter your name, then tap Create table.'); const i = $('#home-name'); if (i) i.focus(); }
+    state.create.staked = false;
+    openSheet(createSheetHtml());
+    bindCustomStake();
+    const nameInput = $('#create-name');
+    if (nameInput) nameInput.focus();
     return;
   }
   if (action === 'open-create') { openCreate(); return; }
@@ -3234,51 +3240,119 @@ function paintTutorialOverlay() {
   if (!t || !state.room || !state.room.isTutorial) return;
   const p = tutPhase();
   if (!p || p.kind === 'done') return;
-  if (document.querySelector('.sheet')) return;
+  const sheet = document.querySelector('.sheet');
+  const pickerOpen = !!(sheet && p.step === 8);
+  if (sheet && !pickerOpen) return;
   const root = document.createElement('div');
   root.id = 'tut-root';
-  const text = t.hint || p.text;
+  const text = pickerOpen
+    ? 'Pick any shape to call. The next player must match it.'
+    : (t.hint || p.text);
   root.innerHTML =
     '<div class="tut-backdrop" aria-hidden="true"></div>' +
     '<div class="tut-ring" aria-hidden="true"></div>' +
-    '<div class="tut-bubble" role="status">' +
+    '<div class="tut-bubble' + (pickerOpen ? ' tut-compact' : '') + '" role="status">' +
     '<div class="tut-step">Step ' + p.step + ' of 10 · Coach Ada</div>' +
     '<p aria-live="polite">' + esc(text) + '</p>' +
-    '<div class="tut-actions">' +
-    (p.kind === 'next' ? '<button type="button" class="btn btn-gold" data-action="tut-next">Next</button>' : '') +
-    '<button type="button" class="btn tut-skip" data-action="exit-tutorial">Skip tutorial</button>' +
-    '</div></div>';
+    (p.kind === 'next' && !pickerOpen
+      ? '<div class="tut-actions"><button type="button" class="btn btn-gold" data-action="tut-next">Next</button></div>'
+      : '') +
+    '</div>';
   document.body.appendChild(root);
   const bubble = root.querySelector('.tut-bubble');
   const ring = root.querySelector('.tut-ring');
-  const targetSel = p.kind === 'play' && p.cardId !== 'last' && p.cardId !== 'final'
-    ? '[data-card-id="' + tutExpectedCardId() + '"]' : p.target;
-  const target = targetSel ? document.querySelector(targetSel) : null;
   const vw = window.innerWidth;
   const vh = window.innerHeight;
   const bw = Math.min(340, vw - 24);
   bubble.style.width = bw + 'px';
+  bubble.style.left = Math.max(12, (vw - bw) / 2) + 'px';
+  if (pickerOpen) {
+    ring.style.display = 'none';
+    const sr = sheet.getBoundingClientRect();
+    const bh = bubble.offsetHeight || 110;
+    bubble.style.top = Math.max(64, Math.min(sr.top - bh - 10, vh - bh - 12)) + 'px';
+    return;
+  }
+  const targetSel = p.kind === 'play' && p.cardId !== 'last' && p.cardId !== 'final'
+    ? '[data-card-id="' + tutExpectedCardId() + '"]' : p.target;
+  const target = targetSel ? document.querySelector(targetSel) : null;
   if (!target) {
     ring.style.display = 'none';
-    bubble.style.left = Math.max(12, (vw - bw) / 2) + 'px';
     bubble.style.bottom = 'calc(16px + env(safe-area-inset-bottom))';
     return;
   }
-  const r = target.getBoundingClientRect();
-  ring.style.left = (r.left - 6) + 'px';
-  ring.style.top = (r.top - 6) + 'px';
-  ring.style.width = (r.width + 12) + 'px';
-  ring.style.height = (r.height + 12) + 'px';
-  const bh = bubble.offsetHeight || 150;
-  let top = r.bottom + 14;
-  if (r.top > vh * 0.55) top = 66;
-  else if (top + bh > vh - 12) top = r.top - bh - 14;
-  top = Math.max(12, Math.min(top, vh - bh - 12));
-  const left = Math.max(12, Math.min(r.left + r.width / 2 - bw / 2, vw - bw - 12));
-  bubble.style.left = left + 'px';
-  bubble.style.top = top + 'px';
+  // Ring: tight on a card, union of cards for the hand, clamped on screen.
+  let r = target.getBoundingClientRect();
+  const isHand = target.classList.contains('hand-scroll');
+  if (isHand) {
+    const cards = target.querySelectorAll('[data-card-id]');
+    if (cards.length) {
+      let l = 1e9, tp = 1e9, rt = -1e9, bt = -1e9;
+      cards.forEach((c) => {
+        const cr = c.getBoundingClientRect();
+        l = Math.min(l, cr.left); tp = Math.min(tp, cr.top);
+        rt = Math.max(rt, cr.right); bt = Math.max(bt, cr.bottom);
+      });
+      r = { left: l, top: tp, right: rt, bottom: bt, width: rt - l, height: bt - tp };
+    }
+  }
+  const pad = isHand ? 5 : 2;
+  const ringL = Math.max(4, r.left - pad);
+  const ringT = Math.max(4, r.top - pad);
+  const ringR = Math.min(vw - 4, r.right + pad);
+  const ringB = Math.min(vh - 4, r.bottom + pad);
+  ring.style.left = ringL + 'px';
+  ring.style.top = ringT + 'px';
+  ring.style.width = Math.max(0, ringR - ringL) + 'px';
+  ring.style.height = Math.max(0, ringB - ringT) + 'px';
+  // Obstacles the bubble must never cover.
+  const obstacles = [{ left: ringL, top: ringT, right: ringR, bottom: ringB }];
+  ['.topbar', '.table-rules', '.pile', '.you-row', '.pending-banner']
+    .forEach((sel) => document.querySelectorAll(sel).forEach((el) => {
+      const er = el.getBoundingClientRect();
+      if (er.width && er.height) obstacles.push(er);
+    }));
+  const piles = document.querySelector('.piles');
+  const pilesR = piles ? piles.getBoundingClientRect() : null;
+  function place(compact) {
+    bubble.classList.toggle('tut-compact', compact);
+    const bh = bubble.offsetHeight || 150;
+    const left = Math.max(12, Math.min(r.left + r.width / 2 - bw / 2, vw - bw - 12));
+    const candidates = [
+      64,
+      r.bottom + 10,
+      r.top - bh - 10,
+      pilesR ? pilesR.bottom + 10 : vh - bh - 12
+    ];
+    let best = null;
+    candidates.forEach((top, i) => {
+      if (top < 12 || top + bh > vh - 12) return;
+      const rect = { left, top, right: left + bw, bottom: top + bh };
+      let overlap = 0;
+      obstacles.forEach((o) => {
+        const ox = Math.max(0, Math.min(rect.right + 10, o.right) - Math.max(rect.left - 10, o.left));
+        const oy = Math.max(0, Math.min(rect.bottom + 10, o.bottom) - Math.max(rect.top - 10, o.top));
+        overlap += ox * oy;
+      });
+      if (!best || overlap < best.overlap) best = { top, left, overlap, i };
+    });
+    return best;
+  }
+  let spot = place(false);
+  if (!spot || spot.overlap > 0) {
+    const compactSpot = place(true);
+    if (compactSpot && (!spot || compactSpot.overlap < spot.overlap)) spot = compactSpot;
+    else if (spot) place(false);
+  }
+  if (!spot) {
+    bubble.style.top = '64px';
+    return;
+  }
+  bubble.style.left = spot.left + 'px';
+  bubble.style.top = spot.top + 'px';
 }
 window.addEventListener('resize', () => { if (state.tut) paintTutorialOverlay(); });
+window.addEventListener('orientationchange', () => { if (state.tut) setTimeout(paintTutorialOverlay, 250); });
 
 
 /* ---------------- Init ---------------- */

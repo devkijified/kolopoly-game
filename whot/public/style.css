@@ -1561,3 +1561,7 @@ body[data-view='lobby'].toast-visible .wrap {
 .tut-skip { background: transparent; }
 .tut-top-skip { min-height: 44px; }
 .tut-offer { border-color: var(--gold); }
+.tut-bubble.tut-compact { padding: 10px 12px; }
+.tut-bubble.tut-compact p { font-size: 14px; margin: 2px 0 6px; }
+.tut-bubble.tut-compact .tut-actions { flex-wrap: nowrap; }
+.tut-bubble.tut-compact .tut-actions .btn { min-height: 44px; }
