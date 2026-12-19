@@ -665,6 +665,11 @@
     const n = $('music-note');
     if (n) { n.textContent = text || ''; n.className = 'comp-note' + (bad ? ' bad' : ''); }
   }
+  function stopMusicPreview() {
+    if (musicAudio) { musicAudio.pause(); musicAudio = null; }
+    const b = $('music-preview'); if (b) b.textContent = 'Preview';
+  }
+  window.addEventListener('pagehide', stopMusicPreview);
   function fmtSize(bytes) {
     if (!bytes) return '';
     return bytes > 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(bytes / 1024)) + ' KB';
@@ -701,14 +706,14 @@
   }
   if ($('music-use')) {
     $('music-use').addEventListener('click', async () => {
-      musicNote('Fetching the track...');
+      stopMusicPreview(); musicNote('Fetching the track...');
       try { renderMusic(await musicCall('/ops/music/url', { url: $('music-url').value.trim() })); musicNote('Track is live. Players crossfade to it.'); }
       catch (e) { musicNote(e.message, true); }
     });
     $('music-file').addEventListener('change', async (ev) => {
       const file = ev.target.files && ev.target.files[0];
       if (!file) return;
-      musicNote('Uploading...');
+      stopMusicPreview(); musicNote('Uploading...');
       try {
         const res = await fetch('/ops/music/upload', {
           method: 'POST', credentials: 'same-origin', cache: 'no-store',
@@ -722,6 +727,7 @@
       ev.target.value = '';
     });
     $('music-reset').addEventListener('click', async () => {
+      stopMusicPreview();
       try { renderMusic(await musicCall('/ops/music/reset')); musicNote('Back to the built-in track.'); }
       catch (e) { musicNote(e.message, true); }
     });

@@ -1598,9 +1598,9 @@ function adminMusicHtml() {
   return '<div class="panel"><h2>Ambient music</h2>' +
     '<p class="muted small">Replace the background track every player hears. It loops soft under the game.</p>' +
     '<p style="margin:10px 0;overflow-wrap:anywhere"><b>' + esc(m.custom ? m.name : 'Default') + '</b> <span class="muted small">' + esc(meta) + '</span></p>' +
-    '<div class="btn-row"><button class="btn" data-action="music-preview">Preview</button>' +
+    '<div class="btn-row"><button class="btn" style="min-width:132px;white-space:nowrap;min-height:44px" data-action="music-preview">' + ((typeof adminMusicAudio !== 'undefined' && adminMusicAudio) || (typeof adminPreviewSynth !== 'undefined' && adminPreviewSynth) ? 'Stop preview' : 'Preview') + '</button>' +
     '<label style="display:inline-flex;align-items:center;gap:8px;min-height:44px">Volume ' +
-    '<input id="music-volume" type="range" min="10" max="100" step="5" value="' + esc(m.volume == null ? 60 : m.volume) + '" style="width:88px">' +
+    '<input id="music-volume" type="range" min="10" max="100" step="5" value="' + esc(m.volume == null ? 60 : m.volume) + '" style="width:64px">' +
     '<span id="music-volume-val">' + esc(m.volume == null ? 60 : m.volume) + '%</span></label></div>' +
     '<label class="field" style="margin-top:10px"><span>Paste audio link</span>' +
     '<input type="url" id="music-url" inputmode="url" placeholder="https://example.com/track.mp3" autocomplete="off"></label>' +
@@ -2863,6 +2863,7 @@ document.addEventListener('click', async (ev) => {
       state.adminMusic = action === 'music-use'
         ? await musicAdminCall('/api/admin/music/url', { url: musicUrlValue })
         : await musicAdminCall('/api/admin/music/reset');
+      state.adminMusicError = false;
       state.adminMusicNote = action === 'music-use' ? 'Track is live. Players crossfade to it.' : 'Back to the built-in lounge music.';
     } catch (e) { state.adminMusicError = true; state.adminMusicNote = e.message; }
     renderAdmin();
@@ -2901,6 +2902,8 @@ document.addEventListener('change', async (ev) => {
   if (ev.target.id === 'music-file') {
     const file = ev.target.files && ev.target.files[0];
     if (!file) return;
+    stopAdminPreview();
+    state.adminMusicError = false;
     state.adminMusicNote = 'Uploading...';
     renderAdmin();
     try {
@@ -2912,6 +2915,7 @@ document.addEventListener('change', async (ev) => {
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data.ok === false) throw new Error(data.message || 'That track could not be used.');
       state.adminMusic = data;
+      state.adminMusicError = false;
       state.adminMusicNote = 'Track is live. Players crossfade to it.';
     } catch (e) { state.adminMusicError = true; state.adminMusicNote = e.message; }
     renderAdmin();
