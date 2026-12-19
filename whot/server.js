@@ -2462,6 +2462,14 @@ const server = http.createServer((req, res) => {
     sendFile(res, path.join(FONT_DIR, base), 'public, max-age=604800');
     return;
   }
+  if (pathname === '/engine.js') {
+    try {
+      const buf = fs.readFileSync(path.join(__dirname, 'engine.js'));
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
+      res.end(buf);
+    } catch (e) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('Not found'); }
+    return;
+  }
   if (pathname === '/style.css' || pathname === '/app.js') {
     sendFile(res, path.join(PUBLIC, pathname.slice(1)), 'no-cache');
     return;

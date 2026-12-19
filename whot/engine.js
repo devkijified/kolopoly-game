@@ -1,3 +1,4 @@
+(function () {
 'use strict';
 // Nigerian Whot engine. Pure game state and rules, no I/O. The server
 // owns rooms, sockets, timers and money; this module owns the cards.
@@ -574,20 +575,7 @@ function publicState(state, viewerId) {
   };
 }
 
-module.exports = {
-  SHAPES,
-  ACTION_VALUES,
-  isActionCard,
-  buildDeck,
-  normalizeRules,
-  cardValue,
-  handValue,
-  createGame,
-  currentPlayerId,
-  topCard,
-  playableCards,
-  playCard,
-  drawCards,
-  forfeit,
-  publicState
-};
+const api = { SHAPES, ACTION_VALUES, isActionCard, buildDeck, normalizeRules, cardValue, handValue, createGame, currentPlayerId, topCard, playableCards, playCard, drawCards, forfeit, publicState };
+if (typeof module !== 'undefined' && module.exports) module.exports = api;
+if (typeof window !== 'undefined') window.WhotEngine = api;
+})();

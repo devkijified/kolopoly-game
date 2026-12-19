@@ -1541,3 +1541,23 @@ body[data-view='lobby'].toast-visible .wrap {
   body[data-view='lobby'] .lobby-toast { margin-bottom: 10px; padding: 7px 12px; }
   body[data-view='lobby'] .player-row { padding: 8px 10px; }
 }
+
+/* Interactive tutorial spotlight */
+.tut-backdrop { position: fixed; inset: 0; pointer-events: none; z-index: 60; }
+.tut-ring {
+  position: fixed; pointer-events: none; z-index: 61; border-radius: 16px;
+  border: 3px solid var(--gold);
+  box-shadow: 0 0 0 9999px rgba(4, 24, 16, .55), 0 0 22px rgba(255, 184, 0, .65);
+}
+.tut-bubble {
+  position: fixed; z-index: 62; box-sizing: border-box;
+  background: #fff6e3; color: #17211d; border: 3px solid #10201c; border-radius: 18px;
+  box-shadow: 0 6px 0 #10201c; padding: 14px 16px; max-width: calc(100vw - 24px);
+}
+.tut-bubble p { font-size: 15px; line-height: 1.45; margin: 4px 0 10px; }
+.tut-step { font-family: 'Fredoka', 'Poppins', sans-serif; font-weight: 700; color: #8a5a00; font-size: 13px; letter-spacing: .04em; text-transform: uppercase; }
+.tut-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.tut-actions .btn { min-height: 44px; }
+.tut-skip { background: transparent; }
+.tut-top-skip { min-height: 44px; }
+.tut-offer { border-color: var(--gold); }
