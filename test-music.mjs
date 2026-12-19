@@ -73,14 +73,14 @@ try {
     body: Buffer.from('<html>not audio</html>')
   });
   body = await res.json();
-  check('non-audio rejected', res.status === 400 && body.message.includes('web page'), JSON.stringify(body));
+  check('non-audio rejected', res.status === 400 && body.message.includes('not an audio file'), JSON.stringify(body));
 
   res = await fetch(BASE + '/ops/music/url', {
     method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' },
     body: JSON.stringify({ url: 'https://www.youtube.com/watch?v=abc' })
   });
   body = await res.json();
-  check('youtube rejected', res.status === 400 && body.message.includes('web page'), JSON.stringify(body));
+  check('youtube rejected', res.status === 400 && body.message.includes('not an audio file'), JSON.stringify(body));
 
   const big = Buffer.concat([Buffer.from('ID3'), Buffer.alloc(20 * 1024 * 1024 + 10, 1)]);
   res = await fetch(BASE + '/ops/music/upload', {
@@ -119,6 +119,19 @@ try {
   check('public default after reset', body.custom === false);
 } finally {
   child.kill();
+}
+{
+  const { createRequire } = await import('module');
+  const store = createRequire(import.meta.url)('./music-store.js');
+  const real = fs.readFileSync(new URL('./public/sfx/ambient-highlife.mp3', import.meta.url));
+  const dur = store.mp3Duration(real);
+  check('mp3 duration computed', dur >= 14 && dur <= 18, String(dur));
+  check('ipv6 mapped loopback blocked', store.isPrivateIp('::ffff:7f00:1') === true);
+  check('ipv6 mapped 10 blocked', store.isPrivateIp('::ffff:a00:1') === true);
+  check('nat64 loopback blocked', store.isPrivateIp('64:ff9b::7f00:1') === true);
+  check('unspecified blocked', store.isPrivateIp('::') === true);
+  check('cgnat blocked', store.isPrivateIp('100.64.0.1') === true);
+  check('public ip allowed', store.isPrivateIp('8.8.8.8') === false);
 }
 console.log(failures ? failures + ' FAILURES' : 'all ' + checks + ' music checks passed');
 process.exit(failures ? 1 : 0);

@@ -477,3 +477,4 @@ label.live-toggle { display: flex; align-items: center; gap: 10px; min-height: 4
 .music-field span { display: block; margin-bottom: 6px; font-weight: 600; }
 .music-field input { width: 100%; box-sizing: border-box; min-height: 48px; padding: 10px 12px; border-radius: 12px; border: 2px solid #10201c; font-size: 16px; }
 .music-panel button.ghost, .music-panel .music-upload { color: #1c140e; border: 2px solid #1c140e; border-radius: 12px; background: #fffaf1; font-weight: 700; }
+#music-preview { min-width: 132px; white-space: nowrap; }

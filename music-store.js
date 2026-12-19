@@ -30,14 +30,14 @@ function sniff(buf) {
   if (buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return 'webm';
   return null;
 }
-function validate(buf, name, contentType) {
+function validate(buf, name, contentType, isUpload) {
   const ext = extOf(name);
   if (['ogg', 'oga', 'webm', 'flac', 'opus'].includes(ext)) throw fail(400, FORMAT_MSG);
   const kind = sniff(buf);
   if (kind && !TYPES[kind]) throw fail(400, FORMAT_MSG);
   if (!kind) {
     const ct = String(contentType || '').toLowerCase();
-    if (ct.includes('text/html') || buf.toString('utf8', 0, 200).trim().startsWith('<')) throw fail(400, PAGE_MSG);
+    if (isUpload) throw fail(400, 'That file is not an audio file. Use mp3, m4a or wav.');
     throw fail(400, PAGE_MSG);
   }
   return kind === 'aac' ? 'm4a' : kind;
@@ -57,17 +57,65 @@ function durationSec(buf, kind) {
         if (scale > 0) return Math.round(dur / scale);
       }
     }
+    if (kind === 'mp3') return mp3Duration(buf);
   } catch (e) { /* length is a nicety */ }
   return null;
 }
-function isPrivateIp(ip) {
-  if (net.isIPv4(ip)) {
-    const p = ip.split('.').map(Number);
-    return p[0] === 10 || p[0] === 127 || p[0] === 0 || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) ||
-      (p[0] === 192 && p[1] === 168) || (p[0] === 169 && p[1] === 254) || p[0] >= 224;
+
+const MP3_BITRATES = [0,32,40,48,56,64,80,96,112,128,160,192,224,256,320,0];
+const MP3_RATES = [44100,48000,32000,0];
+const MP3_BITRATES_LSF = [0,8,16,24,32,40,48,56,64,80,96,112,128,144,160,0];
+function mp3Duration(buf) {
+  let off = 0;
+  if (buf.length > 10 && buf.toString('ascii',0,3) === 'ID3') {
+    off = 10 + ((buf[6]&127)<<21 | (buf[7]&127)<<14 | (buf[8]&127)<<7 | (buf[9]&127));
   }
-  const low = String(ip).toLowerCase();
-  return low === '::1' || low.startsWith('fe80') || low.startsWith('fc') || low.startsWith('fd') || low.startsWith('::ffff:127.') || low.startsWith('::ffff:10.') || low.startsWith('::ffff:192.168.');
+  let frames = 0, rate = 0, totalSamples = 0;
+  while (off + 4 <= buf.length) {
+    if (buf[off] !== 0xff || (buf[off+1] & 0xe0) !== 0xe0) { off++; continue; }
+    const ver = (buf[off+1] >> 3) & 3, layer = (buf[off+1] >> 1) & 3;
+    const brIdx = buf[off+2] >> 4, srIdx = (buf[off+2] >> 2) & 3, pad = (buf[off+2] >> 1) & 1;
+    if (ver === 1 || layer !== 1 || !MP3_RATES[srIdx]) { off++; continue; }
+    const table = ver === 3 ? MP3_BITRATES : MP3_BITRATES_LSF;
+    if (!table[brIdx]) { off++; continue; }
+    const br = table[brIdx] * 1000;
+    rate = MP3_RATES[srIdx] / (ver === 3 ? 1 : ver === 2 ? 2 : 4);
+    const samples = ver === 3 ? 1152 : 576;
+    const frameLen = Math.floor((ver === 3 ? 144 : 72) * br / rate) + pad;
+    if (frameLen < 24) { off++; continue; }
+    if (frames === 0) {
+      const head = buf.toString('ascii', off, Math.min(buf.length, off + 200));
+      const xi = Math.max(head.indexOf('Xing'), head.indexOf('Info'));
+      if (xi >= 0 && off + xi + 16 <= buf.length) {
+        const flags = buf.readUInt32BE(off + xi + 4);
+        if (flags & 1) return Math.round(buf.readUInt32BE(off + xi + 8) * samples / rate);
+      }
+      const vi = head.indexOf('VBRI');
+      if (vi >= 0 && off + vi + 18 <= buf.length) {
+        return Math.round(buf.readUInt32BE(off + vi + 14) * samples / rate);
+      }
+    }
+    frames++; totalSamples += samples; off += frameLen;
+  }
+  return rate && frames ? Math.round(totalSamples / rate) : null;
+}
+function isPrivateIp(ip) {
+  const low = String(ip).toLowerCase().replace(/^\[|\]$/g, '');
+  // IPv6 mapped / NAT64: judge the embedded IPv4.
+  const mapped = low.match(/^(?:::ffff:|64:ff9b::)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (mapped) {
+    const hi = parseInt(mapped[1], 16), lo = parseInt(mapped[2], 16);
+    return isPrivateIp([hi >> 8, hi & 255, lo >> 8, lo & 255].join('.'));
+  }
+  const mappedDotted = low.match(/^(?:::ffff:|64:ff9b::)(\d+\.\d+\.\d+\.\d+)$/);
+  if (mappedDotted) return isPrivateIp(mappedDotted[1]);
+  if (net.isIPv4(low)) {
+    const p = low.split('.').map(Number);
+    return p[0] === 10 || p[0] === 127 || p[0] === 0 || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) ||
+      (p[0] === 192 && p[1] === 168) || (p[0] === 169 && p[1] === 254) || p[0] >= 224 ||
+      (p[0] === 100 && p[1] >= 64 && p[1] <= 127);
+  }
+  return low === '::' || low === '::1' || low.startsWith('fe80') || low.startsWith('fc') || low.startsWith('fd');
 }
 async function download(urlText, redirects) {
   let url;
@@ -75,14 +123,17 @@ async function download(urlText, redirects) {
   if (url.protocol !== 'https:') throw fail(400, PAGE_MSG);
   const host = url.hostname.toLowerCase();
   if (/(^|\.)(youtube\.com|youtu\.be|spotify\.com|audiomack\.com|soundcloud\.com)$/.test(host)) throw fail(400, PAGE_MSG);
-  if (net.isIP(host)) { if (isPrivateIp(host)) throw fail(400, PAGE_MSG); }
+  let pinned = null;
+  if (net.isIP(host)) { if (isPrivateIp(host)) throw fail(400, PAGE_MSG); pinned = { address: host, family: net.isIP(host) }; }
   else {
     let addrs;
     try { addrs = await dns.lookup(host, { all: true }); } catch (e) { throw fail(400, 'That link could not be reached. Check it and try again.'); }
     if (!addrs.length || addrs.some((a) => isPrivateIp(a.address))) throw fail(400, PAGE_MSG);
+    pinned = addrs[0];
   }
   return new Promise((resolve, reject) => {
-    const req = https.get(url, { timeout: 30000, headers: { 'User-Agent': 'KolopolyMusic/1.0', Accept: 'audio/*' } }, (res) => {
+    const req = https.get(url, { timeout: 30000, servername: host,
+      lookup: (h, opts, cb) => { if (opts && opts.all) cb(null, [pinned]); else cb(null, pinned.address, pinned.family); }, headers: { 'User-Agent': 'KolopolyMusic/1.0', Accept: 'audio/*' } }, (res) => {
       if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
         res.resume();
         if ((redirects || 0) >= 3) { reject(fail(400, PAGE_MSG)); return; }
@@ -144,10 +195,10 @@ function createMusicStore(opts) {
       }
     } catch (e) { /* prune is best effort */ }
   }
-  function install(buf, name, source, contentType) {
+  function install(buf, name, source, contentType, isUpload) {
     if (buf.length > MAX_BYTES) throw fail(413, SIZE_MSG);
     if (!buf.length) throw fail(400, PAGE_MSG);
-    const kind = validate(buf, name, contentType);
+    const kind = validate(buf, name, contentType, isUpload);
     const hash = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
     const file = hash + '.' + kind;
     fs.mkdirSync(dir, { recursive: true });
@@ -180,12 +231,12 @@ function createMusicStore(opts) {
       let done = false;
       req.on('data', (chunk) => {
         size += chunk.length;
-        if (size > MAX_BYTES && !done) { done = true; chunks.length = 0; return; }
+        if (size > MAX_BYTES && !done) { done = true; chunks.length = 0; req.pause(); reject(fail(413, SIZE_MSG)); return; }
         chunks.push(chunk);
       });
       req.on('end', () => {
-        if (done) { reject(fail(413, SIZE_MSG)); return; }
-        try { resolve(install(Buffer.concat(chunks), name, 'Upload', req.headers['content-type'])); }
+        if (done) return;
+        try { resolve(install(Buffer.concat(chunks), name, 'Upload', req.headers['content-type'], true)); }
         catch (e) { reject(e); }
       });
       req.on('error', () => { if (!done) reject(fail(400, PAGE_MSG)); });
@@ -201,7 +252,7 @@ function createMusicStore(opts) {
   }
   function reset() {
     const previous = setting ? setting.file : null;
-    setting = { volume: setting && setting.volume != null ? setting.volume : 60, updatedAt: Date.now(), previous };
+    setting = { volume: 60, updatedAt: Date.now(), previous };
     save();
     try {
       for (const name of fs.readdirSync(dir)) if (name !== previous) fs.unlinkSync(path.join(dir, name));
@@ -245,4 +296,4 @@ function createMusicStore(opts) {
   }
   return { publicInfo, adminInfo, setFromUrl, upload, setVolume, reset, serve, install };
 }
-module.exports = { createMusicStore, PAGE_MSG, SIZE_MSG, FORMAT_MSG, MAX_BYTES };
+module.exports = { createMusicStore, PAGE_MSG, SIZE_MSG, FORMAT_MSG, MAX_BYTES, isPrivateIp, mp3Duration };
