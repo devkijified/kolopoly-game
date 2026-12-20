@@ -172,12 +172,12 @@ function createOps(opts) {
     let payload;
     try { payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')); }
     catch (e) { return false; }
-    return !!(payload && payload.g === sessionGen && typeof payload.e === 'number' && Number.isFinite(payload.e) && payload.e > Date.now());
+    return !!(payload && payload.g === sessionGen + ((adminTotp.load() || {}).adminGen || 0) * 1000000 && typeof payload.e === 'number' && Number.isFinite(payload.e) && payload.e > Date.now());
   }
   function issueSession() {
     const body = Buffer.from(JSON.stringify({
       e: Date.now() + SESSION_MS,
-      g: sessionGen,
+      g: sessionGen + ((adminTotp.load() || {}).adminGen || 0) * 1000000,
       n: crypto.randomBytes(8).toString('hex')
     })).toString('base64url');
     const mac = crypto.createHmac('sha256', sessionKey()).update(body).digest('base64url');
@@ -767,6 +767,7 @@ function createOps(opts) {
         sessionOk: authenticate(req).ok,
         ip: clientKey(req)
       });
+      if (out.resetConfirmed) sessionGen += 1;
       const extra = out.issue ? { 'Set-Cookie': cookieHeader(issueSession(), req, false) } : {};
       sendJson(res, out.status, out.body, extra);
       return;

@@ -826,7 +826,7 @@ function tokenMatches(given) {
 }
 function adminKey() { return crypto.createHash('sha256').update(adminToken() || '', 'utf8').digest(); }
 function adminCookie() {
-  const body = Buffer.from(JSON.stringify({ exp: Date.now() + 12 * 60 * 60 * 1000, v: 1 })).toString('base64url');
+  const body = Buffer.from(JSON.stringify({ exp: Date.now() + 12 * 60 * 60 * 1000, v: 1, g: (adminTotp.load() || {}).adminGen || 0 })).toString('base64url');
   const sig = crypto.createHmac('sha256', adminKey()).update(body).digest('base64url');
   return body + '.' + sig;
 }
@@ -841,7 +841,7 @@ function adminOk(req) {
   const a = Buffer.from(expected);
   const b = Buffer.from(sig);
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
-  try { return JSON.parse(Buffer.from(body, 'base64url').toString('utf8')).exp > Date.now(); } catch (e) { return false; }
+  try { const p = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')); return p.exp > Date.now() && p.g === ((adminTotp.load() || {}).adminGen || 0); } catch (e) { return false; }
 }
 function adminSetCookie() {
   return 'whot_admin=' + adminCookie() + '; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200' + (PUBLIC_URL.startsWith('https://') ? '; Secure' : '');
@@ -2298,7 +2298,8 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (pathname === '/api/admin/lock' && req.method === 'POST') {
-    json(res, 200, { ok: true }, { 'Set-Cookie': 'whot_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
+    adminTotp.bumpGen();
+    json(res, 200, { ok: true }, { 'Set-Cookie': 'whot_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' + (PUBLIC_URL.startsWith('https://') ? '; Secure' : '') });
     return;
   }
   if (pathname === '/api/admin/unlock' && req.method === 'POST') {

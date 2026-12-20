@@ -487,3 +487,7 @@ label.live-toggle { display: flex; align-items: center; gap: 10px; min-height: 4
 .totp-key{font-family:ui-monospace,Menlo,monospace;word-break:break-word}
 .totp-err{color:#b3261e;font-weight:600}
 .totp-recovery-list{font-size:18px;line-height:1.8}
+#totp-reset h2{color:var(--cream)}
+#totp-reset p{color:rgba(244,236,222,.8)}
+#totp-ui .totp-done{color:#1c140e;border:2px solid #1c140e;background:#fffaf1}
+.totp-key{white-space:nowrap;font-size:13px;letter-spacing:1px;word-break:normal}

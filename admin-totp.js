@@ -58,16 +58,31 @@ function qrSvg(text) {
   const n = qr.getModuleCount(), cell = 6, size = n * cell;
   let rects = '';
   for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) rects += '<rect x="' + c * cell + '" y="' + r * cell + '" width="' + cell + '" height="' + cell + '"/>';
-  return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + size + ' ' + size + '" width="240" height="240" style="background:#fff;padding:12px;border-radius:12px"><g fill="#10201c">' + rects + '</g></svg>';
+  return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + size + ' ' + size + '" width="240" height="240"><g fill="#10201c">' + rects + '</g></svg>';
 }
-const tries = new Map();
 function rateOk(ip) {
+  const doc = load() || {};
   const now = Date.now();
-  const list = (tries.get(ip) || []).filter((t) => now - t < 15 * 60 * 1000);
-  tries.set(ip, list);
+  const list = ((doc.fails || {})[ip] || []).filter((t) => now - t < 15 * 60 * 1000);
   return list.length < 5;
 }
-function noteFail(ip) { const list = tries.get(ip) || []; list.push(Date.now()); tries.set(ip, list); }
+function noteFail(ip) {
+  const doc = load() || {};
+  const now = Date.now();
+  doc.fails = doc.fails || {};
+  for (const k of Object.keys(doc.fails)) {
+    doc.fails[k] = doc.fails[k].filter((t) => now - t < 15 * 60 * 1000);
+    if (!doc.fails[k].length) delete doc.fails[k];
+  }
+  doc.fails[ip] = (doc.fails[ip] || []).concat(now);
+  save(doc);
+}
+function bumpGen() {
+  const doc = load() || {};
+  doc.adminGen = (doc.adminGen || 0) + 1;
+  save(doc);
+  return doc.adminGen;
+}
 
 // action: status|setup|confirm|login|recovery|reset
 // opts: { tokenOk, ip, issue(res) -> headers object }
@@ -76,10 +91,11 @@ function handle(action, body, opts) {
   if (action === 'status') return { status: 200, body: { ok: true, enrolled: !!(doc && doc.secret) } };
   if (action === 'setup') {
     if (doc && doc.secret) return { status: 400, body: { ok: false, message: 'Authenticator is already set up. Use Reset Authenticator.' } };
-    if (!opts.tokenOk) return { status: 401, body: { ok: false, message: 'That token did not work.' } };
+    if (!rateOk(opts.ip)) return { status: 429, body: { ok: false, message: 'Too many tries. Wait 15 minutes.' } };
+    if (!opts.tokenOk) { noteFail(opts.ip); return { status: 401, body: { ok: false, message: 'That token did not work.' } }; }
     const secret = base32(crypto.randomBytes(20));
     const setupId = crypto.randomBytes(16).toString('hex');
-    save({ pending: { secret, idHash: hashCode(setupId), exp: Date.now() + 10 * 60 * 1000 } });
+    save({ pending: { secret, idHash: hashCode(setupId), exp: Date.now() + 10 * 60 * 1000 }, adminGen: (doc && doc.adminGen) || 0, fails: (doc && doc.fails) || {} });
     const url = 'otpauth://totp/Kolopoly%20Admin?secret=' + secret + '&issuer=Kolopoly&digits=6&period=30';
     return { status: 200, body: { ok: true, secret, setupId, qr: qrSvg(url) } };
   }
@@ -99,8 +115,9 @@ function handle(action, body, opts) {
       const code = raw.slice(0, 5) + '-' + raw.slice(5);
       recovery.push(code); hashes.push(hashCode(code));
     }
-    save({ secret: pending.secret, recovery: hashes, lastStep: step, createdAt: Date.now() });
-    return { status: 200, body: { ok: true, recovery }, issue: true };
+    const wasEnrolled = !!(doc && doc.secret);
+    save({ secret: pending.secret, recovery: hashes, lastStep: step, createdAt: Date.now(), adminGen: ((doc && doc.adminGen) || 0) + (wasEnrolled ? 1 : 0), fails: (doc && doc.fails) || {} });
+    return { status: 200, body: { ok: true, recovery }, issue: true, resetConfirmed: wasEnrolled };
   }
   if (!doc || !doc.secret) return { status: 400, body: { ok: false, message: 'Set up Authenticator first.' } };
   if (!rateOk(opts.ip)) return { status: 429, body: { ok: false, message: 'Too many tries. Wait 15 minutes.' } };
@@ -128,4 +145,4 @@ function handle(action, body, opts) {
   }
   return { status: 404, body: { ok: false } };
 }
-module.exports = { handle, load, codeAt, base32, verify, totpFile };
+module.exports = { handle, load, save, bumpGen, codeAt, base32, verify, totpFile };

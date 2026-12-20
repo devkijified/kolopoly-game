@@ -18,7 +18,7 @@ try {
   let r = await call('http://127.0.0.1:4451', '/ops/totp/setup', { token: 'wrong' });
   check('setup needs token', r.res.status === 401);
   r = await call('http://127.0.0.1:4451', '/ops/totp/setup', { token: 'totp-test-token' });
-  check('setup gives secret and QR', r.res.status === 200 && r.body.secret && r.body.qr.includes('<svg'));
+  check('setup gives secret and QR', r.res.status === 200 && r.body.secret && r.body.qr.includes('<svg') && !r.body.qr.includes('style='));
   const secret = r.body.secret; const setupId = r.body.setupId;
   const step = Math.floor(Date.now() / 30000);
   r = await call('http://127.0.0.1:4451', '/ops/totp/confirm', { code: '000000' });
@@ -53,6 +53,13 @@ try {
   r = await call('http://127.0.0.1:4451', '/ops/totp/reset', { code: totp.codeAt(secret, Math.floor(Date.now()/30000)+2) });
   check('reset no session refused, lastStep same', r.res.status === 401 && JSON.parse(fs.readFileSync(file, 'utf8')).lastStep === beforeStep);
   check('step -2 and +2 fail verify', totp.verify(secret, totp.codeAt(secret, Math.floor(Date.now()/30000)-2), -1) < 0);
+  // Whot lock kills copied cookie
+  r = await call('http://127.0.0.1:4452', '/api/admin/totp/recovery', { code: recovery[1] });
+  const copied = r.cookie;
+  check('whot recovery login', r.res.status === 200);
+  await call('http://127.0.0.1:4452', '/api/admin/lock', {}, copied);
+  res = await fetch('http://127.0.0.1:4452/api/admin/queue', { headers: { Cookie: copied } });
+  check('copied whot cookie 401 after lock', res.status === 401);
   let limited = false;
   for (let i = 0; i < 6; i++) {
     r = await call('http://127.0.0.1:4451', '/ops/totp/login', { code: '111111' });
