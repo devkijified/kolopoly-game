@@ -398,7 +398,19 @@ function callout(text) {
 }
 
 /* ---------------- Toasts ---------------- */
+function showInBanner(name) {
+  const app = document.getElementById('app');
+  if (!app) return;
+  const el = document.createElement('div');
+  el.className = 'in-banner';
+  el.setAttribute('role', 'status');
+  el.textContent = "You're in, " + name;
+  el.style.cssText = 'margin:10px 16px;padding:12px 16px;background:#fff6e3;color:#17211d;border:3px solid #10201c;border-radius:14px;font-weight:700;text-align:center';
+  app.prepend(el);
+  setTimeout(() => el.remove(), 4000);
+}
 function toast(text, big) {
+  if (document.querySelector('.sheet')) return;
   if (!big && state.room && state.room.status === 'lobby') {
     state.lobbyToast = text;
     setTimeout(() => { if (state.lobbyToast === text) { state.lobbyToast = ''; render(); } }, 3400);
@@ -2883,7 +2895,7 @@ document.addEventListener('click', async (ev) => {
     openSheet(sheetHead('Get the app') + '<div style="padding:0 18px 18px">' +
       '<p class="muted">Add Whot to your home screen. It opens full screen, like a real app.</p>' +
       '<p><b>iPhone:</b> tap Share, then Add to Home Screen.</p>' +
-      '<p><b>Android:</b> tap Install below, or use the browser menu.</p>' +
+      (deferredInstall ? '<p><b>Android:</b> tap Install below.</p>' : '<p><b>Android:</b> open the browser menu, then tap Install app or Add to Home screen.</p>') +
       (deferredInstall ? '<button class="btn btn-gold btn-block" style="min-height:48px" data-action="install-app">Install Whot</button>' : '') +
       (code ? '<p class="muted" style="margin-top:14px">If the app asks, enter this code there. Valid for 10 minutes.</p>' +
         '<div style="font-size:40px;font-weight:800;letter-spacing:6px;text-align:center;margin:8px 0">' + esc(code) + '</div>' +
@@ -2904,7 +2916,7 @@ document.addEventListener('click', async (ev) => {
       if (data.name || (data.player && data.player.name)) { state.name = data.name || data.player.name; store.set('whot_name', state.name); }
       state.needsContinue = false;
       closeSheet();
-      toast("You're in, " + (state.name || 'player'));
+      setTimeout(() => showInBanner(state.name || 'player'), 100);
       renderHome(); loadBalance(); loadProfile(); loadLeaderboard();
     } catch (e) {
       const err = $('#handoff-error');
@@ -3235,7 +3247,8 @@ async function init() {
 
   // Restore identity from cookies before creating any new guest.
   let restored = false;
-  if (!state.token || !state.guestId) {
+  const hadLocalIdentity = !!(state.token || state.guestId);
+  if (!hadLocalIdentity) {
     try {
       const data = await api('/api/session/restore');
       if (data.token && data.player) {
@@ -3252,7 +3265,7 @@ async function init() {
   }
   if (!state.guestId) { state.guestId = newGuestId(); store.set('whot_guest', state.guestId); }
   api('/api/session/guest', { body: { guestId: state.guestId, name: state.name } }).catch(() => {});
-  if (restored && state.name) setTimeout(() => toast("You're in, " + state.name), 600);
+  if (restored && isStandalone && state.name) setTimeout(() => showInBanner(state.name), 600);
   if (isStandalone && !restored && !state.token && !hadLocalGuest && !state.name) {
     state.needsContinue = true;
     setTimeout(() => {

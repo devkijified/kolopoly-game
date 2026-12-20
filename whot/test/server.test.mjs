@@ -1464,3 +1464,25 @@ test('home screen app: manifest, icons, cookie restore, handoff', async () => {
   }
   assert.equal(limited, true);
 });
+
+test('session cookie flags and restore guard in client', async () => {
+  const email = 'cookie-' + Date.now() + '@example.com';
+  let res = await fetch(BASE + '/api/auth/request', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Cookie Tester', email })
+  });
+  let body = await res.json();
+  res = await fetch(BASE + '/api/auth/verify', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Cookie Tester', email, code: body.devCode })
+  });
+  const cookie = (res.headers.getSetCookie ? res.headers.getSetCookie().join('; ') : res.headers.get('set-cookie') || '');
+  assert.match(cookie, /whot_session=/);
+  assert.match(cookie, /Max-Age=15552000/);
+  assert.match(cookie, /HttpOnly/);
+  assert.match(cookie, /SameSite=Lax/);
+  assert.match(cookie, /Path=\//);
+  const appJs = await (await fetch(BASE + '/app.js')).text();
+  assert.match(appJs, /hadLocalIdentity/);
+  assert.match(appJs, /restored && isStandalone/);
+});
