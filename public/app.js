@@ -322,6 +322,7 @@ let musicLevel = (() => {
 let musicBus = null, musicSrc = null, musicBuf = null, musicFetch = null, musicWanted = false, musicGestured = false, musicDuckUntil = 0;
 let musicCustom = null; // {url, volume} from /api/music, null = built-in track
 let musicSrcGain = null;
+let musicEl = null;
 function musicUrlNow() { return musicCustom && musicCustom.url ? musicCustom.url : MUSIC_URL; }
 function applyMusicInfo(info) {
   const next = info && info.custom && info.url ? { url: info.url, volume: info.volume == null ? 60 : info.volume } : null;
@@ -329,6 +330,7 @@ function applyMusicInfo(info) {
   musicCustom = next;
   if (!changed) return;
   musicBuf = null; musicFetch = null;
+  if (musicEl) { musicEl.pause(); musicEl = null; }
   if (musicSrc && audioCtx && musicTarget()) {
     // Crossfade: fetch and decode the new bed, fade old out, new in.
     const ctx = audioCtx;
@@ -378,6 +380,16 @@ function duckMusic() {
 }
 function syncMusic() {
   const lvl = musicTarget();
+  if (musicCustom && lvl && musicGestured) {
+    if (!musicEl) {
+      musicEl = new Audio(musicCustom.url);
+      musicEl.loop = true; musicEl.preload = 'auto'; musicEl.volume = 0;
+      const p = musicEl.play(); if (p && p.catch) p.catch(() => { musicEl = null; });
+    }
+    musicEl.volume = Math.min(1, lvl * 4);
+    return;
+  }
+  if (musicEl && !lvl) { musicEl.pause(); musicEl = null; }
   if (!lvl) {
     if (musicSrc && audioCtx) {
       const t = audioCtx.currentTime, src = musicSrc;
