@@ -370,33 +370,40 @@ let customGain = null;
 function customTarget() { return 0.32 * ((musicCustom && musicCustom.volume != null ? musicCustom.volume : 60) / 100); }
 function startCustomMusic(fadeSec) {
   if (state.soundMode !== 'all' || !musicCustom || customSrc) return;
+  const ctx = ensureAudio();
   const el = new Audio(musicCustom.url);
-  el.loop = true; el.preload = 'auto'; el.volume = 0;
-  customSrc = el; customGain = null;
+  el.loop = true; el.preload = 'auto';
+  customSrc = el;
+  // iPhone Safari ignores el.volume, so route through a gain node.
+  let gain = null;
+  try {
+    gain = ctx.createGain(); gain.gain.value = 0;
+    ctx.createMediaElementSource(el).connect(gain); gain.connect(ctx.destination);
+  } catch (e) { gain = null; }
+  customGain = gain;
   const target = Math.min(1, customTarget() * 2.5);
+  if (gain && ctx.state === 'running') {
+    gain.gain.linearRampToValueAtTime(target, ctx.currentTime + (fadeSec || 4));
+  } else if (gain) { gain.gain.value = target; }
+  else el.volume = target;
   const started = el.play();
-  if (started && started.catch) started.catch(() => { if (customSrc === el) customSrc = null; });
-  const t0 = Date.now();
-  const fade = setInterval(() => {
-    if (customSrc !== el) { clearInterval(fade); return; }
-    const k = Math.min(1, (Date.now() - t0) / ((fadeSec || 4) * 1000));
-    el.volume = target * k;
-    if (k >= 1) clearInterval(fade);
-  }, 100);
+  if (started && started.catch) started.catch(() => { if (customSrc === el) { customSrc = null; customGain = null; } });
 }
 function stopCustomMusic(fadeSec) {
   if (!customSrc) return;
-  const el = customSrc; customSrc = null; customGain = null;
-  const from = el.volume, t0 = Date.now();
-  const fade = setInterval(() => {
-    const k = Math.min(1, (Date.now() - t0) / ((fadeSec || 0.8) * 1000));
-    el.volume = from * (1 - k);
-    if (k >= 1) { clearInterval(fade); el.pause(); }
-  }, 100);
+  const el = customSrc, gain = customGain;
+  customSrc = null; customGain = null;
+  if (gain && audioCtx) {
+    const t = audioCtx.currentTime;
+    gain.gain.cancelScheduledValues(t);
+    gain.gain.setValueAtTime(gain.gain.value, t);
+    gain.gain.linearRampToValueAtTime(0, t + (fadeSec || 0.8));
+    setTimeout(() => el.pause(), ((fadeSec || 0.8) * 1000) + 100);
+  } else el.pause();
 }
 function applyMusicInfo(info) {
   const next = info && info.custom && info.url ? { url: info.url, volume: info.volume == null ? 60 : info.volume } : null;
-  const sameTrack = JSON.stringify(next) === JSON.stringify(musicCustom);
+  const sameTrack = !!(next && musicCustom && next.url === musicCustom.url);
   const wasCustom = !!musicCustom;
   musicCustom = next;
   if (state.soundMode !== 'all' || !audioCtx || audioCtx.state !== 'running') return;
@@ -406,7 +413,13 @@ function applyMusicInfo(info) {
     stopCustomMusic(3);
     startCustomMusic(3);
   } else if (next && sameTrack && customSrc) {
-    customSrc.volume = Math.min(1, customTarget() * 2.5);
+    const target = Math.min(1, customTarget() * 2.5);
+    if (customGain && audioCtx) {
+      const t = audioCtx.currentTime;
+      customGain.gain.cancelScheduledValues(t);
+      customGain.gain.setValueAtTime(customGain.gain.value, t);
+      customGain.gain.linearRampToValueAtTime(target, t + 0.5);
+    } else customSrc.volume = target;
   } else if (!next && wasCustom) {
     stopCustomMusic(3);
     startMusic();

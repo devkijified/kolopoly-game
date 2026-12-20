@@ -322,7 +322,7 @@ let musicLevel = (() => {
 let musicBus = null, musicSrc = null, musicBuf = null, musicFetch = null, musicWanted = false, musicGestured = false, musicDuckUntil = 0;
 let musicCustom = null; // {url, volume} from /api/music, null = built-in track
 let musicSrcGain = null;
-let musicEl = null;
+let musicEl = null, musicElGain = null;
 function musicUrlNow() { return musicCustom && musicCustom.url ? musicCustom.url : MUSIC_URL; }
 function applyMusicInfo(info) {
   const next = info && info.custom && info.url ? { url: info.url, volume: info.volume == null ? 60 : info.volume } : null;
@@ -383,10 +383,11 @@ function syncMusic() {
   if (musicCustom && lvl && musicGestured) {
     if (!musicEl) {
       musicEl = new Audio(musicCustom.url);
-      musicEl.loop = true; musicEl.preload = 'auto'; musicEl.volume = 0;
+      musicEl.loop = true; musicEl.preload = 'auto';
+      try { const ctx = audio(); musicElGain = ctx.createGain(); musicElGain.gain.value = 0; ctx.createMediaElementSource(musicEl).connect(musicElGain); musicElGain.connect(ctx.destination); } catch (e) { musicElGain = null; }
       const p = musicEl.play(); if (p && p.catch) p.catch(() => { musicEl = null; });
     }
-    musicEl.volume = Math.min(1, lvl * 4);
+    if (musicElGain) musicElGain.gain.value = Math.min(1, lvl * 4); else musicEl.volume = Math.min(1, lvl * 4);
     return;
   }
   if (musicEl && !lvl) { musicEl.pause(); musicEl = null; }
