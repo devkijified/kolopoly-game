@@ -60,7 +60,6 @@ function qrSvg(text) {
   for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) rects += '<rect x="' + c * cell + '" y="' + r * cell + '" width="' + cell + '" height="' + cell + '"/>';
   return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + size + ' ' + size + '" width="240" height="240" style="background:#fff;padding:12px;border-radius:12px"><g fill="#10201c">' + rects + '</g></svg>';
 }
-let pending = null;
 const tries = new Map();
 function rateOk(ip) {
   const now = Date.now();
@@ -76,17 +75,23 @@ function handle(action, body, opts) {
   const doc = load();
   if (action === 'status') return { status: 200, body: { ok: true, enrolled: !!(doc && doc.secret) } };
   if (action === 'setup') {
-    if (doc && doc.secret && !opts.sessionOk) return { status: 400, body: { ok: false, message: 'Authenticator is already set up.' } };
-    if (!opts.tokenOk && !opts.sessionOk) return { status: 401, body: { ok: false, message: 'That token did not work.' } };
+    if (doc && doc.secret) return { status: 400, body: { ok: false, message: 'Authenticator is already set up. Use Reset Authenticator.' } };
+    if (!opts.tokenOk) return { status: 401, body: { ok: false, message: 'That token did not work.' } };
     const secret = base32(crypto.randomBytes(20));
-    pending = { secret, exp: Date.now() + 10 * 60 * 1000 };
+    const setupId = crypto.randomBytes(16).toString('hex');
+    save({ pending: { secret, idHash: hashCode(setupId), exp: Date.now() + 10 * 60 * 1000 } });
     const url = 'otpauth://totp/Kolopoly%20Admin?secret=' + secret + '&issuer=Kolopoly&digits=6&period=30';
-    return { status: 200, body: { ok: true, secret, qr: qrSvg(url) } };
+    return { status: 200, body: { ok: true, secret, setupId, qr: qrSvg(url) } };
   }
   if (action === 'confirm') {
-    if (!pending || pending.exp < Date.now()) return { status: 400, body: { ok: false, message: 'Setup timed out. Start again.' } };
+    if (!rateOk(opts.ip)) return { status: 429, body: { ok: false, message: 'Too many tries. Wait 15 minutes.' } };
+    const pending = doc && doc.pending;
+    if (!pending || pending.exp < Date.now() || !body.setupId || hashCode(body.setupId) !== pending.idHash) {
+      noteFail(opts.ip);
+      return { status: 400, body: { ok: false, message: 'Setup timed out. Start again.' } };
+    }
     const step = verify(pending.secret, body.code, -1);
-    if (step < 0) return { status: 400, body: { ok: false, message: "That code didn't work. Check the time on your phone and try again." } };
+    if (step < 0) { noteFail(opts.ip); return { status: 400, body: { ok: false, message: "That code didn't work. Check the time on your phone and try again." } }; }
     const recovery = [];
     const hashes = [];
     for (let i = 0; i < 8; i++) {
@@ -95,21 +100,22 @@ function handle(action, body, opts) {
       recovery.push(code); hashes.push(hashCode(code));
     }
     save({ secret: pending.secret, recovery: hashes, lastStep: step, createdAt: Date.now() });
-    pending = null;
     return { status: 200, body: { ok: true, recovery }, issue: true };
   }
   if (!doc || !doc.secret) return { status: 400, body: { ok: false, message: 'Set up Authenticator first.' } };
   if (!rateOk(opts.ip)) return { status: 429, body: { ok: false, message: 'Too many tries. Wait 15 minutes.' } };
+  if (action === 'reset' && !opts.sessionOk) return { status: 401, body: { ok: false, message: 'Sign in first.' } };
   if (action === 'login' || action === 'reset') {
     const step = verify(doc.secret, body.code, doc.lastStep);
     if (step < 0) { noteFail(opts.ip); return { status: 401, body: { ok: false, message: "That code didn't work. Check the time on your phone and try again." } }; }
     doc.lastStep = step; save(doc);
     if (action === 'reset') {
-      if (!opts.sessionOk) return { status: 401, body: { ok: false, message: 'Sign in first.' } };
       const secret = base32(crypto.randomBytes(20));
-      pending = { secret, exp: Date.now() + 10 * 60 * 1000 };
+      const setupId = crypto.randomBytes(16).toString('hex');
+      doc.pending = { secret, idHash: hashCode(setupId), exp: Date.now() + 10 * 60 * 1000 };
+      save(doc);
       const url = 'otpauth://totp/Kolopoly%20Admin?secret=' + secret + '&issuer=Kolopoly&digits=6&period=30';
-      return { status: 200, body: { ok: true, secret, qr: qrSvg(url) } };
+      return { status: 200, body: { ok: true, secret, setupId, qr: qrSvg(url) } };
     }
     return { status: 200, body: { ok: true }, issue: true };
   }

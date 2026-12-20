@@ -21,7 +21,8 @@ function spawnServer(port, token) {
   const compFile = '/tmp/kolopoly-ops-' + port + '-competition.json';
   try { fs.unlinkSync(file); } catch (e) { /* fresh */ }
   try { fs.unlinkSync(compFile); } catch (e) { /* fresh */ }
-  const env = { ...process.env, PORT: String(port), KP_TEST: '1', KP_RETENTION_FILE: file, KP_COMPETITION_FILE: compFile };
+  try { fs.unlinkSync('/tmp/kolopoly-ops-' + port + '-totp.json'); } catch (e) {}
+  const env = { ...process.env, PORT: String(port), KP_TEST: '1', KP_RETENTION_FILE: file, KP_COMPETITION_FILE: compFile, KP_ADMIN_TOTP_FILE: '/tmp/kolopoly-ops-' + port + '-totp.json' };
   delete env.KP_ADMIN_TOKEN;
   if (token) env.KP_ADMIN_TOKEN = token;
   let logs = '';

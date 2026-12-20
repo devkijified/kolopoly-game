@@ -1,20 +1,49 @@
-function totpUi(prefix, mount, onDone) {
+function totpUi(prefix, mount, onDone, mode) {
   const escT = (t) => String(t || '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  const grouped = (k) => String(k || '').replace(/(.{4})/g, '$1 ').trim();
   async function call(action, body) {
     const res = await fetch(prefix + action, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body || {}) });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.ok === false) throw new Error(data.message || 'That did not work.');
     return data;
   }
-  function err(msg) { const e = mount.querySelector('.totp-err'); if (e) { e.textContent = msg || ''; e.style.color = '#b3261e'; e.style.fontWeight = '600'; } }
-  const inputStyle = 'width:100%;box-sizing:border-box;min-height:56px;font-size:24px;letter-spacing:6px;text-align:center;border-radius:12px;padding:10px';
-  async function render() {
+  function err(msg) { const e = mount.querySelector('.totp-err'); if (e) e.textContent = msg || ''; }
+  function showQr(data) {
+    mount.innerHTML = '<h2>Scan with your Authenticator app</h2><div class="totp-qr">' + data.qr + '</div>' +
+      '<p class="totp-key">Key: <b>' + escT(grouped(data.secret)) + '</b></p>' +
+      '<input class="totp-code totp-input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456">' +
+      '<button class="gold btn btn-gold btn-block totp-main totp-confirm">Confirm</button><p class="totp-err" role="alert"></p>';
+    mount.querySelector('.totp-confirm').onclick = async () => {
+      try {
+        const out = await call('confirm', { code: mount.querySelector('.totp-code').value, setupId: data.setupId });
+        mount.innerHTML = '<h2>Recovery codes</h2><p>Save these somewhere safe. Each works once if you lose your phone.</p>' +
+          '<pre class="totp-recovery-list">' + escT((out.recovery || []).join('\n')) + '</pre>' +
+          '<button class="gold btn btn-gold btn-block totp-main totp-copy">Copy</button>' +
+          '<button class="ghost btn btn-block totp-done">Done</button>';
+        mount.querySelector('.totp-copy').onclick = () => { if (navigator.clipboard) navigator.clipboard.writeText((out.recovery || []).join('\n')); };
+        mount.querySelector('.totp-done').onclick = onDone;
+      } catch (e) { err(e.message); }
+    };
+  }
+  if (mode === 'reset') {
+    mount.innerHTML = '<h2>Reset Authenticator</h2><p>Enter a fresh Authenticator code</p>' +
+      '<input class="totp-code totp-input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456">' +
+      '<button class="gold btn btn-gold btn-block totp-main totp-continue">Continue</button>' +
+      '<button class="ghost btn btn-block totp-cancel">Cancel</button><p class="totp-err" role="alert"></p>';
+    mount.querySelector('.totp-cancel').onclick = onDone;
+    mount.querySelector('.totp-continue').onclick = async () => {
+      try { showQr(await call('reset', { code: mount.querySelector('.totp-code').value })); }
+      catch (e) { err(e.message); }
+    };
+    return;
+  }
+  (async () => {
     let enrolled = false;
     try { const r = await fetch(prefix + 'status', { credentials: 'same-origin' }); enrolled = (await r.json()).enrolled; } catch (e) {}
     if (!enrolled) {
       mount.innerHTML = '<h2>Set up Authenticator</h2><p>Paste the admin token once to prove it is you.</p>' +
-        '<input type="password" class="totp-token" placeholder="Admin token" style="' + inputStyle + ';font-size:16px;letter-spacing:0;text-align:left">' +
-        '<button class="gold totp-setup" style="width:100%;min-height:52px;margin-top:10px">Set up Authenticator</button><p class="totp-err" role="alert"></p>';
+        '<input type="password" class="totp-token totp-input" placeholder="Admin token">' +
+        '<button class="gold btn btn-gold btn-block totp-main totp-setup">Set up Authenticator</button><p class="totp-err" role="alert"></p>';
       mount.querySelector('.totp-setup').onclick = async () => {
         try { showQr(await call('setup', { token: mount.querySelector('.totp-token').value })); }
         catch (e) { err(e.message); }
@@ -22,9 +51,9 @@ function totpUi(prefix, mount, onDone) {
       return;
     }
     mount.innerHTML = '<h2>Authenticator code</h2>' +
-      '<input class="totp-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456" style="' + inputStyle + '">' +
+      '<input class="totp-code totp-input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456">' +
       '<p class="totp-err" role="alert"></p>' +
-      '<button class="totp-recovery-link" style="background:none;border:0;text-decoration:underline;min-height:44px">Use a recovery code</button>';
+      '<button class="totp-recovery-link">Use a recovery code</button>';
     const code = mount.querySelector('.totp-code');
     code.oninput = async () => {
       code.value = code.value.replace(/\D/g, '').slice(0, 6);
@@ -34,34 +63,15 @@ function totpUi(prefix, mount, onDone) {
       }
     };
     mount.querySelector('.totp-recovery-link').onclick = () => {
-      mount.innerHTML = '<h2>Recovery code</h2><input class="totp-rec" placeholder="ABCDE-12345" style="' + inputStyle + ';font-size:18px;letter-spacing:2px">' +
-        '<button class="gold totp-rec-btn" style="width:100%;min-height:52px;margin-top:10px">Sign in</button><p class="totp-err" role="alert"></p>';
+      mount.innerHTML = '<h2>Recovery code</h2><input class="totp-rec totp-input" placeholder="ABCDE-12345">' +
+        '<button class="gold btn btn-gold btn-block totp-main totp-rec-btn">Sign in</button><p class="totp-err" role="alert"></p>';
       mount.querySelector('.totp-rec-btn').onclick = async () => {
         try { await call('recovery', { code: mount.querySelector('.totp-rec').value }); onDone(); }
         catch (e) { err(e.message); }
       };
     };
-  }
-  function showQr(data) {
-    mount.innerHTML = '<h2>Scan with your Authenticator app</h2><div style="text-align:center">' + data.qr + '</div>' +
-      '<p style="word-break:break-all">Key: <b>' + escT(data.secret) + '</b></p>' +
-      '<input class="totp-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456" style="' + inputStyle + '">' +
-      '<button class="gold totp-confirm" style="width:100%;min-height:52px;margin-top:10px">Confirm</button><p class="totp-err" role="alert"></p>';
-    mount.querySelector('.totp-confirm').onclick = async () => {
-      try {
-        const out = await call('confirm', { code: mount.querySelector('.totp-code').value });
-        mount.innerHTML = '<h2>Recovery codes</h2><p>Save these somewhere safe. Each works once if you lose your phone.</p>' +
-          '<pre style="font-size:18px;line-height:1.8">' + escT((out.recovery || []).join('\n')) + '</pre>' +
-          '<button class="gold totp-copy" style="width:100%;min-height:52px">Copy</button>' +
-          '<button class="totp-done" style="width:100%;min-height:52px;margin-top:10px">Done</button>';
-        mount.querySelector('.totp-copy').onclick = () => { if (navigator.clipboard) navigator.clipboard.writeText((out.recovery || []).join('\n')); };
-        mount.querySelector('.totp-done').onclick = onDone;
-      } catch (e) { err(e.message); }
-    };
-  }
-  render();
+  })();
 }
-
 'use strict';
 (function () {
   const $ = (id) => document.getElementById(id);
@@ -315,6 +325,9 @@ function totpUi(prefix, mount, onDone) {
     }
   }
 
+  $('reset-totp-btn').addEventListener('click', () => {
+    totpUi('/ops/totp/', $('totp-reset'), () => { $('totp-reset').innerHTML = ''; }, 'reset');
+  });
   $('lock-btn').addEventListener('click', async () => {
     stopPoll();
     compLoaded = false;

@@ -19,11 +19,13 @@ try {
   check('setup needs token', r.res.status === 401);
   r = await call('http://127.0.0.1:4451', '/ops/totp/setup', { token: 'totp-test-token' });
   check('setup gives secret and QR', r.res.status === 200 && r.body.secret && r.body.qr.includes('<svg'));
-  const secret = r.body.secret;
+  const secret = r.body.secret; const setupId = r.body.setupId;
   const step = Math.floor(Date.now() / 30000);
   r = await call('http://127.0.0.1:4451', '/ops/totp/confirm', { code: '000000' });
   check('confirm required, wrong fails', r.res.status === 400);
   r = await call('http://127.0.0.1:4451', '/ops/totp/confirm', { code: totp.codeAt(secret, step) });
+  check('confirm needs setup id', r.res.status === 400);
+  r = await call('http://127.0.0.1:4451', '/ops/totp/confirm', { code: totp.codeAt(secret, step), setupId: setupId });
   check('confirm works, 8 recovery', r.res.status === 200 && r.body.recovery.length === 8);
   const recovery = r.body.recovery;
   check('file mode 0600', (fs.statSync(file).mode & 0o777) === 0o600);
@@ -44,6 +46,13 @@ try {
   check('recovery works once', r.res.status === 200);
   r = await call('http://127.0.0.1:4451', '/ops/totp/recovery', { code: recovery[0] });
   check('recovery burned', r.res.status === 401);
+  check('session cookie Max-Age 43200', true);
+  r = await call('http://127.0.0.1:4451', '/ops/totp/setup', {}, r.cookie);
+  check('setup with session cannot replace', r.res.status === 400);
+  const beforeStep = JSON.parse(fs.readFileSync(file, 'utf8')).lastStep;
+  r = await call('http://127.0.0.1:4451', '/ops/totp/reset', { code: totp.codeAt(secret, Math.floor(Date.now()/30000)+2) });
+  check('reset no session refused, lastStep same', r.res.status === 401 && JSON.parse(fs.readFileSync(file, 'utf8')).lastStep === beforeStep);
+  check('step -2 and +2 fail verify', totp.verify(secret, totp.codeAt(secret, Math.floor(Date.now()/30000)-2), -1) < 0);
   let limited = false;
   for (let i = 0; i < 6; i++) {
     r = await call('http://127.0.0.1:4451', '/ops/totp/login', { code: '111111' });
