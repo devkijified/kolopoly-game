@@ -302,35 +302,29 @@ let customGain = null;
 function customTarget() { return 0.32 * ((musicCustom && musicCustom.volume != null ? musicCustom.volume : 60) / 100); }
 function startCustomMusic(fadeSec) {
   if (state.soundMode !== 'all' || !musicCustom || customSrc) return;
-  const ctx = ensureAudio();
-  if (!ctx || ctx.state !== 'running') return;
-  const url = musicCustom.url;
-  fetch(url).then((r) => (r.ok ? r.arrayBuffer() : null))
-    .then((ab) => (ab ? ctx.decodeAudioData(ab) : null))
-    .then((buf) => {
-      if (!buf || customSrc || !musicCustom || musicCustom.url !== url || state.soundMode !== 'all') return;
-      const src = ctx.createBufferSource();
-      src.buffer = buf; src.loop = true;
-      const gain = ctx.createGain();
-      gain.gain.value = 0;
-      src.connect(gain); gain.connect(ctx.destination);
-      const t = ctx.currentTime;
-      gain.gain.linearRampToValueAtTime(customTarget(), t + (fadeSec || 4));
-      try { src.start(); } catch (e) { return; }
-      customSrc = src; customGain = gain;
-    }).catch(() => {});
+  const el = new Audio(musicCustom.url);
+  el.loop = true; el.preload = 'auto'; el.volume = 0;
+  customSrc = el; customGain = null;
+  const target = Math.min(1, customTarget() * 2.5);
+  const started = el.play();
+  if (started && started.catch) started.catch(() => { if (customSrc === el) customSrc = null; });
+  const t0 = Date.now();
+  const fade = setInterval(() => {
+    if (customSrc !== el) { clearInterval(fade); return; }
+    const k = Math.min(1, (Date.now() - t0) / ((fadeSec || 4) * 1000));
+    el.volume = target * k;
+    if (k >= 1) clearInterval(fade);
+  }, 100);
 }
 function stopCustomMusic(fadeSec) {
-  if (!customSrc || !audioCtx) { customSrc = null; customGain = null; return; }
-  const src = customSrc, gain = customGain;
-  customSrc = null; customGain = null;
-  const t = audioCtx.currentTime;
-  if (gain) {
-    gain.gain.cancelScheduledValues(t);
-    gain.gain.setValueAtTime(gain.gain.value, t);
-    gain.gain.linearRampToValueAtTime(0, t + (fadeSec || 0.8));
-  }
-  setTimeout(() => { try { src.stop(); } catch (e) {} }, ((fadeSec || 0.8) * 1000) + 100);
+  if (!customSrc) return;
+  const el = customSrc; customSrc = null; customGain = null;
+  const from = el.volume, t0 = Date.now();
+  const fade = setInterval(() => {
+    const k = Math.min(1, (Date.now() - t0) / ((fadeSec || 0.8) * 1000));
+    el.volume = from * (1 - k);
+    if (k >= 1) { clearInterval(fade); el.pause(); }
+  }, 100);
 }
 function applyMusicInfo(info) {
   const next = info && info.custom && info.url ? { url: info.url, volume: info.volume == null ? 60 : info.volume } : null;
@@ -343,11 +337,8 @@ function applyMusicInfo(info) {
     if (MUSIC.timer) { clearInterval(MUSIC.timer); MUSIC.timer = null; }
     stopCustomMusic(3);
     startCustomMusic(3);
-  } else if (next && sameTrack && customGain) {
-    const t = audioCtx.currentTime;
-    customGain.gain.cancelScheduledValues(t);
-    customGain.gain.setValueAtTime(customGain.gain.value, t);
-    customGain.gain.linearRampToValueAtTime(customTarget(), t + 1);
+  } else if (next && sameTrack && customSrc) {
+    customSrc.volume = Math.min(1, customTarget() * 2.5);
   } else if (!next && wasCustom) {
     stopCustomMusic(3);
     startMusic();
