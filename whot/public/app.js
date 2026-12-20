@@ -699,9 +699,7 @@ function lagosDateText(ts) {
 }
 function h2hLineHtml(p) {
   if (!p || p.isBot || !p.h2h || !(p.h2h.games > 0)) return '';
-  return '<button type="button" class="h2h-line" data-action="open-rival" data-player-id="' + esc(p.id) +
-    '" data-player-name="' + esc(p.name) + '" aria-label="Your record against ' + esc(p.name) + '">' +
-    'You vs ' + esc(p.name) + ': ' + esc(p.h2h.myWins) + '–' + esc(p.h2h.theirWins) + '</button>';
+  return '<div class="h2h-line">Rivals: you ' + esc(p.h2h.myWins) + '–' + esc(p.h2h.theirWins) + ' ' + esc(p.name) + '</div>';
 }
 async function loadRivals(withId) {
   if (state.demo) {
