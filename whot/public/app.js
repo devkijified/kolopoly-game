@@ -1311,7 +1311,45 @@ function discardTilt(card) {
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) % 997;
   return ((h % 81) / 10 - 4).toFixed(1);
 }
+
+let pipRoom = null, pipCanvas = null, pipVideo = null;
+function pipDraw() {
+  if (!pipCanvas) { pipCanvas = document.createElement('canvas'); pipCanvas.width = 640; pipCanvas.height = 400; }
+  const c = pipCanvas.getContext('2d'), room = pipRoom, g = (room && room.game) || {};
+  c.fillStyle = '#0B2A2A'; c.fillRect(0, 0, 640, 400);
+  c.fillStyle = '#FFB800'; c.font = '800 44px sans-serif'; c.fillText('WHOT', 32, 64);
+  c.fillStyle = '#fff'; c.font = '600 30px sans-serif';
+  const turn = room && room.players ? (room.players.find((p) => p.id === g.currentPlayerId) || {}).name : '';
+  c.fillText(room ? (room.status === 'finished' ? 'Game finished' : g.currentPlayerId === room.youId ? 'Your turn!' : (turn || 'Waiting') + ' is playing') : 'Whot', 32, 130);
+  if (g.topCard) {
+    c.fillStyle = '#fff'; c.beginPath(); c.roundRect(32, 170, 150, 210, 18); c.fill();
+    c.fillStyle = '#10201c'; c.font = '800 64px sans-serif'; c.fillText(String(g.topCard.value), 62, 250);
+    c.font = '600 28px sans-serif'; c.fillText(String(g.topCard.shape).toUpperCase(), 48, 320);
+    c.fillStyle = '#fff'; c.font = '600 30px sans-serif';
+    c.fillText('Market: ' + (g.marketCount == null ? '?' : g.marketCount), 230, 240);
+    c.fillText('Your cards: ' + ((g.yourHand || []).length), 230, 300);
+    if (g.calledShape) c.fillText('Called: ' + g.calledShape, 230, 355);
+  }
+}
+async function pipStart() {
+  pipDraw();
+  if (!pipVideo) {
+    pipVideo = document.createElement('video');
+    pipVideo.muted = true; pipVideo.playsInline = true;
+    pipVideo.srcObject = pipCanvas.captureStream(2);
+    pipVideo.style.cssText = 'position:fixed;width:2px;height:2px;opacity:0;pointer-events:none';
+    document.body.appendChild(pipVideo);
+  }
+  try {
+    await pipVideo.play();
+    if (pipVideo.requestPictureInPicture) await pipVideo.requestPictureInPicture();
+    else if (pipVideo.webkitSetPresentationMode) pipVideo.webkitSetPresentationMode('picture-in-picture');
+    else toast('Mini table is not supported on this phone.');
+  } catch (e) { toast('Mini table could not start here.'); }
+}
+
 function renderTable(room) {
+  pipRoom = room; if (pipVideo) pipDraw();
   const g = room.game || {};
   const mySeat = me(room);
   const opponents = (room.players || []).filter((p) => p.id !== room.youId);
@@ -1364,7 +1402,7 @@ function renderTable(room) {
     (room.status === 'playing' && !room.paused
       ? '<button class="btn btn-sm pause-btn" data-action="pause-request" ' + (room.pauseVote ? 'disabled' : '') + '>Pause</button>'
       : '') +
-    '<button class="btn btn-sm" data-action="tease-open">Tease</button>' + muteBtnHtml() +
+    '<button class="btn btn-sm" data-action="tease-open">Tease</button><button class="btn btn-sm" data-action="pip-open">Mini</button>' + muteBtnHtml() +
     '<button class="icon-btn" data-action="leave-room" aria-label="Leave table">✕</button></div></div>' +
 
     '<div class="opponents' + (opponents.length > 3 ? ' many' : '') + '">' + opponents.map((p) => oppHtml(p, room)).join('') + '</div>' +
@@ -3008,6 +3046,7 @@ document.addEventListener('click', async (ev) => {
     return;
   }
   if (action === 'play-guest') { state.needsContinue = false; closeSheet(); renderHome(); return; }
+  if (action === 'pip-open') { pipStart(); return; }
   if (action === 'tease-open') {
     const PRESETS = ['Market go humble you 😂','Pick two, no vex','Your cards dey fear me?','Last card! Run if you can','You don finish, just dey watch','Na so you go take lose?','Hold on, make I finish you','General Market don land','Check up! No escape','You dey play abi you dey pray?','This one don cast for you','Oya play, time no dey','I go show you pepper 🌶️','Your luck don expire','Whot! I don call am','Suspension for you, rest small','Pick three, enjoy yourself','Na me be king for this table 👑','You never see anything','Good game, but na me win'];
     openSheet(sheetHead('Tease them') + '<div style="padding:0 18px 18px;display:grid;gap:10px">' +
