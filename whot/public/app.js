@@ -1364,7 +1364,7 @@ function renderTable(room) {
     (room.status === 'playing' && !room.paused
       ? '<button class="btn btn-sm pause-btn" data-action="pause-request" ' + (room.pauseVote ? 'disabled' : '') + '>Pause</button>'
       : '') +
-    muteBtnHtml() +
+    '<button class="btn btn-sm" data-action="tease-open">Tease</button>' + muteBtnHtml() +
     '<button class="icon-btn" data-action="leave-room" aria-label="Leave table">✕</button></div></div>' +
 
     '<div class="opponents' + (opponents.length > 3 ? ' many' : '') + '">' + opponents.map((p) => oppHtml(p, room)).join('') + '</div>' +
@@ -2324,6 +2324,7 @@ function connectWs(code) {
     let msg;
     try { msg = JSON.parse(ev.data); } catch (e) { return; }
     if (msg.type === 'music-changed') applyMusicInfo(msg);
+    if (msg.type === 'tease') { toast(msg.from + ': ' + msg.text, true); return; }
     else if (msg.type === 'room' && msg.room) onRoomUpdate(msg.room);
     else if (msg.type === 'error') {
       const text = msg.message || 'Something went wrong.';
@@ -3007,6 +3008,13 @@ document.addEventListener('click', async (ev) => {
     return;
   }
   if (action === 'play-guest') { state.needsContinue = false; closeSheet(); renderHome(); return; }
+  if (action === 'tease-open') {
+    const PRESETS = ['Market go humble you 😂','Pick two, no vex','Your cards dey fear me?','Last card! Run if you can','You don finish, just dey watch','Na so you go take lose?','Hold on, make I finish you','General Market don land','Check up! No escape','You dey play abi you dey pray?','This one don cast for you','Oya play, time no dey','I go show you pepper 🌶️','Your luck don expire','Whot! I don call am','Suspension for you, rest small','Pick three, enjoy yourself','Na me be king for this table 👑','You never see anything','Good game, but na me win'];
+    openSheet(sheetHead('Tease them') + '<div style="padding:0 18px 18px;display:grid;gap:10px">' +
+      PRESETS.map((t, i) => '<button class="btn btn-block" style="min-height:52px;font-size:17px" data-action="tease-send" data-i="' + i + '">' + esc(t) + '</button>').join('') + '</div>');
+    return;
+  }
+  if (action === 'tease-send') { wsSend({ type: 'tease', i: Number(el.dataset.i) }); closeSheet(); return; }
   if (action === 'admin-refresh') {
     try { await loadAdminQueue(); } catch (e) { toast(e.message); }
     return;
