@@ -79,6 +79,14 @@ function createOps(opts) {
     return !!routeOf(req);
   }
 
+  function totpIp(req) {
+    const sock = String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
+    if (sock === '127.0.0.1' || sock === '::1') {
+      const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+      if (/^[0-9a-fA-F.:]{3,45}$/.test(fwd)) return fwd.slice(0, 64);
+    }
+    return sock.slice(0, 64) || 'unknown';
+  }
   function clientKey(req) {
     const sock = (req.socket && req.socket.remoteAddress) || '';
     const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim().slice(0, 64);
@@ -765,7 +773,7 @@ function createOps(opts) {
       const out = adminTotp.handle(action, body, {
         tokenOk: tokenMatches(body.token || ''),
         sessionOk: authenticate(req).ok,
-        ip: clientKey(req)
+        ip: totpIp(req)
       });
       if (out.resetConfirmed) sessionGen += 1;
       const extra = out.issue ? { 'Set-Cookie': cookieHeader(issueSession(), req, false) } : {};

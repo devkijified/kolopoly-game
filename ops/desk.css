@@ -490,4 +490,5 @@ label.live-toggle { display: flex; align-items: center; gap: 10px; min-height: 4
 #totp-reset h2{color:var(--cream)}
 #totp-reset p{color:rgba(244,236,222,.8)}
 #totp-ui .totp-done{color:#1c140e;border:2px solid #1c140e;background:#fffaf1}
-.totp-key{white-space:nowrap;font-size:13px;letter-spacing:1px;word-break:normal}
+.totp-key{white-space:normal;font-size:13px;letter-spacing:1px;word-break:normal;overflow-wrap:anywhere}
+#totp-ui,#totp-reset{min-width:0;max-width:100%}

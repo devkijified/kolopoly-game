@@ -2298,7 +2298,14 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (pathname === '/api/admin/lock' && req.method === 'POST') {
-    adminTotp.bumpGen();
+    const origin = req.headers.origin;
+    if (origin) {
+      let host = '';
+      try { host = new URL(origin).host; } catch (e) { host = ''; }
+      const expected = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+      if (!host || host.toLowerCase() !== expected.toLowerCase()) { json(res, 403, { ok: false, error: 'origin' }); return; }
+    }
+    if (adminOk(req)) { try { adminTotp.bumpGen(); } catch (e) { console.error('totp lock failed'); } }
     json(res, 200, { ok: true }, { 'Set-Cookie': 'whot_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' + (PUBLIC_URL.startsWith('https://') ? '; Secure' : '') });
     return;
   }

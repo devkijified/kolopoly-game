@@ -10,8 +10,8 @@ const check = (n, c) => { checks++; console.log((c ? '  ok ' : '  FAIL ') + chec
 const kp = spawn('node', ['server.js'], { env: { ...env, PORT: '4451' }, stdio: 'ignore' });
 const wh = spawn('node', ['whot/server.js'], { env: { ...env, PORT: '4452', WHOT_PUBLIC_URL: 'http://localhost:4452' }, stdio: 'ignore' });
 for (let i=0;i<40;i++){ try{ await fetch('http://127.0.0.1:4451/ops/totp/status',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}); await fetch('http://127.0.0.1:4452/api/admin/totp/status',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}); break;}catch(e){ await new Promise(r=>setTimeout(r,500)); } }
-async function call(base, pathName, body, cookie) {
-  const res = await fetch(base + pathName, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...(cookie ? { Cookie: cookie } : {}) }, body: JSON.stringify(body || {}) });
+async function call(base, pathName, body, cookie, xff) {
+  const res = await fetch(base + pathName, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...(cookie ? { Cookie: cookie } : {}), ...(xff ? { 'X-Forwarded-For': xff } : {}) }, body: JSON.stringify(body || {}) });
   return { res, body: await res.json().catch(() => ({})), cookie: (res.headers.getSetCookie ? res.headers.getSetCookie().join('; ') : res.headers.get('set-cookie') || '').split(';')[0] };
 }
 try {
@@ -54,7 +54,7 @@ try {
   check('reset no session refused, lastStep same', r.res.status === 401 && JSON.parse(fs.readFileSync(file, 'utf8')).lastStep === beforeStep);
   check('step -2 and +2 fail verify', totp.verify(secret, totp.codeAt(secret, Math.floor(Date.now()/30000)-2), -1) < 0);
   // Whot lock kills copied cookie
-  r = await call('http://127.0.0.1:4452', '/api/admin/totp/recovery', { code: recovery[1] });
+  r = await call('http://127.0.0.1:4452', '/api/admin/totp/recovery', { code: recovery[1] }, null, '10.0.0.9');
   const copied = r.cookie;
   check('whot recovery login', r.res.status === 200);
   await call('http://127.0.0.1:4452', '/api/admin/lock', {}, copied);
@@ -66,6 +66,14 @@ try {
     if (r.res.status === 429) limited = true;
   }
   check('rate limit triggers', limited);
+  // concurrent bumps
+  const { spawn: sp } = await import('child_process');
+  const kids = [0,1,2].map(() => sp('node', ['-e', "const t=require('./admin-totp.js');let n=0;const end=Date.now()+2000;while(Date.now()<end){t.bumpGen();n++;}console.log(n);"], { env: { ...process.env, KP_ADMIN_TOTP_FILE: file } }));
+  const counts = await Promise.all(kids.map(k => new Promise((res2, rej) => { let out=''; k.stdout.on('data', d=>out+=d); k.on('close', c=> c===0?res2(parseInt(out)):rej(new Error('kid '+c))); })));
+  const total = counts.reduce((a,b)=>a+b,0);
+  const genNow = JSON.parse(fs.readFileSync(file,'utf8')).adminGen;
+  check('concurrent bumps no lost updates', genNow >= total && total > 0);
+  check('no tmp or lock left', !fs.readdirSync(dir).some(f=>f.endsWith('.tmp')||f.endsWith('.lock')));
 } finally { kp.kill(); wh.kill(); }
 console.log(failures ? failures + ' FAILURES' : 'all ' + checks + ' totp checks passed');
 process.exit(failures ? 1 : 0);

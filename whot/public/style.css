@@ -1552,4 +1552,5 @@ input[type='url'] { width: 100%; box-sizing: border-box; min-height: 48px; font-
 .totp-key{font-family:ui-monospace,Menlo,monospace;word-break:break-word}
 .totp-err{color:#b3261e;font-weight:600}
 .totp-recovery-list{font-size:18px;line-height:1.8}
-.totp-key{white-space:nowrap;font-size:13px;letter-spacing:1px;word-break:normal}
+.totp-key{white-space:normal;font-size:13px;letter-spacing:1px;word-break:normal;overflow-wrap:anywhere}
+#totp-ui,#totp-reset{min-width:0;max-width:100%}

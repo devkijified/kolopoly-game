@@ -11,10 +11,30 @@ function load() {
 function save(doc) {
   const file = totpFile();
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = file + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(doc), { mode: 0o600 });
-  fs.renameSync(tmp, file);
-  try { fs.chmodSync(file, 0o600); } catch (e) {}
+  const tmp = file + '.' + process.pid + '.' + crypto.randomBytes(6).toString('hex') + '.tmp';
+  try {
+    const fd = fs.openSync(tmp, 'w', 0o600);
+    try { fs.writeSync(fd, JSON.stringify(doc)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    fs.renameSync(tmp, file);
+    try { fs.chmodSync(file, 0o600); } catch (e) {}
+  } catch (e) { try { fs.unlinkSync(tmp); } catch (x) {} throw e; }
+}
+function withLock(fn) {
+  const file = totpFile();
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const lock = file + '.lock';
+  const start = Date.now();
+  let fd = null;
+  while (fd === null) {
+    try { fd = fs.openSync(lock, 'wx', 0o600); }
+    catch (e) {
+      try { if (Date.now() - fs.statSync(lock).mtimeMs > 10000) { fs.unlinkSync(lock); continue; } } catch (x) {}
+      if (Date.now() - start > 2000) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
+  try { return fn(); }
+  finally { try { fs.closeSync(fd); } catch (e) {} try { fs.unlinkSync(lock); } catch (e) {} }
 }
 const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 function base32(buf) {
@@ -78,15 +98,21 @@ function noteFail(ip) {
   save(doc);
 }
 function bumpGen() {
-  const doc = load() || {};
-  doc.adminGen = (doc.adminGen || 0) + 1;
-  save(doc);
-  return doc.adminGen;
+  return withLock(() => {
+    const doc = load() || {};
+    doc.adminGen = (doc.adminGen || 0) + 1;
+    save(doc);
+    return doc.adminGen;
+  });
 }
 
 // action: status|setup|confirm|login|recovery|reset
 // opts: { tokenOk, ip, issue(res) -> headers object }
 function handle(action, body, opts) {
+  try { return withLock(() => handleLocked(action, body, opts)); }
+  catch (e) { console.error('totp write failed'); return { status: 200, body: { ok: false, message: 'Try again.' } }; }
+}
+function handleLocked(action, body, opts) {
   const doc = load();
   if (action === 'status') return { status: 200, body: { ok: true, enrolled: !!(doc && doc.secret) } };
   if (action === 'setup') {
@@ -120,6 +146,7 @@ function handle(action, body, opts) {
     return { status: 200, body: { ok: true, recovery }, issue: true, resetConfirmed: wasEnrolled };
   }
   if (!doc || !doc.secret) return { status: 400, body: { ok: false, message: 'Set up Authenticator first.' } };
+  if (action === 'reset' && !opts.sessionOk) return { status: 401, body: { ok: false, message: 'Sign in first.' } };
   if (!rateOk(opts.ip)) return { status: 429, body: { ok: false, message: 'Too many tries. Wait 15 minutes.' } };
   if (action === 'reset' && !opts.sessionOk) return { status: 401, body: { ok: false, message: 'Sign in first.' } };
   if (action === 'login' || action === 'reset') {
