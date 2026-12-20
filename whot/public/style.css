@@ -1556,3 +1556,5 @@ input[type='url'] { width: 100%; box-sizing: border-box; min-height: 48px; font-
 #totp-ui,#totp-reset{min-width:0;max-width:100%}
 body { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
 .h2h-line{display:inline-flex;align-items:center;gap:6px;width:auto;min-height:32px;padding:5px 12px;margin-top:6px;background:#10201c;color:#fff;border:2.5px solid #10201c;border-radius:999px;font-size:13px;font-weight:700;white-space:nowrap;box-shadow:none}
+
+.h2h-line{display:block;background:none;border:0;color:#8a6d00;font-size:13px;font-weight:700;padding:2px 0;margin-top:2px;min-height:0;white-space:nowrap}
