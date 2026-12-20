@@ -33,13 +33,7 @@
       <article class="gate-card">
         <div class="seal" aria-hidden="true">K</div>
         <p class="eyebrow">Ops desk</p>
-        <h2>Enter the house key</h2>
-        <form id="gate-form" method="post" action="/ops/unlock" autocomplete="current-password">
-          <label for="house-key">House key</label>
-          <input id="house-key" name="token" type="password" required maxlength="200" autocomplete="current-password" spellcheck="false" autocapitalize="off" autocorrect="off" enterkeyhint="go">
-          <button id="unlock-btn" class="gold" type="submit">Open the desk</button>
-          <p id="gate-error" class="err" role="alert"></p>
-        </form>
+        <div id="totp-ui"></div>
         <p class="fine">This door is not on the landing. The key is not kept in the browser.</p>
       </article>
     </div>
@@ -55,7 +49,7 @@
         </div>
         <div class="top-actions">
           <p id="pulse" class="pulse"><span class="dot" aria-hidden="true"></span><span id="pulse-label">Opening</span></p>
-          <button id="lock-btn" class="ghost" type="button">Lock the desk</button>
+          <button id="lock-btn" class="ghost" type="button">Lock admin</button>
         </div>
       </header>
       <p id="alert" class="alert" role="status" hidden></p>

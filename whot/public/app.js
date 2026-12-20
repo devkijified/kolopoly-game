@@ -1,3 +1,67 @@
+function totpUi(prefix, mount, onDone) {
+  const escT = (t) => String(t || '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  async function call(action, body) {
+    const res = await fetch(prefix + action, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body || {}) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) throw new Error(data.message || 'That did not work.');
+    return data;
+  }
+  function err(msg) { const e = mount.querySelector('.totp-err'); if (e) { e.textContent = msg || ''; e.style.color = '#b3261e'; e.style.fontWeight = '600'; } }
+  const inputStyle = 'width:100%;box-sizing:border-box;min-height:56px;font-size:24px;letter-spacing:6px;text-align:center;border-radius:12px;padding:10px';
+  async function render() {
+    let enrolled = false;
+    try { const r = await fetch(prefix + 'status', { credentials: 'same-origin' }); enrolled = (await r.json()).enrolled; } catch (e) {}
+    if (!enrolled) {
+      mount.innerHTML = '<h2>Set up Authenticator</h2><p>Paste the admin token once to prove it is you.</p>' +
+        '<input type="password" class="totp-token" placeholder="Admin token" style="' + inputStyle + ';font-size:16px;letter-spacing:0;text-align:left">' +
+        '<button class="gold totp-setup" style="width:100%;min-height:52px;margin-top:10px">Set up Authenticator</button><p class="totp-err" role="alert"></p>';
+      mount.querySelector('.totp-setup').onclick = async () => {
+        try { showQr(await call('setup', { token: mount.querySelector('.totp-token').value })); }
+        catch (e) { err(e.message); }
+      };
+      return;
+    }
+    mount.innerHTML = '<h2>Authenticator code</h2>' +
+      '<input class="totp-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456" style="' + inputStyle + '">' +
+      '<p class="totp-err" role="alert"></p>' +
+      '<button class="totp-recovery-link" style="background:none;border:0;text-decoration:underline;min-height:44px">Use a recovery code</button>';
+    const code = mount.querySelector('.totp-code');
+    code.oninput = async () => {
+      code.value = code.value.replace(/\D/g, '').slice(0, 6);
+      if (code.value.length === 6) {
+        try { await call('login', { code: code.value }); onDone(); }
+        catch (e) { err(e.message); code.value = ''; }
+      }
+    };
+    mount.querySelector('.totp-recovery-link').onclick = () => {
+      mount.innerHTML = '<h2>Recovery code</h2><input class="totp-rec" placeholder="ABCDE-12345" style="' + inputStyle + ';font-size:18px;letter-spacing:2px">' +
+        '<button class="gold totp-rec-btn" style="width:100%;min-height:52px;margin-top:10px">Sign in</button><p class="totp-err" role="alert"></p>';
+      mount.querySelector('.totp-rec-btn').onclick = async () => {
+        try { await call('recovery', { code: mount.querySelector('.totp-rec').value }); onDone(); }
+        catch (e) { err(e.message); }
+      };
+    };
+  }
+  function showQr(data) {
+    mount.innerHTML = '<h2>Scan with your Authenticator app</h2><div style="text-align:center">' + data.qr + '</div>' +
+      '<p style="word-break:break-all">Key: <b>' + escT(data.secret) + '</b></p>' +
+      '<input class="totp-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456" style="' + inputStyle + '">' +
+      '<button class="gold totp-confirm" style="width:100%;min-height:52px;margin-top:10px">Confirm</button><p class="totp-err" role="alert"></p>';
+    mount.querySelector('.totp-confirm').onclick = async () => {
+      try {
+        const out = await call('confirm', { code: mount.querySelector('.totp-code').value });
+        mount.innerHTML = '<h2>Recovery codes</h2><p>Save these somewhere safe. Each works once if you lose your phone.</p>' +
+          '<pre style="font-size:18px;line-height:1.8">' + escT((out.recovery || []).join('\n')) + '</pre>' +
+          '<button class="gold totp-copy" style="width:100%;min-height:52px">Copy</button>' +
+          '<button class="totp-done" style="width:100%;min-height:52px;margin-top:10px">Done</button>';
+        mount.querySelector('.totp-copy').onclick = () => { if (navigator.clipboard) navigator.clipboard.writeText((out.recovery || []).join('\n')); };
+        mount.querySelector('.totp-done').onclick = onDone;
+      } catch (e) { err(e.message); }
+    };
+  }
+  render();
+}
+
 'use strict';
 
 /* Whot by Kolopoly. Vanilla SPA talking to the whot server contract. */
@@ -1628,14 +1692,15 @@ async function musicAdminCall(path, body) {
 function renderAdmin() {
   let body = '';
   if (!state.adminData) {
-    body = '<div class="panel"><h2>Admin</h2><p class="muted" style="margin-bottom:12px">Enter the admin token to see the payout queue.</p>' +
-      '<label class="field"><span>Admin token</span><input type="password" id="admin-token" autocomplete="off" placeholder="Token"></label>' +
-      '<button class="btn btn-gold btn-block btn-big" data-action="admin-unlock">Unlock</button></div>';
+    body = '<div class="panel"><div id="totp-ui"></div></div>';
+    setTimeout(() => { const m = document.getElementById('totp-ui'); if (m && !m.dataset.done) { m.dataset.done = '1'; totpUi('/api/admin/totp/', m, async () => { await loadAdminQueue(); }); } }, 50);
   } else {
     const payouts = state.adminData.payouts || [];
     const rooms = state.adminData.rooms || [];
     body = '<div class="panel"><div class="row-flex"><h2 class="grow" style="margin:0">Payout queue</h2>' +
-      '<button class="btn btn-sm" data-action="admin-refresh">↻ Refresh</button></div>' +
+      '<button class="btn btn-sm" data-action="admin-refresh">↻ Refresh</button>' +
+      '<button class="btn btn-sm" data-action="admin-lock">Lock admin</button>' +
+      '<button class="btn btn-sm" data-action="admin-reset-totp">Reset Authenticator</button></div>' +
       '<p class="muted small" style="margin-top:6px">' + payouts.length + ' payout' + (payouts.length === 1 ? '' : 's') + ' waiting or done.</p></div>';
     if (!payouts.length) body += '<div class="panel"><div class="empty-note">No payouts in the queue.</div></div>';
     body += payouts.map((p) => {
@@ -2867,6 +2932,22 @@ document.addEventListener('click', async (ev) => {
       state.adminMusicNote = action === 'music-use' ? 'Track is live. Players crossfade to it.' : 'Back to the built-in lounge music.';
     } catch (e) { state.adminMusicError = true; state.adminMusicNote = e.message; }
     renderAdmin();
+    return;
+  }
+  if (action === 'admin-lock') {
+    await fetch('/api/admin/lock', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+    state.adminData = null; renderAdmin(); return;
+  }
+  if (action === 'admin-reset-totp') {
+    const code = prompt('Enter a fresh Authenticator code to reset');
+    if (!code) return;
+    try {
+      const res = await fetch('/api/admin/totp/reset', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || 'That code did not work.');
+      state.adminData = null; renderAdmin();
+      setTimeout(() => { const m = document.getElementById('totp-ui'); if (m) m.innerHTML = '<h2>Scan with your Authenticator app</h2><div style="text-align:center">' + data.qr + '</div><p>Key: <b>' + esc(data.secret) + '</b></p><p class="muted">Then lock admin and sign in with the new code. Confirm in setup if asked.</p>'; }, 80);
+    } catch (e) { toast(e.message); }
     return;
   }
   if (action === 'admin-refresh') {

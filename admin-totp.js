@@ -1,0 +1,125 @@
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const qrcode = require('./vendor-qrcode.js');
+
+function totpFile() { return process.env.KP_ADMIN_TOTP_FILE || '/var/lib/kolopoly-admin/totp.json'; }
+function load() {
+  try { return JSON.parse(fs.readFileSync(totpFile(), 'utf8')); } catch (e) { return null; }
+}
+function save(doc) {
+  const file = totpFile();
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = file + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(doc), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+  try { fs.chmodSync(file, 0o600); } catch (e) {}
+}
+const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+function base32(buf) {
+  let bits = 0, val = 0, out = '';
+  for (const b of buf) { val = (val << 8) | b; bits += 8; while (bits >= 5) { out += B32[(val >>> (bits - 5)) & 31]; bits -= 5; } }
+  if (bits > 0) out += B32[(val << (5 - bits)) & 31];
+  return out;
+}
+function unbase32(text) {
+  let bits = 0, val = 0; const out = [];
+  for (const ch of String(text).toUpperCase().replace(/=+$/, '')) {
+    const i = B32.indexOf(ch); if (i < 0) continue;
+    val = (val << 5) | i; bits += 5;
+    if (bits >= 8) { out.push((val >>> (bits - 8)) & 255); bits -= 8; }
+  }
+  return Buffer.from(out);
+}
+function codeAt(secret, step) {
+  const msg = Buffer.alloc(8);
+  msg.writeBigUInt64BE(BigInt(step));
+  const h = crypto.createHmac('sha1', unbase32(secret)).update(msg).digest();
+  const off = h[h.length - 1] & 15;
+  const n = ((h[off] & 127) << 24) | (h[off + 1] << 16) | (h[off + 2] << 8) | h[off + 3];
+  return String(n % 1000000).padStart(6, '0');
+}
+function verify(secret, code, lastStep, nowMs) {
+  const given = String(code || '').trim();
+  if (!/^\d{6}$/.test(given)) return -1;
+  const step = Math.floor((nowMs || Date.now()) / 30000);
+  for (const s of [step - 1, step, step + 1]) {
+    if (s <= (lastStep == null ? -1 : lastStep)) continue;
+    const expected = codeAt(secret, s);
+    if (crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(given))) return s;
+  }
+  return -1;
+}
+function hashCode(code) { return crypto.createHash('sha256').update(String(code).toUpperCase().replace(/[^A-Z0-9]/g, '')).digest('hex'); }
+function qrSvg(text) {
+  const qr = qrcode(0, 'M');
+  qr.addData(text); qr.make();
+  const n = qr.getModuleCount(), cell = 6, size = n * cell;
+  let rects = '';
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) rects += '<rect x="' + c * cell + '" y="' + r * cell + '" width="' + cell + '" height="' + cell + '"/>';
+  return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + size + ' ' + size + '" width="240" height="240" style="background:#fff;padding:12px;border-radius:12px"><g fill="#10201c">' + rects + '</g></svg>';
+}
+let pending = null;
+const tries = new Map();
+function rateOk(ip) {
+  const now = Date.now();
+  const list = (tries.get(ip) || []).filter((t) => now - t < 15 * 60 * 1000);
+  tries.set(ip, list);
+  return list.length < 5;
+}
+function noteFail(ip) { const list = tries.get(ip) || []; list.push(Date.now()); tries.set(ip, list); }
+
+// action: status|setup|confirm|login|recovery|reset
+// opts: { tokenOk, ip, issue(res) -> headers object }
+function handle(action, body, opts) {
+  const doc = load();
+  if (action === 'status') return { status: 200, body: { ok: true, enrolled: !!(doc && doc.secret) } };
+  if (action === 'setup') {
+    if (doc && doc.secret && !opts.sessionOk) return { status: 400, body: { ok: false, message: 'Authenticator is already set up.' } };
+    if (!opts.tokenOk && !opts.sessionOk) return { status: 401, body: { ok: false, message: 'That token did not work.' } };
+    const secret = base32(crypto.randomBytes(20));
+    pending = { secret, exp: Date.now() + 10 * 60 * 1000 };
+    const url = 'otpauth://totp/Kolopoly%20Admin?secret=' + secret + '&issuer=Kolopoly&digits=6&period=30';
+    return { status: 200, body: { ok: true, secret, qr: qrSvg(url) } };
+  }
+  if (action === 'confirm') {
+    if (!pending || pending.exp < Date.now()) return { status: 400, body: { ok: false, message: 'Setup timed out. Start again.' } };
+    const step = verify(pending.secret, body.code, -1);
+    if (step < 0) return { status: 400, body: { ok: false, message: "That code didn't work. Check the time on your phone and try again." } };
+    const recovery = [];
+    const hashes = [];
+    for (let i = 0; i < 8; i++) {
+      const raw = crypto.randomBytes(5).toString('hex').toUpperCase();
+      const code = raw.slice(0, 5) + '-' + raw.slice(5);
+      recovery.push(code); hashes.push(hashCode(code));
+    }
+    save({ secret: pending.secret, recovery: hashes, lastStep: step, createdAt: Date.now() });
+    pending = null;
+    return { status: 200, body: { ok: true, recovery }, issue: true };
+  }
+  if (!doc || !doc.secret) return { status: 400, body: { ok: false, message: 'Set up Authenticator first.' } };
+  if (!rateOk(opts.ip)) return { status: 429, body: { ok: false, message: 'Too many tries. Wait 15 minutes.' } };
+  if (action === 'login' || action === 'reset') {
+    const step = verify(doc.secret, body.code, doc.lastStep);
+    if (step < 0) { noteFail(opts.ip); return { status: 401, body: { ok: false, message: "That code didn't work. Check the time on your phone and try again." } }; }
+    doc.lastStep = step; save(doc);
+    if (action === 'reset') {
+      if (!opts.sessionOk) return { status: 401, body: { ok: false, message: 'Sign in first.' } };
+      const secret = base32(crypto.randomBytes(20));
+      pending = { secret, exp: Date.now() + 10 * 60 * 1000 };
+      const url = 'otpauth://totp/Kolopoly%20Admin?secret=' + secret + '&issuer=Kolopoly&digits=6&period=30';
+      return { status: 200, body: { ok: true, secret, qr: qrSvg(url) } };
+    }
+    return { status: 200, body: { ok: true }, issue: true };
+  }
+  if (action === 'recovery') {
+    const h = hashCode(body.code || '');
+    const i = (doc.recovery || []).indexOf(h);
+    if (i < 0) { noteFail(opts.ip); return { status: 401, body: { ok: false, message: "That code didn't work. Check the time on your phone and try again." } }; }
+    doc.recovery.splice(i, 1); save(doc);
+    return { status: 200, body: { ok: true }, issue: true };
+  }
+  return { status: 404, body: { ok: false } };
+}
+module.exports = { handle, load, codeAt, base32, verify, totpFile };

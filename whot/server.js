@@ -56,6 +56,7 @@ function naira(kobo) {
 }
 
 let musicBroadcast = () => {};
+const adminTotp = require('../admin-totp');
 const musicStore = createMusicStore({ dataDir: DATA_DIR, broadcast: (info) => musicBroadcast(info) });
 const auth = createAuth({});
 const mailer = createMailer({});
@@ -825,7 +826,7 @@ function tokenMatches(given) {
 }
 function adminKey() { return crypto.createHash('sha256').update(adminToken() || '', 'utf8').digest(); }
 function adminCookie() {
-  const body = Buffer.from(JSON.stringify({ exp: Date.now() + 4 * 60 * 60 * 1000, v: 1 })).toString('base64url');
+  const body = Buffer.from(JSON.stringify({ exp: Date.now() + 12 * 60 * 60 * 1000, v: 1 })).toString('base64url');
   const sig = crypto.createHmac('sha256', adminKey()).update(body).digest('base64url');
   return body + '.' + sig;
 }
@@ -843,7 +844,7 @@ function adminOk(req) {
   try { return JSON.parse(Buffer.from(body, 'base64url').toString('utf8')).exp > Date.now(); } catch (e) { return false; }
 }
 function adminSetCookie() {
-  return 'whot_admin=' + adminCookie() + '; HttpOnly; SameSite=Strict; Path=/; Max-Age=14400' + (PUBLIC_URL.startsWith('https://') ? '; Secure' : '');
+  return 'whot_admin=' + adminCookie() + '; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200' + (PUBLIC_URL.startsWith('https://') ? '; Secure' : '');
 }
 
 // ---- rate limits -------------------------------------------------------
@@ -2287,7 +2288,21 @@ const server = http.createServer((req, res) => {
     return;
   }
   // ---- admin desk ------------------------------------------------------
+  if (pathname.startsWith('/api/admin/totp/')) {
+    guard(async () => {
+      const action = pathname.slice('/api/admin/totp/'.length);
+      const body = req.method === 'POST' ? await readJson(req).catch(() => ({})) : {};
+      const out = adminTotp.handle(action, body, { tokenOk: tokenMatches(body.token || ''), sessionOk: adminOk(req), ip: clientIp(req) });
+      json(res, out.status, out.body, out.issue ? { 'Set-Cookie': adminSetCookie() } : {});
+    });
+    return;
+  }
+  if (pathname === '/api/admin/lock' && req.method === 'POST') {
+    json(res, 200, { ok: true }, { 'Set-Cookie': 'whot_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
+    return;
+  }
   if (pathname === '/api/admin/unlock' && req.method === 'POST') {
+    if ((adminTotp.load() || {}).secret) { json(res, 401, { ok: false, message: 'Use your Authenticator code.' }); return; }
     guard(async () => {
       if (!adminToken()) { json(res, 503, { ok: false, error: 'locked', message: 'Admin is locked until KP_ADMIN_TOKEN is set.' }); return; }
       const ip = clientIp(req);

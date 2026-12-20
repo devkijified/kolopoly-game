@@ -117,7 +117,7 @@ async function openDoor() {
     check('robots.txt hides /ops', robots.status === 200 && /Disallow:\s*\/ops/.test(robots.text));
 
     const page = await request(base, 'GET', '/ops');
-    check('the gate is served when the key is set', page.status === 200 && page.text.includes('House key'));
+    check('the gate is served when the key is set', page.status === 200 && page.text.includes('totp-ui'));
     check('the gate is noindex and does not contain the key', page.text.includes('noindex') && !page.text.includes(TOKEN));
     check('gate response carries X-Robots-Tag', String(page.headers.get('x-robots-tag') || '').includes('noindex'));
     const script = await request(base, 'GET', '/ops/desk.js');
