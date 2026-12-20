@@ -2745,6 +2745,16 @@ wss.on('connection', (ws) => {
     const playerId = rec.playerId;
     const fail = (message) => sendTo(rec, { type: 'error', message });
     switch (msg.type) {
+      case 'tease': {
+        const PRESETS = ['Market go humble you 😂','Pick two, no vex','Your cards dey fear me?','Last card! Run if you can','You don finish, just dey watch','Na so you go take lose?','Hold on, make I finish you','General Market don land','Check up! No escape','You dey play abi you dey pray?','This one don cast for you','Oya play, time no dey','I go show you pepper 🌶️','Your luck don expire','Whot! I don call am','Suspension for you, rest small','Pick three, enjoy yourself','Na me be king for this table 👑','You never see anything','Good game, but na me win'];
+        const text = PRESETS[msg.i | 0];
+        if (!text) break;
+        if (!allow('tease:' + playerId, 6, 30000)) break;
+        const who = playerById(room, playerId);
+        const out = JSON.stringify({ type: 'tease', from: who ? who.name : 'Player', text });
+        for (const peer of (sockets.get(room.code) || [])) { try { peer.ws.send(out); } catch (e) {} }
+        break;
+      }
       case 'start': {
         const out = tryStart(room, playerId);
         if (!out.ok) fail(out.message);
