@@ -1543,3 +1543,14 @@ body[data-view='lobby'].toast-visible .wrap {
 }
 input[type='url'] { width: 100%; box-sizing: border-box; min-height: 48px; font-size: 16px; }
 .music-note-error { color: #b3261e; font-weight: 600; }
+.totp-input{width:100%;box-sizing:border-box;min-height:56px;font-size:24px;letter-spacing:6px;text-align:center;border-radius:12px;padding:10px;border:3px solid #10201c}
+.totp-token{font-size:16px;letter-spacing:0;text-align:left}
+.totp-main,.totp-done,.totp-cancel{min-height:52px;margin-top:10px}
+.totp-recovery-link{background:none;border:0;text-decoration:underline;min-height:44px;padding:10px 0;font:inherit;cursor:pointer}
+.totp-qr{text-align:center;background:#fff;border-radius:12px;padding:12px}
+.totp-qr svg{max-width:100%;height:auto}
+.totp-key{font-family:ui-monospace,Menlo,monospace;word-break:break-word}
+.totp-err{color:#b3261e;font-weight:600}
+.totp-recovery-list{font-size:18px;line-height:1.8}
+.totp-key{white-space:normal;font-size:13px;letter-spacing:1px;word-break:normal;overflow-wrap:anywhere}
+#totp-ui,#totp-reset{min-width:0;max-width:100%}

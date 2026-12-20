@@ -25,7 +25,7 @@ before(async () => {
       WHOT_DATA_DIR: dataDir,
       WHOT_PUBLIC_URL: BASE,
       KP_AUTH_SECRET: 'whot-test-secret',
-      KP_ADMIN_TOKEN: 'whot-test-admin',
+      KP_ADMIN_TOKEN: 'whot-test-admin', KP_ADMIN_TOTP_FILE: dataDir + '/totp.json',
       WHOT_TURN_SECONDS: '30',
       WHOT_RECONNECT_SECONDS: '30',
       WHOT_FREE_GRACE_SECONDS: '1',
@@ -1251,7 +1251,7 @@ test('h2h: persistence across restart and backfill from rooms.json', async () =>
       env: Object.assign({}, process.env, {
         PORT: String(port2), KP_TEST: '1', WHOT_PAY_MODE: 'test',
         WHOT_DATA_DIR: dir, WHOT_PUBLIC_URL: 'http://127.0.0.1:' + port2,
-        KP_AUTH_SECRET: 'test-secret', KP_ADMIN_TOKEN: 'test-admin'
+        KP_AUTH_SECRET: 'test-secret', KP_ADMIN_TOKEN: 'test-admin', KP_ADMIN_TOTP_FILE: '/tmp/whot-test-totp-' + process.pid + '.json'
       }),
       stdio: ['ignore', 'pipe', 'pipe']
     });
@@ -1317,7 +1317,7 @@ test('h2h: backfill upgrade adds missed proven game once', async () => {
       env: Object.assign({}, process.env, {
         PORT: String(port3), KP_TEST: '1', WHOT_PAY_MODE: 'test',
         WHOT_DATA_DIR: dir, WHOT_PUBLIC_URL: 'http://127.0.0.1:' + port3,
-        KP_AUTH_SECRET: 'test-secret', KP_ADMIN_TOKEN: 'test-admin'
+        KP_AUTH_SECRET: 'test-secret', KP_ADMIN_TOKEN: 'test-admin', KP_ADMIN_TOTP_FILE: '/tmp/whot-test-totp-' + process.pid + '.json'
       }),
       stdio: ['ignore', 'pipe', 'pipe']
     });

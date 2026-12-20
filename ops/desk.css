@@ -478,3 +478,17 @@ label.live-toggle { display: flex; align-items: center; gap: 10px; min-height: 4
 .music-field input { width: 100%; box-sizing: border-box; min-height: 48px; padding: 10px 12px; border-radius: 12px; border: 2px solid #10201c; font-size: 16px; }
 .music-panel button.ghost, .music-panel .music-upload { color: #1c140e; border: 2px solid #1c140e; border-radius: 12px; background: #fffaf1; font-weight: 700; }
 #music-preview { min-width: 132px; white-space: nowrap; }
+.totp-input{width:100%;box-sizing:border-box;min-height:56px;font-size:24px;letter-spacing:6px;text-align:center;border-radius:12px;padding:10px}
+.totp-token{font-size:16px;letter-spacing:0;text-align:left}
+.totp-main,.totp-done,.totp-cancel{width:100%;min-height:52px;margin-top:10px}
+.totp-recovery-link{background:none;border:0;text-decoration:underline;min-height:44px;padding:10px 0;color:inherit;font:inherit;cursor:pointer}
+.totp-qr{text-align:center;background:#fff;border-radius:12px;padding:12px}
+.totp-qr svg{max-width:100%;height:auto}
+.totp-key{font-family:ui-monospace,Menlo,monospace;word-break:break-word}
+.totp-err{color:#b3261e;font-weight:600}
+.totp-recovery-list{font-size:18px;line-height:1.8}
+#totp-reset h2{color:var(--cream)}
+#totp-reset p{color:rgba(244,236,222,.8)}
+#totp-ui .totp-done{color:#1c140e;border:2px solid #1c140e;background:#fffaf1}
+.totp-key{white-space:normal;font-size:13px;letter-spacing:1px;word-break:normal;overflow-wrap:anywhere}
+#totp-ui,#totp-reset{min-width:0;max-width:100%}

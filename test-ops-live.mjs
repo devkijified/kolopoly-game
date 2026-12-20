@@ -17,7 +17,7 @@ function check(name, cond, extra) {
 function spawnServer(port) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kolopoly-ops-live-'));
   const audit = path.join(dir, 'audit.json');
-  const env = { ...process.env, PORT: String(port), KP_TEST: '1', KP_ADMIN_TOKEN: TOKEN, KP_DATA_DIR: dir, KP_RETENTION_FILE: '', KP_PLAY_CREDIT_FILE: '', KP_PAYMENTS_FILE: '', KP_OPS_AUDIT_FILE: audit, KP_PERSIST_ROOMS: '' };
+  const env = { ...process.env, PORT: String(port), KP_TEST: '1', KP_ADMIN_TOKEN: TOKEN, KP_DATA_DIR: dir, KP_ADMIN_TOTP_FILE: dir + '/totp.json', KP_RETENTION_FILE: '', KP_PLAY_CREDIT_FILE: '', KP_PAYMENTS_FILE: '', KP_OPS_AUDIT_FILE: audit, KP_PERSIST_ROOMS: '' };
   let logs = '';
   const child = spawn(process.execPath, ['server.js'], { cwd: new URL('.', import.meta.url).pathname, env, stdio: ['ignore', 'pipe', 'pipe'] });
   child.stdout.on('data', (d) => { logs += d; });
@@ -55,7 +55,7 @@ await server.ready;
 const base = 'http://127.0.0.1:' + port;
 try {
   const page = await request(base, 'GET', '/ops');
-  check('admin login page returns 200', page.status === 200 && page.text.includes('House key'));
+  check('admin login page returns 200', page.status === 200 && page.text.includes('totp-ui'));
   check('login page does not contain the house key', !page.text.includes(TOKEN));
 
   const apis = ['/ops/live', '/ops/live?part=rooms', '/ops/live?part=players', '/ops/live?part=economy', '/ops/live?part=payments', '/ops/live?part=moderation', '/ops/live?part=events', '/ops/live?part=audit'];

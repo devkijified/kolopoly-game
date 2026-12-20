@@ -18,7 +18,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function boot() {
   const child = spawn(process.execPath, ['server.js'], {
     cwd: new URL('.', import.meta.url).pathname,
-    env: { ...process.env, PORT: String(PORT), KP_TEST: '1', KP_ADMIN_TOKEN: TOKEN, KP_DATA_DIR: dataDir },
+    env: { ...process.env, PORT: String(PORT), KP_TEST: '1', KP_ADMIN_TOKEN: TOKEN, KP_DATA_DIR: dataDir, KP_ADMIN_TOTP_FILE: dataDir + '/totp.json' },
     stdio: ['ignore', 'pipe', 'pipe']
   });
   return new Promise((resolve) => {

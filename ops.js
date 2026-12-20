@@ -9,7 +9,7 @@ const path = require('path');
 const crypto = require('crypto');
 
 const LOCKED_MESSAGE = 'Ops locked until KP_ADMIN_TOKEN is set';
-const SESSION_MS = 4 * 60 * 60 * 1000;
+const SESSION_MS = 12 * 60 * 60 * 1000;
 const FAIL_WINDOW_MS = 15 * 60 * 1000;
 const FAIL_LIMIT = 5;
 const GLOBAL_LIMIT = 20;
@@ -19,7 +19,8 @@ const DESK_CSS = fs.readFileSync(path.join(OPS_DIR, 'desk.css'));
 const DESK_JS = fs.readFileSync(path.join(OPS_DIR, 'desk.js'));
 const LIVE_JS = fs.readFileSync(path.join(OPS_DIR, 'live.js'));
 const { createLive } = require('./ops-live');
-const ROUTES = new Set(['/ops', '/ops/desk.css', '/ops/desk.js', '/ops/live.js', '/ops/snapshot', '/ops/competition', '/ops/prizes', '/ops/money', '/ops/money/action', '/ops/unlock', '/ops/lock', '/ops/live', '/ops/live/act', '/ops/music', '/ops/music/url', '/ops/music/upload', '/ops/music/volume', '/ops/music/reset']);
+const adminTotp = require('./admin-totp');
+const ROUTES = new Set(['/ops', '/ops/desk.css', '/ops/desk.js', '/ops/live.js', '/ops/snapshot', '/ops/competition', '/ops/prizes', '/ops/money', '/ops/money/action', '/ops/unlock', '/ops/lock', '/ops/live', '/ops/live/act', '/ops/music', '/ops/music/url', '/ops/music/upload', '/ops/music/volume', '/ops/music/reset', '/ops/totp/status', '/ops/totp/setup', '/ops/totp/confirm', '/ops/totp/login', '/ops/totp/recovery', '/ops/totp/reset']);
 const QUERY_KEYS = ['token', 'key', 'password', 'secret', 'kp_admin_token'];
 const STRIP_KEYS = new Set([
   'clientId', 'reconnectToken', 'reconnect', 'privateKey', 'publicKey',
@@ -78,6 +79,14 @@ function createOps(opts) {
     return !!routeOf(req);
   }
 
+  function totpIp(req) {
+    const sock = String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
+    if (sock === '127.0.0.1' || sock === '::1') {
+      const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+      if (/^[0-9a-fA-F.:]{3,45}$/.test(fwd)) return fwd.slice(0, 64);
+    }
+    return sock.slice(0, 64) || 'unknown';
+  }
   function clientKey(req) {
     const sock = (req.socket && req.socket.remoteAddress) || '';
     const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim().slice(0, 64);
@@ -171,12 +180,12 @@ function createOps(opts) {
     let payload;
     try { payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')); }
     catch (e) { return false; }
-    return !!(payload && payload.g === sessionGen && typeof payload.e === 'number' && Number.isFinite(payload.e) && payload.e > Date.now());
+    return !!(payload && payload.g === sessionGen + ((adminTotp.load() || {}).adminGen || 0) * 1000000 && typeof payload.e === 'number' && Number.isFinite(payload.e) && payload.e > Date.now());
   }
   function issueSession() {
     const body = Buffer.from(JSON.stringify({
       e: Date.now() + SESSION_MS,
-      g: sessionGen,
+      g: sessionGen + ((adminTotp.load() || {}).adminGen || 0) * 1000000,
       n: crypto.randomBytes(8).toString('hex')
     })).toString('base64url');
     const mac = crypto.createHmac('sha256', sessionKey()).update(body).digest('base64url');
@@ -253,7 +262,7 @@ function createOps(opts) {
     const bearer = bearerValue(req);
     const cookie = readCookie(req, 'kp_ops');
     if (!bearer && !cookie) return { ok: false, status: 401, guess: false };
-    if (bearer && (sessionValid(bearer) || tokenMatches(bearer))) return { ok: true };
+    if (bearer && (sessionValid(bearer) || (!(adminTotp.load() || {}).secret && tokenMatches(bearer)))) return { ok: true };
     if (cookie && sessionValid(cookie)) return { ok: true };
     return { ok: false, status: 401, guess: true };
   }
@@ -434,6 +443,7 @@ function createOps(opts) {
       failAuth(req, res, 429, 'locked', 'Too many tries. The desk is quiet for a while.');
       return;
     }
+    if ((adminTotp.load() || {}).secret) { failAuth(req, res, 401, 'unauthorized', 'Use your Authenticator code.'); return; }
     if (!tokenMatches(parsed.token)) {
       recordFail(key);
       failAuth(req, res, 401, 'unauthorized', 'That key no open this desk.');
@@ -756,6 +766,20 @@ function createOps(opts) {
       return;
     }
     if (route.startsWith('/ops/music')) { await musicHandle(req, res, route); return; }
+    if (route.startsWith('/ops/totp/')) {
+      const action = route.slice('/ops/totp/'.length);
+      let body = {};
+      if (req.method === 'POST') { try { body = JSON.parse(await readRaw(req) || '{}'); } catch (e) { body = {}; } }
+      const out = adminTotp.handle(action, body, {
+        tokenOk: tokenMatches(body.token || ''),
+        sessionOk: authenticate(req).ok,
+        ip: totpIp(req)
+      });
+      if (out.resetConfirmed) sessionGen += 1;
+      const extra = out.issue ? { 'Set-Cookie': cookieHeader(issueSession(), req, false) } : {};
+      sendJson(res, out.status, out.body, extra);
+      return;
+    }
     if (req.method === 'POST' && route === '/ops/unlock') {
       await unlock(req, res);
       return;
