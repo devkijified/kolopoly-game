@@ -195,7 +195,10 @@ const state = {
   joinBusy: false,
   payBusy: false,
 };
-if (!state.guestId) { state.guestId = newGuestId(); store.set('whot_guest', state.guestId); }
+const hadLocalGuest = !!state.guestId;
+const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+let deferredInstall = null;
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredInstall = e; });
 
 const isLocal = ['localhost', '127.0.0.1'].includes(location.hostname);
 const demoParam = new URLSearchParams(location.search).get('demo');
@@ -467,7 +470,19 @@ function callout(text) {
 }
 
 /* ---------------- Toasts ---------------- */
+function showInBanner(name) {
+  const app = document.getElementById('app');
+  if (!app) return;
+  const el = document.createElement('div');
+  el.className = 'in-banner';
+  el.setAttribute('role', 'status');
+  el.textContent = "You're in, " + name;
+  el.style.cssText = 'margin:10px 16px;padding:12px 16px;background:#fff6e3;color:#17211d;border:3px solid #10201c;border-radius:14px;font-weight:700;text-align:center';
+  app.prepend(el);
+  setTimeout(() => el.remove(), 4000);
+}
 function toast(text, big) {
+  if (document.querySelector('.sheet')) return;
   if (!big && state.room && state.room.status === 'lobby') {
     state.lobbyToast = text;
     setTimeout(() => { if (state.lobbyToast === text) { state.lobbyToast = ''; render(); } }, 3400);
@@ -832,7 +847,9 @@ function howtoPanelHtml() {
     '<div class="howto-item"><span class="num">20</span><b>Whot</b><br>Play it on anything and call the next shape.</div>' +
     '</div>' +
     '<p class="muted" style="margin-top:10px">Down to 1 card? We shout <b>Last Card!</b> for you. Play it and it is <b>Check Up!</b> On staked tables the winner collects the pot after the house fee, straight to their bank.</p>' +
-    '</div></div></div>';
+    '</div></div>' +
+    (isStandalone ? '' : '<button class="btn btn-block" style="margin-top:10px;min-height:48px" data-action="get-app">Get the app</button>') +
+    '</div>';
 }
 function winningsPanelHtml(inOverlay) {
   if (!state.player) return '';
@@ -2951,6 +2968,45 @@ document.addEventListener('click', async (ev) => {
     if (m) totpUi('/api/admin/totp/', m, async () => { m.innerHTML = ''; await loadAdminQueue(); }, 'reset');
     return;
   }
+  if (action === 'get-app') {
+    let code = '';
+    try {
+      const data = await api('/api/handoff/create', { body: { token: state.token, guestId: state.guestId, name: state.name } });
+      code = data.code || '';
+    } catch (e) { /* steps still show */ }
+    openSheet(sheetHead('Get the app') + '<div style="padding:0 18px 18px">' +
+      '<p class="muted">Add Whot to your home screen. It opens full screen, like a real app.</p>' +
+      '<p><b>iPhone:</b> tap Share, then Add to Home Screen.</p>' +
+      (deferredInstall ? '<p><b>Android:</b> tap Install below.</p>' : '<p><b>Android:</b> open the browser menu, then tap Install app or Add to Home screen.</p>') +
+      (deferredInstall ? '<button class="btn btn-gold btn-block" style="min-height:48px" data-action="install-app">Install Whot</button>' : '') +
+      (code ? '<p class="muted" style="margin-top:14px">If the app asks, enter this code there. Valid for 10 minutes.</p>' +
+        '<div style="font-size:40px;font-weight:800;letter-spacing:6px;text-align:center;margin:8px 0">' + esc(code) + '</div>' +
+        '<button class="btn btn-block" style="min-height:48px" data-action="copy-handoff" data-code="' + esc(code) + '">Copy code</button>' : '') + '</div>');
+    return;
+  }
+  if (action === 'install-app') { if (deferredInstall) { deferredInstall.prompt(); } return; }
+  if (action === 'copy-handoff') {
+    try { await navigator.clipboard.writeText(el.dataset.code || ''); toast('Code copied.'); } catch (e) { toast(el.dataset.code || ''); }
+    return;
+  }
+  if (action === 'claim-handoff') {
+    const input = $('#handoff-code');
+    try {
+      const data = await api('/api/handoff/claim', { body: { code: input ? input.value : '' } });
+      if (data.token) { state.token = data.token; store.set('whot_token', data.token); state.player = data.player; }
+      if (data.guestId) { state.guestId = data.guestId; store.set('whot_guest', data.guestId); }
+      if (data.name || (data.player && data.player.name)) { state.name = data.name || data.player.name; store.set('whot_name', state.name); }
+      state.needsContinue = false;
+      closeSheet();
+      setTimeout(() => showInBanner(state.name || 'player'), 100);
+      renderHome(); loadBalance(); loadProfile(); loadLeaderboard();
+    } catch (e) {
+      const err = $('#handoff-error');
+      if (err) err.textContent = "That code didn't work. Get a new one in Safari.";
+    }
+    return;
+  }
+  if (action === 'play-guest') { state.needsContinue = false; closeSheet(); renderHome(); return; }
   if (action === 'admin-refresh') {
     try { await loadAdminQueue(); } catch (e) { toast(e.message); }
     return;
@@ -3270,6 +3326,40 @@ async function init() {
   const roomMatch = location.pathname.match(/^\/r\/([A-Za-z0-9]+)/);
   const roomCode = roomMatch ? roomMatch[1].toUpperCase() : null;
   const reference = params.get('reference') || params.get('trxref');
+
+  // Restore identity from cookies before creating any new guest.
+  let restored = false;
+  const hadLocalIdentity = !!(state.token || state.guestId);
+  if (!hadLocalIdentity) {
+    try {
+      const data = await api('/api/session/restore');
+      if (data.token && data.player) {
+        state.token = data.token; store.set('whot_token', data.token);
+        state.player = data.player;
+        if (data.player.name) { state.name = data.player.name; store.set('whot_name', state.name); }
+        restored = true;
+      } else if (data.guestId) {
+        state.guestId = data.guestId; store.set('whot_guest', data.guestId);
+        if (data.name && !state.name) { state.name = data.name; store.set('whot_name', data.name); }
+        restored = true;
+      }
+    } catch (e) { /* offline: local identity stands */ }
+  }
+  if (!state.guestId) { state.guestId = newGuestId(); store.set('whot_guest', state.guestId); }
+  api('/api/session/guest', { body: { guestId: state.guestId, name: state.name } }).catch(() => {});
+  if (restored && isStandalone && state.name) setTimeout(() => showInBanner(state.name), 600);
+  if (isStandalone && !restored && !state.token && !hadLocalGuest && !state.name) {
+    state.needsContinue = true;
+    setTimeout(() => {
+      openSheet(sheetHead('Continue from Safari') + '<div style="padding:0 18px 18px">' +
+        '<p class="muted">Played in Safari before? Enter the code from Get the app there.</p>' +
+        '<label class="field"><span>Code</span><input type="text" id="handoff-code" autocomplete="one-time-code" autocapitalize="characters" placeholder="ABC234" style="min-height:52px;font-size:22px;letter-spacing:4px;text-transform:uppercase"></label>' +
+        '<p id="handoff-error" role="alert" style="color:#b3261e;font-weight:600"></p>' +
+        '<button class="btn btn-gold btn-block" style="min-height:52px" data-action="claim-handoff">Continue</button>' +
+        '<button class="btn btn-block" style="min-height:48px;margin-top:10px" data-action="open-auth">Sign in with email</button>' +
+        '<button class="btn btn-block" style="min-height:48px;margin-top:10px" data-action="play-guest">Play as guest</button></div>');
+    }, 400);
+  }
 
   renderHome();
   connectPresence();

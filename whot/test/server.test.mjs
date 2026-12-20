@@ -1411,3 +1411,78 @@ test('music: admin auth, upload, rejects, range, volume, reset', async () => {
   body = await res.json();
   assert.equal(body.custom, false);
 });
+
+test('home screen app: manifest, icons, cookie restore, handoff', async () => {
+  let res = await fetch(BASE + '/manifest.webmanifest');
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type'), /application\/manifest\+json/);
+  let body = await res.json();
+  assert.equal(body.short_name, 'Whot');
+  assert.equal(body.display, 'standalone');
+  res = await fetch(BASE + '/icons/apple-touch-icon-180.png');
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type'), /image\/png/);
+  // guest cookie restore, no new guest
+  res = await fetch(BASE + '/api/session/guest', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ guestId: 'guest-restore-1', name: 'Adaeze' })
+  });
+  const guestCookies = res.headers.getSetCookie ? res.headers.getSetCookie().join('; ') : res.headers.get('set-cookie');
+  assert.match(guestCookies, /whot_guest=guest-restore-1/);
+  assert.match(guestCookies, /Max-Age=15552000/);
+  assert.match(guestCookies, /SameSite=Lax/);
+  res = await fetch(BASE + '/api/session/restore', { headers: { Cookie: 'whot_guest=guest-restore-1; whot_name=Adaeze' } });
+  body = await res.json();
+  assert.equal(body.guestId, 'guest-restore-1');
+  assert.equal(body.name, 'Adaeze');
+  // handoff create and claim, single use
+  res = await fetch(BASE + '/api/handoff/create', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ guestId: 'guest-restore-1', name: 'Adaeze' })
+  });
+  body = await res.json();
+  assert.match(body.code, /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{6}$/);
+  const code = body.code;
+  res = await fetch(BASE + '/api/handoff/claim', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code })
+  });
+  body = await res.json();
+  assert.equal(body.guestId, 'guest-restore-1');
+  res = await fetch(BASE + '/api/handoff/claim', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code })
+  });
+  assert.equal(res.status, 400);
+  body = await res.json();
+  assert.match(body.message, /didn't work/);
+  // rate limit: 10 tries per code window already partly used; hammer a bad code
+  let limited = false;
+  for (let i = 0; i < 12; i++) {
+    res = await fetch(BASE + '/api/handoff/claim', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: 'ZZZZZZ' })
+    });
+    if (res.status === 429) limited = true;
+  }
+  assert.equal(limited, true);
+});
+
+test('session cookie flags and restore guard in client', async () => {
+  const email = 'cookie-' + Date.now() + '@example.com';
+  let res = await fetch(BASE + '/api/auth/request', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Cookie Tester', email })
+  });
+  let body = await res.json();
+  res = await fetch(BASE + '/api/auth/verify', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Cookie Tester', email, code: body.devCode })
+  });
+  const cookie = (res.headers.getSetCookie ? res.headers.getSetCookie().join('; ') : res.headers.get('set-cookie') || '');
+  assert.match(cookie, /whot_session=/);
+  assert.match(cookie, /Max-Age=15552000/);
+  assert.match(cookie, /HttpOnly/);
+  assert.match(cookie, /SameSite=Lax/);
+  assert.match(cookie, /Path=\//);
+  const appJs = await (await fetch(BASE + '/app.js')).text();
+  assert.match(appJs, /hadLocalIdentity/);
+  assert.match(appJs, /restored && isStandalone/);
+});
