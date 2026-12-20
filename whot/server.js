@@ -804,7 +804,7 @@ function identity(req, body) {
     const name = displayName(body && body.name) || namesStore.doc.names[acct.accountId] || '';
     return { id: acct.accountId, email: acct.email, name, account: true };
   }
-  const guestId = String((body && body.guestId) || '');
+  const guestId = String((body && body.guestId) || cookies(req).whot_guest || '');
   if (/^[A-Za-z0-9_-]{8,64}$/.test(guestId)) {
     return { id: 'g_' + crypto.createHash('sha256').update(guestId).digest('hex').slice(0, 24), email: null, name: displayName(body && body.name) || '', account: false };
   }
@@ -812,8 +812,23 @@ function identity(req, body) {
 }
 function sessionCookie(token) {
   const secure = PUBLIC_URL.startsWith('https://') ? '; Secure' : '';
-  return 'whot_session=' + token + '; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000' + secure;
+  return 'whot_session=' + token + '; HttpOnly; SameSite=Lax; Path=/; Max-Age=15552000' + secure;
 }
+
+function guestCookie(guestId, name) {
+  const secure = PUBLIC_URL.startsWith('https://') ? '; Secure' : '';
+  const out = ['whot_guest=' + encodeURIComponent(guestId) + '; SameSite=Lax; Path=/; Max-Age=15552000' + secure];
+  if (name) out.push('whot_name=' + encodeURIComponent(name) + '; SameSite=Lax; Path=/; Max-Age=15552000' + secure);
+  return out;
+}
+const HANDOFFS = new Map();
+const HANDOFF_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+function handoffCode() {
+  let code = '';
+  for (let i = 0; i < 6; i++) code += HANDOFF_ALPHABET[crypto.randomInt(HANDOFF_ALPHABET.length)];
+  return code;
+}
+function codeHash(code) { return crypto.createHash('sha256').update(String(code).toUpperCase().trim()).digest('hex'); }
 
 // ---- admin -------------------------------------------------------------
 function adminToken() { return String(process.env.KP_ADMIN_TOKEN || '').trim() || null; }
@@ -1738,6 +1753,8 @@ function contentType(file) {
   if (file.endsWith('.html')) return 'text/html; charset=utf-8';
   if (file.endsWith('.jpg') || file.endsWith('.jpeg')) return 'image/jpeg';
   if (file.endsWith('.png')) return 'image/png';
+  if (file.endsWith('.webmanifest')) return 'application/manifest+json; charset=utf-8';
+  if (file.endsWith('.svg')) return 'image/svg+xml';
   if (file.endsWith('.json')) return 'application/json; charset=utf-8';
   return 'application/octet-stream';
 }
@@ -1778,7 +1795,69 @@ const server = http.createServer((req, res) => {
   if (pathname === '/api/me' && req.method === 'GET') {
     const acct = accountOf(req);
     if (!acct) { json(res, 401, { ok: false, error: 'auth', message: 'Sign in with your email first.' }); return; }
-    json(res, 200, { ok: true, player: { id: acct.accountId, email: acct.email, name: namesStore.doc.names[acct.accountId] || '' } });
+    const token = bearerOf(req) || cookies(req).whot_session || '';
+    json(res, 200, { ok: true, token, player: { id: acct.accountId, email: acct.email, name: namesStore.doc.names[acct.accountId] || '' } }, { 'Set-Cookie': sessionCookie(token) });
+    return;
+  }
+  if (pathname === '/api/session/restore' && req.method === 'GET') {
+    const acct = accountOf(req);
+    const c = cookies(req);
+    if (acct) {
+      const token = cookies(req).whot_session || '';
+      json(res, 200, { ok: true, token, player: { id: acct.accountId, email: acct.email, name: namesStore.doc.names[acct.accountId] || '' } }, { 'Set-Cookie': sessionCookie(token) });
+      return;
+    }
+    if (c.whot_guest && /^[A-Za-z0-9_-]{8,64}$/.test(c.whot_guest)) {
+      json(res, 200, { ok: true, guestId: c.whot_guest, name: displayName(c.whot_name) || '' }, { 'Set-Cookie': guestCookie(c.whot_guest, displayName(c.whot_name)) });
+      return;
+    }
+    json(res, 200, { ok: true });
+    return;
+  }
+  if (pathname === '/api/session/guest' && req.method === 'POST') {
+    guard(async () => {
+      const body = await readJson(req).catch(() => ({}));
+      const guestId = String(body.guestId || '');
+      if (!/^[A-Za-z0-9_-]{8,64}$/.test(guestId)) { json(res, 400, { ok: false }); return; }
+      json(res, 200, { ok: true }, { 'Set-Cookie': guestCookie(guestId, displayName(body.name)) });
+    });
+    return;
+  }
+  if (pathname === '/api/handoff/create' && req.method === 'POST') {
+    guard(async () => {
+      const body = await readJson(req).catch(() => ({}));
+      const acct = accountOf(req, body.token);
+      const guestId = String(body.guestId || cookies(req).whot_guest || '');
+      if (!acct && !/^[A-Za-z0-9_-]{8,64}$/.test(guestId)) { json(res, 401, { ok: false, message: 'Sign in or play as guest first.' }); return; }
+      const code = handoffCode();
+      HANDOFFS.set(codeHash(code), {
+        exp: Date.now() + 10 * 60 * 1000,
+        token: acct ? (body.token || cookies(req).whot_session || '') : '',
+        accountId: acct ? acct.accountId : null,
+        email: acct ? acct.email : null,
+        guestId: acct ? '' : guestId,
+        name: displayName(body.name) || (acct ? namesStore.doc.names[acct.accountId] || '' : displayName(cookies(req).whot_name) || '')
+      });
+      json(res, 200, { ok: true, code, expiresAt: Date.now() + 10 * 60 * 1000 });
+    });
+    return;
+  }
+  if (pathname === '/api/handoff/claim' && req.method === 'POST') {
+    guard(async () => {
+      const body = await readJson(req).catch(() => ({}));
+      const code = String(body.code || '').toUpperCase().trim();
+      if (!allow('handoff-ip:' + clientIp(req), 10, 10 * 60 * 1000) || !allow('handoff-code:' + codeHash(code), 10, 10 * 60 * 1000)) {
+        json(res, 429, { ok: false, message: "That code didn't work. Get a new one in Safari." }); return;
+      }
+      const rec = HANDOFFS.get(codeHash(code));
+      if (!rec || rec.exp < Date.now()) { HANDOFFS.delete(codeHash(code)); json(res, 400, { ok: false, message: "That code didn't work. Get a new one in Safari." }); return; }
+      HANDOFFS.delete(codeHash(code));
+      if (rec.accountId) {
+        json(res, 200, { ok: true, token: rec.token, player: { id: rec.accountId, email: rec.email, name: rec.name } }, { 'Set-Cookie': sessionCookie(rec.token) });
+      } else {
+        json(res, 200, { ok: true, guestId: rec.guestId, name: rec.name }, { 'Set-Cookie': guestCookie(rec.guestId, rec.name) });
+      }
+    });
     return;
   }
   if (pathname === '/api/auth/request' && req.method === 'POST') {
@@ -2490,6 +2569,16 @@ const server = http.createServer((req, res) => {
     const base = path.basename(pathname);
     if (!/^[\w.-]+$/.test(base)) { res.writeHead(404); res.end(); return; }
     sendFile(res, path.join(FONT_DIR, base), 'public, max-age=604800');
+    return;
+  }
+  if (pathname === '/manifest.webmanifest') {
+    sendFile(res, path.join(PUBLIC, 'manifest.webmanifest'), 'public, max-age=86400');
+    return;
+  }
+  if (pathname.startsWith('/icons/')) {
+    const base = path.basename(pathname);
+    if (!/^[\w.-]+$/.test(base)) { res.writeHead(404); res.end(); return; }
+    sendFile(res, path.join(PUBLIC, 'icons', base), 'public, max-age=604800');
     return;
   }
   if (pathname === '/style.css' || pathname === '/app.js') {

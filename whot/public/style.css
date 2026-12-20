@@ -1543,3 +1543,4 @@ body[data-view='lobby'].toast-visible .wrap {
 }
 input[type='url'] { width: 100%; box-sizing: border-box; min-height: 48px; font-size: 16px; }
 .music-note-error { color: #b3261e; font-weight: 600; }
+body { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
