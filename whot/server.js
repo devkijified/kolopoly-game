@@ -2504,6 +2504,18 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
+  if (pathname === '/api/admin/balance/credit' && req.method === 'POST') {
+    guard(async () => {
+      if (!adminOk(req)) { json(res, 401, { ok: false, error: 'auth', message: 'Open the desk first.' }); return; }
+      let body; try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, message: 'Bad request.' }); return; }
+      const acct = balancesStore.doc.accounts && balancesStore.doc.accounts[body.accountId];
+      const amountKobo = Math.round(Number(body.amountNaira) * 100);
+      if (!acct || !(amountKobo > 0) || amountKobo > 5000000) { json(res, 400, { ok: false, message: 'Check account and amount.' }); return; }
+      const entry = ledgerMove(body.accountId, { id: 'admin-credit:' + String(body.key || Date.now()), kind: 'admin-credit', deltaKobo: amountKobo, name: acct.name, email: acct.email || null, why: String(body.why || 'Admin credit to balance') });
+      json(res, 200, { ok: true, balanceKobo: entry ? entry.balanceAfterKobo : balanceOf(body.accountId) });
+    });
+    return;
+  }
   if (pathname === '/api/admin/payouts/manual' && req.method === 'POST') {
     guard(async () => {
       if (!adminOk(req)) { json(res, 401, { ok: false, error: 'auth', message: 'Open the desk first.' }); return; }

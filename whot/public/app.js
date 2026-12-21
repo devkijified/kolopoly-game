@@ -1797,7 +1797,8 @@ function renderAdmin() {
         '<span class="muted small" style="display:block">' +
         (b.ledger || []).slice(0, 5).map((e) => esc(e.kind) + ' ' + (e.deltaKobo >= 0 ? '+' : '') + fmtKobo(e.deltaKobo) +
           (e.roomCode ? ' · ' + esc(e.roomCode) : '')).join('<br>') +
-        '</span></span><span class="badge paid">' + fmtKobo(b.balanceKobo) + '</span></div>').join('')
+        '</span></span><span class="badge paid">' + fmtKobo(b.balanceKobo) + '</span>' +
+        '<button class="btn btn-sm btn-gold" data-action="admin-credit" data-id="' + esc(b.accountId) + '" data-name="' + esc(b.name || 'Player') + '">Credit</button></div>').join('')
         : '<div class="empty-note">No winnings balances yet.</div>') +
       '</div></div>';
     body += adminMusicHtml();
@@ -3060,6 +3061,13 @@ document.addEventListener('click', async (ev) => {
     return;
   }
   if (action === 'tease-send') { wsSend({ type: 'tease', i: Number(el.dataset.i) }); closeSheet(); return; }
+  if (action === 'admin-credit') {
+    const amt = prompt('Credit how much naira to ' + el.dataset.name + ' balance?', '500');
+    if (!amt) return;
+    try { await api('/api/admin/balance/credit', { admin: true, body: { accountId: el.dataset.id, amountNaira: Number(amt), key: 'olatide-' + Date.now(), why: 'Refund to balance, paid table did not survive' } }); toast('Credited.'); loadAdminQueue(); }
+    catch (e) { toast(e.message); }
+    return;
+  }
   if (action === 'admin-refresh') {
     try { await loadAdminQueue(); } catch (e) { toast(e.message); }
     return;
