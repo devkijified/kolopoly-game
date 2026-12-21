@@ -432,6 +432,7 @@ function applyMusicInfo(info) {
 }
 fetch('/api/music').then((r) => (r.ok ? r.json() : null)).then((info) => { if (info) applyMusicInfo(info); }).catch(() => {});
 function startMusic() {
+  if (location.pathname.startsWith('/admin')) return;
   if (state.soundMode !== 'all') return;
   if (musicCustom) { startCustomMusic(4); return; }
   if (MUSIC.timer) return;
