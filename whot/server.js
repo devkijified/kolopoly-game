@@ -1897,6 +1897,16 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
+  if (pathname === '/api/rooms/mine' && req.method === 'GET') {
+    const who = identity(req, {});
+    const mine = who ? [...rooms.values()]
+      .filter((r) => (r.status === 'lobby' || r.status === 'playing') && r.players.some((p) => p.id === who.id))
+      .sort((a, b) => b.createdAt - a.createdAt).slice(0, 10)
+      .map((r) => ({ code: r.code, stakeNaira: r.stakeNaira, players: r.players.length, maxPlayers: r.maxPlayers, status: r.status,
+        paid: !!(r.players.find((p) => p.id === who.id) || {}).paid })) : [];
+    json(res, 200, { ok: true, rooms: mine });
+    return;
+  }
   if (pathname === '/api/rooms/open' && req.method === 'GET') {
     const open = [...rooms.values()]
       .filter((r) => r.status === 'lobby' && !r.isPrivate && r.players.length < r.maxPlayers)

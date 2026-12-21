@@ -143,7 +143,7 @@ const state = {
   guestId: store.get('whot_guest') || '',
   player: null,
   config: { housePercent: 10, payMode: 'off', paymentsReady: false },
-  openRooms: [],
+  openRooms: [], myRooms: [],
   openRoomsLoaded: false,
   room: null,
   ws: null,
@@ -936,6 +936,9 @@ function renderHome() {
 
     (() => { let code = ''; try { code = localStorage.getItem('whot_last_room') || ''; } catch (e) {}
       return code ? '<button class="btn btn-green btn-block btn-big" style="margin-bottom:14px" data-action="join-open" data-code="' + esc(code) + '">Continue table ' + esc(code) + '</button>' : ''; })() +
+    (state.myRooms && state.myRooms.length ? '<div class="panel"><h2>Your tables</h2>' + state.myRooms.map((r) =>
+      '<button class="btn btn-green btn-block btn-big" style="margin-top:10px" data-action="join-open" data-code="' + esc(r.code) + '">Continue ' + esc(r.code) +
+      (r.stakeNaira ? ' · ' + fmtNaira(r.stakeNaira) + (r.paid ? ' paid' : '') : ' · Free') + ' · ' + esc(r.players) + '/' + esc(r.maxPlayers) + '</button>').join('') + '</div>' : '') +
     streakPanelsHtml() +
     (signedIn ? winningsPanelHtml(false) : '') +
     '<div class="panel"><h2>Start a table</h2>' +
@@ -960,6 +963,7 @@ function renderHome() {
 }
 
 async function loadOpenRooms() {
+  try { const d = await api('/api/rooms/mine'); state.myRooms = d.rooms || []; if (!state.room) renderHome(); } catch (e) {}
   if (state.demo) return;
   try {
     const data = await api('/api/rooms/open');
