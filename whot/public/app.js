@@ -866,17 +866,17 @@ function winningsPanelHtml(inOverlay) {
   let html = inOverlay
     ? '<div class="collect-box" id="winnings-panel"><h3>Use balance: ' + fmtKobo(balanceKobo) + '</h3>'
     : '<div class="panel" id="winnings-panel"><h2>Use balance: ' + fmtKobo(balanceKobo) + '</h2>';
-  html += '<p class="muted" style="margin-top:6px">Keep playing from your winnings, or withdraw to your bank. At a staked table lobby, choose to use your winnings or pay by card.</p>';
+  html += '<p class="muted" style="margin-top:6px">Prize is in your balance. Withdraw to bank, or keep playing from balance.</p>';
   if (state.withdrawMsg) html += '<div class="form-ok">' + esc(state.withdrawMsg) + '</div>';
   for (const prize of movable) {
     html += '<div class="copy-row"><span class="grow">Unpaid prize from table ' + esc(prize.roomCode || '') +
       ': <b>' + fmtKobo(prize.amountKobo) + '</b></span>' +
-      '<button class="btn btn-sm btn-gold" data-action="move-prize" data-id="' + esc(prize.id) + '">Move to winnings</button></div>';
+      '<button class="btn btn-sm btn-gold" data-action="move-prize" data-id="' + esc(prize.id) + '">Move to balance</button></div>';
   }
   const bank = bal ? bal.bank : (state.room ? state.room.bank : null);
   if (balanceKobo > 0 && !bank) {
     const banks = state.banks || [];
-    html += '<p class="muted small" style="margin:10px 0">Add the Nigerian bank account for withdrawals. We check the account name before anything is paid.</p>' +
+    html += '<p class="muted small" style="margin:10px 0">Set up withdrawal account once. We check the name, then withdrawals go straight there.</p>' +
       '<label class="field"><span>Bank</span><select id="bank-select">' +
       '<option value="">' + (banks.length ? 'Choose your bank' : 'Loading banks...') + '</option>' +
       banks.map((b) => '<option value="' + esc(b.code) + '">' + esc(b.name) + '</option>').join('') +
@@ -895,7 +895,7 @@ function winningsPanelHtml(inOverlay) {
     '<button class="btn btn-green" data-action="keep-playing">Keep playing</button>' +
     (balanceKobo > 0 && bank
       ? '<button class="btn btn-gold" data-action="withdraw-balance" ' + (state.balanceBusy ? 'disabled' : '') + '>' +
-        (state.balanceBusy ? 'Queuing...' : 'Withdraw') + '</button>'
+        (state.balanceBusy ? 'Sending...' : 'Withdraw to bank') + '</button>'
       : '') +
     '</div>';
   html += inOverlay ? '</div>' : '</div>';
@@ -2923,7 +2923,7 @@ document.addEventListener('click', async (ev) => {
   }
 
   if (action === 'keep-playing') {
-    state.withdrawMsg = 'Kept in your winnings. Use it at your next staked table if you choose.';
+    state.withdrawMsg = 'Kept in your balance. Use it at your next staked table if you choose.';
     toast('Kept in your winnings.');
     if (!state.room) renderHome(); else render();
     return;
@@ -2949,7 +2949,7 @@ document.addEventListener('click', async (ev) => {
   if (action === 'move-prize') {
     try {
       const data = await api('/api/balance/move-prize', { body: { payoutId: el.dataset.id } });
-      state.withdrawMsg = data.message || 'Moved into your winnings.';
+      state.withdrawMsg = data.message || 'Moved into your balance.';
       toast(state.withdrawMsg);
       await loadBalance();
       if (!state.room) renderHome();
