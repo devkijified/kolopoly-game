@@ -195,6 +195,9 @@ const state = {
   },
   auth: { step: 'form', email: '', devCode: '', error: '', busy: false },
   joinBusy: false,
+  feed: [],
+  feedSeenSeq: 0,
+  feedNewSeq: 0,
   payBusy: false,
   homeTab: ['play','wallet','ranks','me'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'play',
   joinCode: '', fundAmount: 1000, fundCustom: '', fundError: '', fundMsg: '', fundPending: null, fundTest: false,
@@ -1386,7 +1389,7 @@ function oppHtml(p, room) {
   const fan = p.eliminated ? '' :
     '<div class="opp-fan">' + cardBackHtml() + cardBackHtml() + cardBackHtml() +
     '<span class="opp-count" aria-label="' + p.cardCount + ' cards">' + esc(p.cardCount) + '</span></div>';
-  return '<div class="opp' + (p.isTurn ? ' is-turn' : '') + (p.eliminated ? ' eliminated' : '') + '">' +
+  return '<div class="opp' + (p.isTurn ? ' is-turn' : '') + (p.eliminated ? ' eliminated' : '') + '" data-player-id="' + esc(p.id) + '">' +
     fan +
     '<div class="opp-name">' + (p.topBadge ? esc(p.topBadge.icon) + ' ' : '') + esc(p.name) + '</div>' +
     '<div class="opp-badges">' + badges.join('') + '</div></div>';
@@ -1513,6 +1516,10 @@ function renderTable(room) {
 
     '<div class="opponents' + (opponents.length > 3 ? ' many' : '') + '">' + opponents.map((p) => oppHtml(p, room)).join('') + '</div>' +
 
+    '<div class="table-feed" id="table-feed" role="log" aria-live="polite" data-action="feed-open" aria-label="Table feed, tap for full history">' +
+    (state.feed || []).slice(window.innerHeight <= 700 ? -2 : -3).map((e, i, arr) =>
+      '<div class="feed-line' + (i === arr.length - 1 ? ' newest' : '') + (e.seq === state.feedNewSeq ? ' feed-in' : '') + '">' + esc(e.text) + '</div>').join('') +
+    '</div>' +
     '<div class="table-centre">' +
     ruleChipsHtml(room.rules, true) +
     '<div class="piles">' +
@@ -1768,6 +1775,7 @@ function winOverlayHtml(room) {
   } else {
     html += '<p class="muted small">The host can start a rematch. You will go back to the table lobby.</p>';
   }
+  if (room.fairness) html += '<button class="btn btn-block" data-action="fairness-open">Check the shuffle</button>';
   html += '<button class="btn btn-block" data-action="leave-room">Back to lobby</button></div>';
   html += '</div></div>';
   return html;
@@ -2500,6 +2508,7 @@ function connectWs(code) {
       if (gameplayError && state.room && state.room.status === 'finished') return;
       toast(text); sfx('error');
     }
+    else if (msg.type === 'feed' && msg.entry) onFeedEntry(msg.entry);
     else if (msg.type === 'announce') onAnnounce(msg);
   });
   ws.addEventListener('close', () => {
@@ -2543,8 +2552,14 @@ function onAnnounce(msg) {
     return;
   }
   const now = Date.now();
-  if (now - lastAnnounceAt < 250) return;
   lastAnnounceAt = now;
+  const FEED_KINDS = ['play','hold-on','pick-two','pick-three','suspension','general-market','whot-called','draw','reshuffle','last-card','check-up','count-finish','forfeit','win','timeout','paused','resumed','reclaim','finished','away'];
+  if (FEED_KINDS.includes(kind) && state.room && state.room.status === 'playing') {
+    if (kind === 'whot-called') sfx('whot');
+    else if (/pick/i.test(text)) sfx('pick');
+    else sfx('play');
+    return;
+  }
   const ownPaidInLobby = kind === 'paid' && state.room && state.room.status === 'lobby' &&
     msg.playerId && msg.playerId === state.room.youId;
   if (!ownPaidInLobby && !(state.room && state.room.status === 'finished')) toast(text);
@@ -2555,7 +2570,34 @@ function onAnnounce(msg) {
   else sfx('play');
 }
 
+function onFeedEntry(entry) {
+  if (!entry || entry.seq == null) return;
+  if ((state.feed || []).some((e) => e.seq === entry.seq)) return;
+  const jump = state.feedSeenSeq && entry.seq > state.feedSeenSeq + 1;
+  state.feed = (state.feed || []).concat([entry]).slice(-40);
+  state.feedSeenSeq = Math.max(state.feedSeenSeq || 0, entry.seq);
+  state.feedNewSeq = entry.seq;
+  if (jump) clearFlights();
+  animateFeedEntry(entry);
+  if (state.room && (state.room.status === 'playing' || state.room.status === 'finished')) render();
+}
 function onRoomUpdate(room) {
+  if (Array.isArray(room.feed)) {
+    const had = state.feedSeenSeq || 0;
+    const lastSeq = room.feed.length ? room.feed[room.feed.length - 1].seq : 0;
+    if (!had || lastSeq < had || (state.room && state.room.code !== room.code)) {
+      state.feed = room.feed.slice(-40);
+      state.feedSeenSeq = lastSeq;
+      state.feedNewSeq = 0;
+      clearFlights();
+    } else {
+      for (const e of room.feed) if (e.seq > had && !state.feed.some((x) => x.seq === e.seq)) state.feed.push(e);
+      state.feed = state.feed.slice(-40);
+      state.feedSeenSeq = Math.max(had, lastSeq);
+    }
+  }
+  const wasPlaying = state.room && state.room.status === 'playing';
+  if (room.status === 'playing' && !wasPlaying && state.room) setTimeout(dealAnimation, 60);
   document.body.classList.toggle('finished-game', room.status === 'finished');
   const prev = state.room;
   state.room = room;
@@ -3307,6 +3349,35 @@ document.addEventListener('click', async (ev) => {
   }
   if (action === 'play-guest') { state.needsContinue = false; closeSheet(); renderHome(); return; }
   if (action === 'pip-open') { pipStart(); return; }
+  if (action === 'feed-open') {
+    openSheet(sheetHead('Table feed') + '<div class="feed-sheet">' +
+      (state.feed || []).map((e) => '<div class="feed-sheet-line">' + esc(e.text) + '</div>').join('') +
+      '</div><div style="padding:0 18px 18px"><button class="btn btn-block" data-action="close-sheet">Close</button></div>');
+    const sheet = document.querySelector('.feed-sheet'); if (sheet) sheet.scrollTop = sheet.scrollHeight;
+    return;
+  }
+  if (action === 'close-sheet') { closeSheet(); return; }
+  if (action === 'fairness-open') {
+    const f = state.room && state.room.fairness;
+    if (!f) return;
+    openSheet(sheetHead('Check the shuffle') + '<div style="padding:0 18px 18px" class="fairness-sheet">' +
+      '<p class="muted">The deck was shuffled on the server before the first card was dealt. The code above was published at the start. Check that SHA-256 of the seed plus the dealt order matches it.</p>' +
+      '<p><b>Code</b><br><span class="fair-mono">' + esc(f.commit) + '</span></p>' +
+      '<p><b>Seed</b><br><span class="fair-mono">' + esc(f.seed || '') + '</span></p>' +
+      '<p><b>Dealt order</b><br>' + esc((f.deckOrder || []).join(', ')) + '</p>' +
+      '<p id="fair-match" class="muted">Checking...</p>' +
+      '<button class="btn btn-block" data-action="close-sheet">Close</button></div>');
+    if (window.crypto && crypto.subtle && f.seed) {
+      crypto.subtle.digest('SHA-256', new TextEncoder().encode(f.seed + ':' + (f.deckOrder || []).join(','))).then((buf) => {
+        const hex = [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+        const el2 = document.getElementById('fair-match');
+        if (el2) el2.textContent = hex === f.commit ? 'Match: the shuffle was not changed' : 'Does not match';
+      }).catch(() => {});
+    } else {
+      const el2 = document.getElementById('fair-match'); if (el2) el2.textContent = '';
+    }
+    return;
+  }
   if (action === 'tease-open') {
     const PRESETS = ['Market go humble you 😂','Pick two, no vex','Your cards dey fear me?','Last card! Run if you can','You don finish, just dey watch','Na so you go take lose?','Hold on, make I finish you','General Market don land','Check up! No escape','You dey play abi you dey pray?','This one don cast for you','Oya play, time no dey','I go show you pepper 🌶️','Your luck don expire','Whot! I don call am','Suspension for you, rest small','Pick three, enjoy yourself','Na me be king for this table 👑','You never see anything','Good game, but na me win'];
     openSheet(sheetHead('Tease them') + '<div style="padding:0 18px 18px;display:grid;gap:10px">' +
@@ -3396,6 +3467,74 @@ document.addEventListener('input', (ev) => {
   }
 });
 
+function reducedMotion() { return window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches; }
+function clearFlights() { document.querySelectorAll('.fly-clone').forEach((e) => e.remove()); }
+function flyClone(fromRect, toRect, html, opts) {
+  opts = opts || {};
+  if (reducedMotion() || !fromRect || !toRect) return;
+  if (document.querySelectorAll('.fly-clone').length >= 8) return;
+  const clone = document.createElement('div');
+  clone.className = 'fly-clone';
+  clone.innerHTML = html;
+  clone.style.left = fromRect.left + 'px';
+  clone.style.top = fromRect.top + 'px';
+  clone.style.width = (opts.w || 44) + 'px';
+  clone.style.height = (opts.h || 62) + 'px';
+  document.body.appendChild(clone);
+  const dx = (toRect.left + toRect.width / 2) - (fromRect.left + fromRect.width / 2);
+  const dy = (toRect.top + toRect.height / 2) - (fromRect.top + fromRect.height / 2);
+  const anim = clone.animate([
+    { transform: 'translate(0,0) rotate(0deg) scale(1)', opacity: 1 },
+    { transform: 'translate(' + dx + 'px,' + dy + 'px) rotate(4deg) scale(0.9)', opacity: 0.95 },
+  ], { duration: opts.duration || 320, delay: opts.delay || 0, easing: 'cubic-bezier(.25,.8,.35,1)', fill: 'backwards' });
+  anim.onfinish = () => clone.remove();
+  setTimeout(() => clone.remove(), (opts.delay || 0) + 600);
+}
+function rectOf(sel) { const el = typeof sel === 'string' ? document.querySelector(sel) : sel; return el ? el.getBoundingClientRect() : null; }
+function oppFanRect(playerId) {
+  const el = document.querySelector('.opp[data-player-id="' + CSS.escape(String(playerId)) + '"] .opp-fan');
+  return el ? el.getBoundingClientRect() : null;
+}
+function animateFeedEntry(entry) {
+  if (reducedMotion() || !state.room) return;
+  const you = state.room.youId;
+  const market = rectOf('.market-btn');
+  const discard = rectOf('.discard-slot');
+  const hand = rectOf('#hand-wrap');
+  const back = cardBackHtml();
+  if (entry.card && entry.playerId && entry.playerId !== you) {
+    flyClone(oppFanRect(entry.playerId), discard, back, { duration: 320 });
+  }
+  if (entry.kind === 'draw' && entry.playerId) {
+    const n = Math.min(entry.count || 1, 4);
+    const target = entry.playerId === you ? hand : oppFanRect(entry.playerId);
+    for (let i = 0; i < n; i++) flyClone(market, target, back, { delay: i * 90, duration: 320 });
+    if (entry.playerId !== you) {
+      const c = document.querySelector('.opp[data-player-id="' + CSS.escape(String(entry.playerId)) + '"] .opp-count');
+      if (c && c.animate) c.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.35)' }, { transform: 'scale(1)' }], { duration: 320 });
+    }
+  }
+  if (entry.kind === 'general-market' && Array.isArray(entry.draws)) {
+    entry.draws.forEach((d, i) => {
+      const target = d.playerId === you ? hand : oppFanRect(d.playerId);
+      flyClone(market, target, back, { delay: i * 90, duration: 320 });
+    });
+  }
+  if (entry.kind === 'reshuffle') {
+    const m = document.querySelector('.market-btn');
+    if (m && m.animate) m.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(-4deg)' }, { transform: 'rotate(4deg)' }, { transform: 'rotate(0deg)' }], { duration: 360 });
+  }
+}
+function dealAnimation() {
+  if (reducedMotion() || !state.room) return;
+  const market = rectOf('.market-btn');
+  const hand = rectOf('#hand-wrap');
+  const back = cardBackHtml();
+  for (let i = 0; i < 5; i++) flyClone(market, hand, back, { delay: i * 70, duration: 340 });
+  document.querySelectorAll('.opp-fan').forEach((fan, j) => {
+    for (let i = 0; i < 3; i++) flyClone(market, fan.getBoundingClientRect(), back, { delay: (j * 3 + i) * 70, duration: 340 });
+  });
+}
 function flyCard(fromEl, toEl, shrink) {
   if (!fromEl || !toEl || !fromEl.animate) return;
   try {

@@ -1577,3 +1577,13 @@ body { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inse
 .gift-recipient{width:100%;text-align:left;background:#fff}
 input,select{font-size:16px}
 @media (max-width:360px){.fund-presets{grid-template-columns:repeat(2,1fr)}}
+.table-feed{margin:6px auto 2px;max-width:480px;width:calc(100% - 24px);min-height:44px;cursor:pointer;text-align:center;pointer-events:auto}
+.feed-line{font-size:14px;line-height:1.35;color:rgba(255,246,227,.55);overflow-wrap:break-word;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.feed-line.newest{color:#fff6e3;font-weight:700}
+.feed-in{animation:feedIn .18s ease-out}
+@keyframes feedIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.feed-sheet{max-height:55dvh;overflow-y:auto;padding:0 18px 12px}
+.feed-sheet-line{padding:8px 0;border-bottom:1px solid rgba(16,32,28,.12);font-size:15px;overflow-wrap:break-word}
+.fair-mono{font-family:monospace;font-size:12px;overflow-wrap:anywhere}
+@media (max-height:700px){.feed-line{font-size:13px}}
+@media (prefers-reduced-motion:reduce){.feed-in{animation:none}}

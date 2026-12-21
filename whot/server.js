@@ -30,6 +30,7 @@ const HOUSE = clampPercent(process.env.WHOT_HOUSE_PERCENT == null || process.env
 const ADMIN_EMAIL = cleanEmail(process.env.WHOT_ADMIN_EMAIL) || 'kijified@gmail.com';
 const TURN_MS = Math.max(3, Number(process.env.WHOT_TURN_SECONDS) || 30) * 1000;
 const RECONNECT_MS = Math.max(5, Number(process.env.WHOT_RECONNECT_SECONDS) || 120) * 1000;
+const BOT_DELAY_FIXED = process.env.WHOT_BOT_DELAY_MS != null && process.env.WHOT_BOT_DELAY_MS !== '';
 const BOT_DELAY_MS = Math.max(50, Number(process.env.WHOT_BOT_DELAY_MS) || 900);
 const TEST = process.env.KP_TEST === '1';
 const MAX_STAKE_NAIRA = 50000;
@@ -345,6 +346,9 @@ function loadRooms() {
     }
     if (room.pausedFor && !room.pauseKind) room.pauseKind = room.stakeNaira > 0 ? 'reconnect' : 'offline';
     room.botDueAt = 0;
+    if (!Array.isArray(room.feed)) room.feed = [];
+    if (!room.feedSeq) room.feedSeq = room.feed.length;
+    if (room.fairSeed && room.game) attachFairRng(room);
     if (room.status === 'playing' && room.stakeNaira > 0) {
       // A restart must never crown a winner: hold the match until at
       // least one player is back, then run the normal countdown.
@@ -810,6 +814,8 @@ function roomView(room, viewerId) {
       })()
     })),
     game,
+    feed: Array.isArray(room.feed) ? room.feed.slice(-40) : [],
+    fairness: room.status === 'finished' && room.fairCommit ? { commit: room.fairCommit, seed: room.fairSeed || null, deckOrder: room.fairDeckOrder || [] } : null,
     paused: !!room.pausedFor,
     pauseKind: room.pausedFor ? (room.pauseKind || 'reconnect') : null,
     pauseUntil: room.pauseUntil || null,
@@ -845,10 +851,51 @@ function broadcast(room) {
   if (!set) return;
   for (const rec of set) sendTo(rec, { type: 'room', room: roomView(room, rec.playerId) });
 }
-function announce(room, kind, text, playerId) {
+function pushFeed(room, kind, text, playerId) {
+  if (!Array.isArray(room.feed)) room.feed = [];
+  room.feedSeq = (room.feedSeq || 0) + 1;
+  const entry = { seq: room.feedSeq, at: Date.now(), kind, playerId: playerId || null, text };
+  room.feed.push(entry);
+  if (room.feed.length > 40) room.feed = room.feed.slice(-40);
+  const set = sockets.get(room.code);
+  if (set) for (const rec of set) sendTo(rec, { type: 'feed', entry });
+  return entry;
+}
+const FEED_ANNOUNCE = new Set(['paused','resumed','reclaim','timeout','forfeit','finished','away','pause-declined','kicked']);
+function announce(room, kind, text, playerId, opts) {
   room.lastEvent = { kind, text, playerId: playerId || null, at: Date.now() };
+  if (!(opts && opts.noFeed) && FEED_ANNOUNCE.has(kind)) pushFeed(room, kind, text, playerId);
   const set = sockets.get(room.code);
   if (set) for (const rec of set) sendTo(rec, { type: 'announce', kind, text, playerId: playerId || null });
+}
+function fairRng(room) {
+  return function () {
+    room.fairCounter = (room.fairCounter || 0) + 1;
+    const h = crypto.createHmac('sha256', Buffer.from(room.fairSeed, 'hex')).update(String(room.fairCounter)).digest();
+    return h.readUInt32BE(0) / 4294967296;
+  };
+}
+function attachFairRng(room) {
+  if (!room.game || !room.fairSeed) return;
+  Object.defineProperty(room.game, 'rng', { value: fairRng(room), writable: true, enumerable: false, configurable: true });
+}
+function botDelayFor(room) {
+  if (BOT_DELAY_FIXED) return BOT_DELAY_MS;
+  const currentId = room.game ? engine.currentPlayerId(room.game) : null;
+  const current = currentId ? playerById(room, currentId) : null;
+  if (!current || !current.isBot) return BOT_DELAY_MS;
+  let lo = 900, hi = 2200;
+  try {
+    const move = bot.chooseMove(room.game, currentId, () => 0.5);
+    if (!move || move.type === 'draw') { lo = 1000; hi = 2000; }
+    else {
+      const card = (room.game.hands[currentId] || []).find((c) => c.id === move.cardId);
+      if (card && [1,2,5,8,14,20].includes(card.value)) { lo = 1400; hi = 2800; }
+    }
+  } catch (e) {}
+  let delay = lo + Math.random() * (hi - lo);
+  if (room.game && room.game.turnCount === 0) delay = Math.max(1500, delay);
+  return Math.round(delay);
 }
 
 // ---- identity ----------------------------------------------------------
@@ -973,7 +1020,7 @@ function resumeTurn(room) {
   room.pauseUntil = null;
   room.turnDeadline = Date.now() + (room.turnRemainingMs || TURN_MS);
   room.turnRemainingMs = null;
-  room.botDueAt = Date.now() + BOT_DELAY_MS;
+  room.botDueAt = Date.now() + botDelayFor(room);
 }
 function setTurnClock(room) {
   if (room.status !== 'playing' || room.pausedFor) return;
@@ -987,7 +1034,7 @@ function setTurnClock(room) {
     return;
   }
   room.turnDeadline = Date.now() + TURN_MS;
-  room.botDueAt = Date.now() + BOT_DELAY_MS;
+  room.botDueAt = Date.now() + botDelayFor(room);
 }
 function shapeLabel(shape) {
   return { circle: 'Circle', triangle: 'Triangle', cross: 'Cross', square: 'Square', star: 'Star', whot: 'Whot' }[shape] || shape;
@@ -998,25 +1045,38 @@ function cardLabel(card) {
 }
 function eventText(room, ev) {
   const who = (playerById(room, ev.playerId) || {}).name || 'A player';
-  if (ev.kind === 'last-card') return who + ': Last Card!';
-  if (ev.kind === 'check-up') return who + ': Check Up!';
-  if (ev.text) return ev.playerId ? who + ': ' + ev.text : ev.text;
   switch (ev.kind) {
-    case 'play': return who + ' played ' + cardLabel(ev.card) + '.';
-    case 'hold-on': return who + ' holds on and plays again.';
-    case 'pick-two': return who + ' played Pick Two.';
-    case 'pick-three': return who + ' played Pick Three.';
-    case 'suspension': return who + ' played Suspension.';
-    case 'general-market': return who + ' played General Market. Everyone else picks one.';
-    case 'whot-called': return who + ' called ' + shapeLabel(ev.calledShape || room.game.calledShape) + '.';
-    case 'draw': return who + ' picked from the Market.';
-    case 'reshuffle': return 'The Market was reshuffled.';
-    case 'last-card': return who + ': Last Card!';
-    case 'check-up': return who + ': Check Up!';
-    case 'count-finish': return 'The Market finished. Lowest hand wins.';
-    case 'forfeit': return who + ' left the match.';
-    default: return who + ' moved.';
+    case 'play': return who + ' played ' + cardLabel(ev.card);
+    case 'hold-on': return 'Hold On! ' + who + ' plays again';
+    case 'pick-two': return ev.pendingPick > 2 ? 'Blocked! ' + who + ' played ' + cardLabel(ev.card) + '. Pick ' + ev.pendingPick + ' moves on' : 'Pick Two! ' + who + ' played ' + cardLabel(ev.card);
+    case 'pick-three': return 'Pick Three! ' + who + ' played ' + cardLabel(ev.card);
+    case 'suspension': return 'Suspension! ' + who + ' skipped the next player';
+    case 'general-market': return 'General Market! ' + who + ' played ' + cardLabel(ev.card) + '. Everyone else draws 1';
+    case 'whot-called': return 'Whot! ' + who + ' asks for ' + shapeLabel(ev.calledShape || room.game.calledShape);
+    case 'draw': return who + ' drew ' + (ev.count || 1) + ' from the Market';
+    case 'reshuffle': return 'The Market was reshuffled';
+    case 'last-card': return 'Last card! ' + who + ' has 1 card left';
+    case 'check-up': return 'Check up! ' + who + ' wins';
+    case 'count-finish': return 'The Market ran out. Lowest hand wins';
+    case 'forfeit': return who + ' left the game';
+    case 'win': return who + ' wins';
+    default: return who + ' moved';
   }
+}
+function feedLines(room, events) {
+  const lines = [];
+  const list = events || [];
+  for (let i = 0; i < list.length; i++) {
+    const ev = list[i];
+    const next = list[i + 1];
+    if (ev.kind === 'play' && next && next.playerId === ev.playerId && ['hold-on','pick-two','pick-three','suspension','general-market','whot-called','check-up'].includes(next.kind)) {
+      lines.push({ kind: next.kind, playerId: ev.playerId, text: eventText(room, next), card: ev.card || next.card || null, count: next.count || null, draws: next.draws || null });
+      i++;
+    } else {
+      lines.push({ kind: ev.kind, playerId: ev.playerId || null, text: eventText(room, ev), card: ev.card || null, count: ev.count || null, draws: ev.draws || null });
+    }
+  }
+  return lines;
 }
 function applyEvents(room, events) {
   if (!room.stats) room.stats = {};
@@ -1027,7 +1087,13 @@ function applyEvents(room, events) {
       if (ev.card && ev.card.value != null) st.finalCardValue = ev.card.value;
     }
     audit(room, 'event', { eventKind: ev.kind, playerId: ev.playerId || null });
-    announce(room, ev.kind, eventText(room, ev), ev.playerId);
+  }
+  for (const line of feedLines(room, events)) {
+    const entry = pushFeed(room, line.kind, line.text, line.playerId);
+    entry.card = line.card ? { shape: line.card.shape, value: line.card.value } : null;
+    entry.count = line.count;
+    entry.draws = line.draws;
+    announce(room, line.kind, line.text, line.playerId, { noFeed: true });
   }
   if (room.game && room.game.hands) {
     for (const pid of Object.keys(room.game.hands)) {
@@ -1065,7 +1131,18 @@ function doForfeit(room, playerId, why) {
   return out;
 }
 function startGame(room) {
-  room.game = engine.createGame({ playerIds: room.players.map((p) => p.id), rules: room.rules });
+  room.feed = [];
+  room.feedSeq = 0;
+  room.fairSeed = crypto.randomBytes(32).toString('hex');
+  room.fairCounter = 0;
+  room.game = engine.createGame({ playerIds: room.players.map((p) => p.id), rules: room.rules, rng: fairRng(room) });
+  attachFairRng(room);
+  const dealt = [];
+  for (const p of room.players) for (const c of room.game.hands[p.id] || []) dealt.push(cardLabel(c));
+  if (room.game.discard[0]) dealt.push(cardLabel(room.game.discard[0]));
+  for (const c of room.game.market) dealt.push(cardLabel(c));
+  room.fairDeckOrder = dealt;
+  room.fairCommit = crypto.createHash('sha256').update(room.fairSeed + ':' + dealt.join(',')).digest('hex');
   room.status = 'playing';
   room.winnerId = null;
   room.prizeKobo = null;
@@ -1081,7 +1158,10 @@ function startGame(room) {
     }
   }
   audit(room, 'start', { players: room.players.map((p) => p.id), stakeNaira: room.stakeNaira, rules: room.rules });
-  announce(room, 'start', 'The game has started. Good luck.', null);
+  const first = playerById(room, engine.currentPlayerId(room.game));
+  pushFeed(room, 'start', 'Cards dealt. ' + (first ? first.name : 'First player') + ' starts.', first ? first.id : null);
+  pushFeed(room, 'fairness', 'Fair shuffle locked. Code ' + room.fairCommit.slice(0, 12), null);
+  announce(room, 'start', 'The game has started. Good luck.', null, { noFeed: true });
   setTurnClock(room);
   persistRooms();
   broadcast(room);
@@ -1645,6 +1725,8 @@ function createRoom(who, body) {
     turnDeadline: null,
     turnRemainingMs: null,
     lastEvent: null,
+    feed: [],
+    feedSeq: 0,
     audit: [],
     createdAt: Date.now(),
     adminMailed: false
@@ -1748,6 +1830,11 @@ function rematch(room, playerId) {
   if (room.status !== 'finished' && room.status !== 'cancelled') return { ok: false, message: 'Finish this match first.' };
   room.status = 'lobby';
   room.game = null;
+  room.feed = [];
+  room.feedSeq = 0;
+  room.fairSeed = null;
+  room.fairCommit = null;
+  room.fairDeckOrder = null;
   room.winnerId = null;
   room.prizeKobo = null;
   room.potKoboFinal = null;
