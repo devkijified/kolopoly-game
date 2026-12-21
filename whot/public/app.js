@@ -568,7 +568,7 @@ function winningsChipHtml() {
   if (!state.player) return '';
   const kobo = winningsKoboNow();
   return '<button type="button" class="winnings-chip" id="winnings-chip" data-action="winnings-chip" ' +
-    'aria-label="Winnings ' + fmtKobo(kobo) + '">' + WINNINGS_COIN_SVG +
+    'aria-label="Use balance ' + fmtKobo(kobo) + '">' + WINNINGS_COIN_SVG +
     '<span class="winnings-chip-amt">' + fmtWinningsChip(kobo) + '</span></button>';
 }
 function spawnWinningsCoins(el) {
@@ -599,7 +599,7 @@ function paintWinningsChip() {
   const prev = winningsChipKobo;
   const amt = el.querySelector('.winnings-chip-amt');
   if (!amt) return;
-  el.setAttribute('aria-label', 'Winnings ' + fmtKobo(next));
+  el.setAttribute('aria-label', 'Use balance ' + fmtKobo(next));
   let reduce = false;
   try { reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) { reduce = false; }
   if (winningsChipTimer) { cancelAnimationFrame(winningsChipTimer); winningsChipTimer = 0; }
@@ -858,14 +858,14 @@ function winningsPanelHtml(inOverlay) {
   const bal = state.balance;
   const balanceKobo = bal ? bal.balanceKobo : (state.room ? state.room.winningsKobo || 0 : 0);
   const movable = bal ? (bal.movablePrizes || []) : [];
-  if (!inOverlay && !bal) return '<div class="panel" id="winnings-panel"><h2>Winnings</h2><div class="empty-note">Loading your winnings...</div></div>';
+  if (!inOverlay && !bal) return '<div class="panel" id="winnings-panel"><h2>Use balance</h2><div class="empty-note">Loading your balance...</div></div>';
   if (!inOverlay && balanceKobo <= 0 && !movable.length) {
-    return '<div class="panel" id="winnings-panel"><h2>Winnings: ₦0</h2>' +
+    return '<div class="panel" id="winnings-panel"><h2>Use balance: ₦0</h2>' +
       '<p class="muted" style="margin-top:6px">Win a staked table and your prize lands here. Stake from it at once, or withdraw to your bank.</p></div>';
   }
   let html = inOverlay
-    ? '<div class="collect-box" id="winnings-panel"><h3>Winnings: ' + fmtKobo(balanceKobo) + '</h3>'
-    : '<div class="panel" id="winnings-panel"><h2>Winnings: ' + fmtKobo(balanceKobo) + '</h2>';
+    ? '<div class="collect-box" id="winnings-panel"><h3>Use balance: ' + fmtKobo(balanceKobo) + '</h3>'
+    : '<div class="panel" id="winnings-panel"><h2>Use balance: ' + fmtKobo(balanceKobo) + '</h2>';
   html += '<p class="muted" style="margin-top:6px">Keep playing from your winnings, or withdraw to your bank. At a staked table lobby, choose to use your winnings or pay by card.</p>';
   if (state.withdrawMsg) html += '<div class="form-ok">' + esc(state.withdrawMsg) + '</div>';
   for (const prize of movable) {
@@ -1226,7 +1226,7 @@ function renderRoomLobby(room) {
     const stakeKobo = room.stakeNaira * 100;
     actions += '<div class="panel" id="stake-choice" style="margin-bottom:12px"><h3>Pay your stake · ' + fmtNaira(room.stakeNaira) + '</h3>';
     if (winnings > 0) {
-      actions += '<p class="muted" style="margin:6px 0 10px">Winnings: <b>' + fmtKobo(winnings) + '</b>. Choose how to pay. Nothing leaves your winnings until you pick.</p>';
+      actions += '<p class="muted" style="margin:6px 0 10px">Use balance: <b>' + fmtKobo(winnings) + '</b>. Choose how to pay. Nothing leaves your balance until you pick.</p>';
       if (winnings >= stakeKobo) {
         actions += '<button class="btn btn-green btn-big btn-block" data-action="pay-stake" data-use="balance" ' + (state.payBusy ? 'disabled' : '') + '>' +
           (state.payBusy ? 'Paying...' : 'Use winnings · ' + fmtNaira(room.stakeNaira)) + '</button>' +
@@ -1654,7 +1654,7 @@ function winOverlayHtml(room) {
 
   if (iWon && staked) html += winningsPanelHtml(true);
   else if (staked) {
-    html += '<p class="muted" style="margin-top:10px">' + esc(room.winnerName || 'The winner') + ' has the prize in their winnings balance.</p>';
+    html += '<p class="muted" style="margin-top:10px">' + esc(room.winnerName || 'The winner') + ' has the prize in their balance.</p>';
   }
 
   const rivalLines = (room.players || []).filter((p) => p.id !== room.youId && !p.isBot && p.h2h && p.h2h.games > 0)
@@ -1813,7 +1813,7 @@ function renderAdmin() {
         '<div class="copy-row"><span class="grow"><b>' + esc(b.name || 'Player') + '</b> · ' + esc(b.email || '') + '</span><span class="badge paid">' + fmtKobo(b.balanceKobo) + '</span>' +
         '<input type="number" inputmode="numeric" placeholder="500" style="width:90px;min-height:44px;font-size:16px" id="credit-' + esc(b.accountId) + '">' +
         '<button class="btn btn-sm btn-gold" data-action="admin-credit" data-id="' + esc(b.accountId) + '" data-name="' + esc(b.name || 'Player') + '">Credit</button></div>').join('')
-        : '<div class="empty-note">No winnings balances yet.</div>') +
+        : '<div class="empty-note">No balances yet.</div>') +
       '</div></div>';
     if ((state.adminTab || 'overview') === 'music') body += adminMusicHtml();
     if (['rooms','overview'].includes(state.adminTab || 'overview')) body += '<div class="panel"><h2>Rooms</h2><div style="margin-top:8px">' +
