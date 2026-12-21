@@ -1248,9 +1248,9 @@ function renderRoomLobby(room) {
     }
     actions += '<button class="btn btn-green btn-big btn-block" data-action="start-game" ' + (!enough || !allPaid ? 'disabled' : '') + '>Start game</button>';
     if (!enough) actions += '<p class="muted small" style="text-align:center">You need at least 2 players to start.</p>';
-    else if (!allPaid) actions += '<p class="muted small" style="text-align:center">Waiting for every player to pay their stake.</p>';
+    else if (!allPaid) actions += '<p class="muted small" style="text-align:center">Everyone pays, game starts by itself.</p>';
   } else {
-    actions += '<p class="muted" style="text-align:center">Waiting for the host to start the game...</p>';
+    actions += '<p class="muted" style="text-align:center">' + (staked ? 'Pay your stake above. Game starts by itself when everyone has paid.' : 'Waiting for the host to start the game...') + '</p>';
   }
   actions += '<button class="btn btn-block" data-action="leave-room">Leave table</button></div>';
 
