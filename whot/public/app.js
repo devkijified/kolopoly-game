@@ -1777,14 +1777,17 @@ function renderAdmin() {
     body = '<div class="panel"><h2>Overview</h2><div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px">' +
       stat('Players', bals.length) + stat('Balances held', fmtKobo(totalBal)) + stat('Live games', live) +
       stat('Lobbies', lobby) + stat('Payouts pending', pending.length) + stat('Pending amount', fmtKobo(pending.reduce((a,p)=>a+(p.amountKobo||0),0))) +
+      '</div><div style="display:flex;gap:8px;margin-top:14px;overflow-x:auto">' +
+      ['overview','players','payouts','rooms','music'].map((t) => '<button class="btn btn-sm' + ((state.adminTab || 'overview') === t ? ' btn-gold' : '') + '" data-action="admin-tab" data-tab="' + t + '">' + t[0].toUpperCase() + t.slice(1) + '</button>').join('') +
       '</div></div>' +
       '<div class="panel"><div class="row-flex"><h2 class="grow" style="margin:0">Payout queue</h2>' +
       '<button class="btn btn-sm" data-action="admin-refresh">↻ Refresh</button></div>' +
       '<div class="row-flex" style="gap:8px;margin-top:10px"><button class="btn btn-sm grow" data-action="admin-lock">Lock admin</button>' +
       '<button class="btn btn-sm grow" data-action="admin-reset-totp">Reset Authenticator</button></div><div id="totp-reset"></div>' +
       '<p class="muted small" style="margin-top:6px">' + payouts.length + ' payout' + (payouts.length === 1 ? '' : 's') + ' waiting or done.</p></div>';
+    if ((state.adminTab || 'overview') === 'payouts' || (state.adminTab || 'overview') === 'overview') {
     if (!payouts.length) body += '<div class="panel"><div class="empty-note">No payouts in the queue.</div></div>';
-    body += payouts.map((p) => {
+    body += payouts.filter((p) => (state.adminTab || 'overview') === 'payouts' || !['paid','sent','paid-manual','moved-to-balance'].includes(p.status)).map((p) => {
       const bank = p.bank || {};
       const copyRow = (label, value) => value
         ? '<div class="copy-row"><span class="grow"><span class="lbl">' + label + '</span>' + esc(value) + '</span>' +
@@ -1803,21 +1806,17 @@ function renderAdmin() {
           (p.withdrawalId ? '<button class="btn" data-action="admin-reject" data-id="' + esc(p.id) + '">Reject to balance</button>' : '') +
           '</div>' : '') +
         '</div>';
-    }).join('');
+    }).join(''); }
     const balances = state.adminData.balances || [];
-    body += '<div class="panel"><h2>Winnings balances</h2><input type="search" id="admin-player-filter" placeholder="Filter players by name or email" style="width:100%;min-height:48px;font-size:16px;margin-top:8px" value="' + esc(state.adminFilter || '') + '"><div style="margin-top:8px">' +
+    if (['players','overview'].includes(state.adminTab || 'overview')) body += '<div class="panel"><h2>Players</h2><input type="search" id="admin-player-filter" placeholder="Filter players by name or email" style="width:100%;min-height:48px;font-size:16px;margin-top:8px" value="' + esc(state.adminFilter || '') + '"><div style="margin-top:8px">' +
       (balances.length ? balances.filter((b) => !state.adminFilter || (b.name + ' ' + (b.email || '')).toLowerCase().includes(state.adminFilter.toLowerCase())).map((b) =>
-        '<div class="copy-row"><span class="grow"><b>' + esc(b.name || 'Player') + '</b> · ' + esc(b.email || '') +
-        '<span class="muted small" style="display:block">' +
-        (b.ledger || []).slice(0, 5).map((e) => esc(e.kind) + ' ' + (e.deltaKobo >= 0 ? '+' : '') + fmtKobo(e.deltaKobo) +
-          (e.roomCode ? ' · ' + esc(e.roomCode) : '')).join('<br>') +
-        '</span></span><span class="badge paid">' + fmtKobo(b.balanceKobo) + '</span>' +
+        '<div class="copy-row"><span class="grow"><b>' + esc(b.name || 'Player') + '</b> · ' + esc(b.email || '') + '</span><span class="badge paid">' + fmtKobo(b.balanceKobo) + '</span>' +
         '<input type="number" inputmode="numeric" placeholder="500" style="width:90px;min-height:44px;font-size:16px" id="credit-' + esc(b.accountId) + '">' +
         '<button class="btn btn-sm btn-gold" data-action="admin-credit" data-id="' + esc(b.accountId) + '" data-name="' + esc(b.name || 'Player') + '">Credit</button></div>').join('')
         : '<div class="empty-note">No winnings balances yet.</div>') +
       '</div></div>';
-    body += adminMusicHtml();
-    body += '<div class="panel"><h2>Rooms</h2><div style="margin-top:8px">' +
+    if ((state.adminTab || 'overview') === 'music') body += adminMusicHtml();
+    if (['rooms','overview'].includes(state.adminTab || 'overview')) body += '<div class="panel"><h2>Rooms</h2><div style="margin-top:8px">' +
       (rooms.length ? rooms.map((r) =>
         '<div class="copy-row"><span class="grow"><b>' + esc(r.code) + '</b> · ' + esc(r.status) + ' · ' +
         esc(Array.isArray(r.players) ? r.players.length : (r.players != null ? r.players : (r.playerCount || 0))) + ' players · ' +
@@ -3083,6 +3082,7 @@ document.addEventListener('click', async (ev) => {
     catch (e) { toast(e.message); }
     return;
   }
+  if (action === 'admin-tab') { state.adminTab = el.dataset.tab; renderAdmin(); return; }
   if (action === 'admin-refresh') {
     try { await loadAdminQueue(); } catch (e) { toast(e.message); }
     return;
