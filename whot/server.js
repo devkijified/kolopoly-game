@@ -1727,6 +1727,7 @@ function reconcileBalances() {
   if (changed) balancesStore.save();
 }
 reconcileBalances();
+setInterval(() => { try { reconcileBalances(); } catch (e) {} }, 5 * 60 * 1000);
 
 // ---- HTTP --------------------------------------------------------------
 function readRaw(req, limit) {
