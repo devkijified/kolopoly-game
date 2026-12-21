@@ -1266,7 +1266,7 @@ function renderRoomLobby(room) {
     moneyPanelHtml(room) +
     (room.paidFromBalance ? '<div class="form-ok" style="margin-bottom:12px">' +
       ((room.paidBalanceKobo || 0) >= room.stakeNaira * 100
-        ? 'Paid from your winnings. Balance left: ' + fmtKobo(room.winningsKobo || 0) + '.'
+        ? 'Paid from your balance. Balance left: ' + fmtKobo(room.winningsKobo || 0) + '.'
         : 'Paid ' + fmtKobo(room.paidBalanceKobo || 0) + ' from your winnings and the rest by card. Balance left: ' + fmtKobo(room.winningsKobo || 0) + '.') +
       '</div>' : '') +
     actions +
