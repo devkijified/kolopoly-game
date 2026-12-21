@@ -54,14 +54,16 @@ function totpUi(prefix, mount, onDone, mode) {
     }
     mount.innerHTML = '<h2>Authenticator code</h2>' +
       '<input class="totp-code totp-input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456">' +
-      '<p class="totp-err" role="alert"></p>' +
+      '<p class="totp-status" role="status" style="min-height:24px;font-weight:700"></p><p class="totp-err" role="alert"></p>' +
       '<button class="totp-recovery-link">Use a recovery code</button>';
     const code = mount.querySelector('.totp-code');
     code.oninput = async () => {
       code.value = code.value.replace(/\D/g, '').slice(0, 6);
       if (code.value.length === 6) {
-        try { await call('login', { code: code.value }); onDone(); }
-        catch (e) { err(e.message); code.value = ''; }
+        const st = mount.querySelector('.totp-status');
+        code.disabled = true; err(''); if (st) { st.textContent = 'Checking code...'; st.style.color = '#8a6d00'; }
+        try { await call('login', { code: code.value }); if (st) { st.textContent = 'Welcome back ✓'; st.style.color = '#128a4b'; } setTimeout(onDone, 450); }
+        catch (e) { err(e.message); if (st) st.textContent = ''; code.disabled = false; code.value = ''; code.focus(); }
       }
     };
     mount.querySelector('.totp-recovery-link').onclick = () => {
