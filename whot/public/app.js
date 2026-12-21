@@ -934,6 +934,8 @@ function renderHome() {
         '<button class="btn btn-sm btn-gold" data-action="open-auth">Sign in</button>') +
     '</div>' +
 
+    (() => { let code = ''; try { code = localStorage.getItem('whot_last_room') || ''; } catch (e) {}
+      return code ? '<button class="btn btn-green btn-block btn-big" style="margin-bottom:14px" data-action="join-open" data-code="' + esc(code) + '">Continue table ' + esc(code) + '</button>' : ''; })() +
     streakPanelsHtml() +
     (signedIn ? winningsPanelHtml(false) : '') +
     '<div class="panel"><h2>Start a table</h2>' +
@@ -2480,6 +2482,7 @@ function updatePause() {
 
 /* ---------------- Room actions ---------------- */
 async function enterRoom(room) {
+  try { localStorage.setItem('whot_last_room', room.code); } catch (e) {}
   window.scrollTo(0, 0);
   state.room = room;
   state.knownHandIds = new Set();
@@ -2589,6 +2592,7 @@ async function loadBanks() {
   finally { state.banksLoading = false; }
 }
 function leaveRoom() {
+  try { localStorage.removeItem('whot_last_room'); } catch (e) {}
   const calloutRoot = $('#callout-root');
   if (calloutRoot) calloutRoot.innerHTML = '';
   if (state.room && !state.demo) wsSend({ type: 'leave' });
