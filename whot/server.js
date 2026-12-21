@@ -1330,6 +1330,7 @@ function settlePayment(rec, outcome, via) {
   persistRooms();
   payments.update(rec.reference, { status: 'paid', seat: 'held' }, { kind: 'settled', via });
   announce(room, 'paid', player.name + ' has paid the stake.', player.id);
+  maybeAutoStart(room);
   broadcast(room);
   return { ok: true, paid: true };
 }
@@ -1386,6 +1387,7 @@ function reserveBalanceStake(room, player) {
     if (paidHumans(room).length === 1) room.stakeTestMode = payMode === 'test';
     announce(room, 'paid', player.name + ' has paid the stake from winnings.', player.id);
   }
+  if (restKobo === 0) maybeAutoStart(room);
   audit(room, 'stake-from-balance', { playerId: player.id, reference, amountKobo, restKobo, balanceKobo: entry.balanceAfterKobo });
   persistRooms();
   broadcast(room);
@@ -1612,6 +1614,13 @@ function leaveRoom(room, playerId, explicit) {
     return { ok: true };
   }
   return { ok: true };
+}
+function maybeAutoStart(room) {
+  if (room.status !== 'lobby' || room.stakeNaira <= 0) return;
+  if (room.players.length < 2 || room.players.length < room.maxPlayers) return;
+  if (room.players.some((p) => p.isBot || !p.paid || !p.connected)) return;
+  announce(room, 'starting', 'Everyone has paid. Game starting now.', null);
+  startGame(room);
 }
 function tryStart(room, playerId) {
   if (room.hostId !== playerId) return { ok: false, message: 'Only the host can start the game.' };
