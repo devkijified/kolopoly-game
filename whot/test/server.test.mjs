@@ -1486,3 +1486,87 @@ test('session cookie flags and restore guard in client', async () => {
   assert.match(appJs, /hadLocalIdentity/);
   assert.match(appJs, /restored && isStandalone/);
 });
+
+test('wallet fund, gifts, pay seat, withdraw cap', async () => {
+  const a = await signIn('Wallet A');
+  const b = await signIn('Wallet B');
+  for (const u of [a, b]) await api('POST', '/api/test/payment', { action: 'profile-set', fields: { games: 1 } }, u.token);
+  // validation + auth
+  assert.equal((await api('POST', '/api/wallet/fund', { amountNaira: 500 })).status, 401);
+  for (const bad of [0, -500, 99, 50001, 100.5, 'abc', '', null, true, [], {}, 1e9]) {
+    assert.equal((await api('POST', '/api/wallet/fund', { amountNaira: bad }, a.token)).status, 400, String(bad));
+  }
+  const fund = await api('POST', '/api/wallet/fund', { amountNaira: 3000, accountId: b.id }, a.token);
+  assert.equal(fund.status, 200, JSON.stringify(fund.data));
+  assert.equal((await api('GET', '/api/wallet/fund/status?reference=' + fund.data.reference, null, b.token)).status, 404);
+  let st = await api('GET', '/api/wallet/fund/status?reference=' + fund.data.reference, null, a.token);
+  assert.equal(st.data.status, 'pending');
+  await api('POST', '/api/test/payment', { action: 'fund-settle', reference: fund.data.reference, status: 'ongoing' }, a.token);
+  st = await api('GET', '/api/wallet/fund/status?reference=' + fund.data.reference, null, a.token);
+  assert.equal(st.data.status, 'pending');
+  await api('POST', '/api/test/payment', { action: 'fund-settle', reference: fund.data.reference, status: 'success' }, a.token);
+  await api('POST', '/api/test/payment', { action: 'fund-settle', reference: fund.data.reference, status: 'success' }, a.token);
+  let bal = (await api('GET', '/api/balance', null, a.token)).data;
+  assert.equal(bal.balanceKobo, 300000);
+  assert.equal(bal.fundedKobo, 300000);
+  assert.equal(bal.withdrawableKobo, 0);
+  assert.equal(bal.ledger.filter((e) => e.kind === 'fund').length, 1);
+  // mismatch no credit
+  const f2 = await api('POST', '/api/wallet/fund', { amountNaira: 100 }, a.token);
+  await api('POST', '/api/test/payment', { action: 'fund-settle', reference: f2.data.reference, status: 'success', amountKobo: 999 }, a.token);
+  bal = (await api('GET', '/api/balance', null, a.token)).data;
+  assert.equal(bal.balanceKobo, 300000);
+  // failed
+  const f3 = await api('POST', '/api/wallet/fund', { amountNaira: 100 }, a.token);
+  await api('POST', '/api/test/payment', { action: 'fund-settle', reference: f3.data.reference, status: 'failed' }, a.token);
+  assert.equal((await api('GET', '/api/wallet/fund/status?reference=' + f3.data.reference, null, a.token)).data.status, 'failed');
+  // gift
+  const look = await api('POST', '/api/wallet/gift/lookup', { name: 'wallet b' }, a.token);
+  assert.equal(look.data.recipient.accountId, b.id);
+  assert.equal(look.data.recipient.email, undefined);
+  const giftId = 'gift-test-1234567890';
+  const g1 = await api('POST', '/api/wallet/gift', { giftId, toAccountId: b.id, amountNaira: 1000, note: '<img onerror=x>' }, a.token);
+  assert.equal(g1.status, 200, JSON.stringify(g1.data));
+  const g2 = await api('POST', '/api/wallet/gift', { giftId, toAccountId: b.id, amountNaira: 2000 }, a.token);
+  assert.equal(g2.data.duplicate, true);
+  let balB = (await api('GET', '/api/balance', null, b.token)).data;
+  assert.equal(balB.balanceKobo, 100000);
+  assert.equal(balB.fundedKobo, 100000);
+  assert.equal(balB.withdrawableKobo, 0);
+  assert.equal((await api('POST', '/api/wallet/gift', { giftId: 'gift-self-123456789', toAccountId: a.id, amountNaira: 100 }, a.token)).status, 400);
+  assert.equal((await api('POST', '/api/wallet/gift', { giftId: 'gift-guest-12345678', toAccountId: 'g_x', amountNaira: 100 }, a.token)).status, 400);
+  // withdraw cap: b funded only
+  await api('POST', '/api/bank', { bankCode: '058', accountNumber: '0123456789' }, b.token);
+  assert.equal((await api('POST', '/api/balance/withdraw', { amountNaira: 1000 }, b.token)).status, 400);
+  // pay seat + refund to payer
+  const room = await api('POST', '/api/rooms', { name: a.name, stakeNaira: 500, maxPlayers: 2, isPrivate: true }, a.token);
+  const code = room.data.room.code;
+  await api('POST', '/api/rooms/' + code + '/join', { name: b.name }, b.token);
+  const payId = 'payseat-test-1234567';
+  const covered = await api('POST', '/api/rooms/' + code + '/pay-seat', { playerId: b.id, payId }, a.token);
+  assert.equal(covered.status, 200, JSON.stringify(covered.data));
+  assert.equal(covered.data.room.players.find((p) => p.id === b.id).paid, true);
+  const dup = await api('POST', '/api/rooms/' + code + '/pay-seat', { playerId: b.id, payId }, a.token);
+  assert.equal(dup.data.duplicate, true);
+  const balA1 = (await api('GET', '/api/balance', null, a.token)).data;
+  assert.equal(balA1.balanceKobo, 150000); // 3000 -1000 gift -500 seat
+  // b leaves via ws? use leave through client
+  const cb = new Client();
+  await cb.connect({ code, token: b.token, name: b.name });
+  cb.send({ type: 'leave' });
+  await new Promise((r) => setTimeout(r, 300));
+  cb.close();
+  const balA2 = (await api('GET', '/api/balance', null, a.token)).data;
+  assert.equal(balA2.balanceKobo, 200000, 'covered stake returns to payer');
+  balB = (await api('GET', '/api/balance', null, b.token)).data;
+  assert.equal(balB.balanceKobo, 100000, 'covered player gets nothing back');
+  // fund refund
+  await api('POST', '/api/bank', { bankCode: '058', accountNumber: '0123456789' }, a.token);
+  const fr = await api('POST', '/api/wallet/fund-refund', {}, a.token);
+  assert.equal(fr.status, 200, JSON.stringify(fr.data));
+  assert.equal(fr.data.amountKobo, 200000);
+  assert.equal((await api('POST', '/api/wallet/fund-refund', {}, a.token)).status, 400);
+  // history labels data
+  const hist = await api('GET', '/api/wallet/history', null, b.token);
+  assert.ok(hist.data.history.some((e) => e.kind === 'gift-received'));
+});

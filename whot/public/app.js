@@ -196,6 +196,10 @@ const state = {
   auth: { step: 'form', email: '', devCode: '', error: '', busy: false },
   joinBusy: false,
   payBusy: false,
+  homeTab: ['play','wallet','ranks','me'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'play',
+  joinCode: '', fundAmount: 1000, fundCustom: '', fundError: '', fundMsg: '', fundPending: null, fundTest: false,
+  giftAmount: 500, giftCustom: '', giftName: '', giftNote: '', giftRecipient: null, giftRecent: [], giftError: '', giftBusy: false, giftId: '', giftBadge: 0,
+  walletHistory: [], pendingFunds: [],
 };
 const hadLocalGuest = !!state.guestId;
 const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
@@ -568,7 +572,7 @@ function winningsChipHtml() {
   if (!state.player) return '';
   const kobo = winningsKoboNow();
   return '<button type="button" class="winnings-chip" id="winnings-chip" data-action="winnings-chip" ' +
-    'aria-label="Use balance ' + fmtKobo(kobo) + '">' + WINNINGS_COIN_SVG +
+    'aria-label="Wallet ' + fmtKobo(kobo) + '">' + WINNINGS_COIN_SVG +
     '<span class="winnings-chip-amt">' + fmtWinningsChip(kobo) + '</span></button>';
 }
 function spawnWinningsCoins(el) {
@@ -599,7 +603,7 @@ function paintWinningsChip() {
   const prev = winningsChipKobo;
   const amt = el.querySelector('.winnings-chip-amt');
   if (!amt) return;
-  el.setAttribute('aria-label', 'Use balance ' + fmtKobo(next));
+  el.setAttribute('aria-label', 'Wallet ' + fmtKobo(next));
   let reduce = false;
   try { reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) { reduce = false; }
   if (winningsChipTimer) { cancelAnimationFrame(winningsChipTimer); winningsChipTimer = 0; }
@@ -858,14 +862,14 @@ function winningsPanelHtml(inOverlay) {
   const bal = state.balance;
   const balanceKobo = bal ? bal.balanceKobo : (state.room ? state.room.winningsKobo || 0 : 0);
   const movable = bal ? (bal.movablePrizes || []) : [];
-  if (!inOverlay && !bal) return '<div class="panel" id="winnings-panel"><h2>Use balance</h2><div class="empty-note">Loading your balance...</div></div>';
+  if (!inOverlay && !bal) return '<div class="panel" id="winnings-panel"><h2>Wallet</h2><div class="empty-note">Loading your balance...</div></div>';
   if (!inOverlay && balanceKobo <= 0 && !movable.length) {
-    return '<div class="panel" id="winnings-panel"><h2>Use balance: ₦0</h2>' +
+    return '<div class="panel" id="winnings-panel"><h2>Wallet: ₦0</h2>' +
       '<p class="muted" style="margin-top:6px">Win a staked table and your prize lands here. Stake from it at once, or withdraw to your bank.</p></div>';
   }
   let html = inOverlay
     ? '<div class="collect-box" id="winnings-panel"><h3>Use balance: ' + fmtKobo(balanceKobo) + '</h3>'
-    : '<div class="panel" id="winnings-panel"><h2>Use balance: ' + fmtKobo(balanceKobo) + '</h2>';
+    : '<div class="panel" id="winnings-panel"><h2>Wallet: ' + fmtKobo(balanceKobo) + '</h2>';
   html += '<p class="muted" style="margin-top:6px">Prize is in your balance. Withdraw to bank, or keep playing from balance.</p>';
   if (state.withdrawMsg) html += '<div class="form-ok">' + esc(state.withdrawMsg) + '</div>';
   for (const prize of movable) {
@@ -912,57 +916,150 @@ async function loadBalance() {
   else if (state.room && state.room.status === 'finished') render();
   paintWinningsChip();
 }
+function walletHistoryLabel(e) {
+  const code = e.roomCode && e.roomCode !== 'WALLET' ? ' · table ' + e.roomCode : '';
+  if (e.kind === 'fund') return 'Funded';
+  if (e.kind === 'stake') return 'Stake' + code;
+  if (['win', 'prize', 'move-prize'].includes(e.kind)) return 'Win';
+  if (e.kind === 'withdraw') return 'Withdrawal';
+  if (e.kind === 'withdraw-rejected') return 'Withdrawal returned';
+  if (e.kind === 'fund-refund') return 'Funded money refund';
+  if (e.kind === 'gift-sent') return 'Gift to ' + (e.otherName || 'player');
+  if (e.kind === 'gift-received') return (e.otherName || 'A player') + ' sent you ' + fmtKobo(e.deltaKobo);
+  if (e.kind === 'admin-credit') return 'Credit from Kolopoly';
+  if (e.kind === 'refund') return 'Refund';
+  return e.why || e.kind;
+}
+function walletTabHtml() {
+  if (!state.player) return '<div class="panel"><h2>Wallet</h2><p class="muted">Sign in to fund and keep your winnings.</p>' +
+    '<button class="btn btn-gold btn-block btn-big" data-action="open-auth">Sign in</button></div>';
+  const bal = state.balance || {};
+  const balanceKobo = bal.balanceKobo || 0;
+  const funded = bal.fundedKobo || 0;
+  const withdrawable = bal.withdrawableKobo == null ? balanceKobo : bal.withdrawableKobo;
+  let html = '<div class="panel wallet-hero"><h2>Wallet · ' + fmtKobo(balanceKobo) + '</h2>' +
+    '<p class="muted">Can withdraw: ' + fmtKobo(withdrawable) + '</p>' +
+    (funded > 0 ? '<p class="muted">Funded, for play only: ' + fmtKobo(funded) + '</p>' : '') +
+    (state.fundMsg ? '<div class="fund-state">' + esc(state.fundMsg) + '</div>' : '') +
+    '<div class="quick-actions"><button class="btn btn-gold btn-big" data-action="open-fund">Fund account</button>' +
+    '<button class="btn btn-green btn-big" data-action="wallet-withdraw">Withdraw</button></div>' +
+    '<button class="btn btn-block" data-action="open-gift">Send a gift</button>' +
+    (funded > 0 ? '<button class="btn btn-sm" data-action="fund-refund">Refund unused funded money</button>' : '') + '</div>';
+  html += winningsPanelHtml(false);
+  const hist = state.walletHistory || [];
+  html += '<div class="panel"><h2>History</h2><div class="wallet-history">' +
+    ((state.pendingFunds || []).map((f) => '<div class="wallet-row"><span class="grow">Funded <span class="badge">Pending</span><span class="p-meta">' + esc(new Date(f.at).toLocaleString()) + '</span></span><b>+' + fmtKobo(f.amountKobo) + '</b></div>').join('')) +
+    (hist.length ? hist.map((e) => '<div class="wallet-row"><span class="grow">' + esc(walletHistoryLabel(e)) +
+      (e.note ? '<span class="p-meta">' + esc(e.note) + '</span>' : '') +
+      '<span class="p-meta">' + esc(new Date(e.at).toLocaleString()) + ' · Balance ' + fmtKobo(e.balanceAfterKobo) + '</span></span>' +
+      '<b>' + (e.deltaKobo >= 0 ? '+' : '-') + fmtKobo(Math.abs(e.deltaKobo)) + '</b></div>').join('')
+      : '<div class="empty-note">No wallet history yet.</div>') + '</div></div>';
+  return html;
+}
+async function loadWalletHistory() {
+  if (!state.player) return;
+  try {
+    const d = await api('/api/wallet/history');
+    state.walletHistory = d.history || [];
+    state.pendingFunds = d.pendingFunds || [];
+    if (!state.room && state.homeTab === 'wallet') renderHome();
+  } catch (e) {}
+}
+function fundSheetHtml() {
+  const amt = state.fundAmount || 1000;
+  const off = state.config && state.config.payMode === 'off';
+  return sheetHead('Fund account') + '<div class="sheet-body">' +
+    '<div class="fund-presets">' + [500, 1000, 2000, 5000].map((n) =>
+      '<button class="btn fund-preset' + (amt === n ? ' btn-gold' : '') + '" data-action="fund-preset" data-value="' + n + '">' + fmtNaira(n) + '</button>').join('') + '</div>' +
+    '<label class="field"><span>Other amount</span><input type="text" id="fund-custom" inputmode="numeric" placeholder="1000" value="' + esc(state.fundCustom || '') + '"></label>' +
+    (state.fundError ? '<div class="form-error">' + esc(state.fundError) + '</div>' : '') +
+    '<p class="muted">Pay by card, bank transfer or USSD. Money lands in your wallet once payment is confirmed.</p>' +
+    (off ? '<p class="muted">Top-ups are not available right now.</p>' : '') +
+    (state.fundPending ? '<div class="fund-state">Waiting for your payment to confirm. Your wallet updates by itself.</div>' +
+      (state.fundTest ? '<div class="quick-actions"><button class="btn btn-green" data-action="fund-simulate" data-value="success">Simulate success</button>' +
+      '<button class="btn" data-action="fund-simulate" data-value="failed">Simulate failure</button></div>' : '') : '') +
+    '</div><div class="sheet-foot"><button class="btn btn-gold btn-block btn-big" data-action="fund-continue" ' + (off ? 'disabled' : '') + '>Continue to payment · ' + fmtNaira(amt) + '</button></div>';
+}
+function giftSheetHtml() {
+  const amt = state.giftAmount || 500;
+  return sheetHead('Send a gift') + '<div class="sheet-body">' +
+    '<h3>Recent opponents</h3>' + ((state.giftRecent || []).length
+      ? state.giftRecent.map((r) => '<button class="player-row gift-recipient" data-action="gift-pick" data-id="' + esc(r.accountId) + '" data-name="' + esc(r.name) + '"><span class="avatar-dot">' + esc(initials(r.name)) + '</span><span class="grow">' + esc(r.name) + '</span></button>').join('')
+      : '<p class="muted">No recent opponents yet.</p>') +
+    '<label class="field"><span>Or type their exact username</span><input type="text" id="gift-name" value="' + esc(state.giftName || '') + '"></label>' +
+    (state.giftRecipient ? '<p class="muted">To: <b>' + esc(state.giftRecipient.name) + '</b></p>' : '') +
+    '<div class="fund-presets">' + [100, 500, 1000, 2000].map((n) =>
+      '<button class="btn fund-preset' + (amt === n ? ' btn-gold' : '') + '" data-action="gift-preset" data-value="' + n + '">' + fmtNaira(n) + '</button>').join('') + '</div>' +
+    '<label class="field"><span>Other amount</span><input type="text" id="gift-custom" inputmode="numeric" value="' + esc(state.giftCustom || '') + '"></label>' +
+    '<label class="field"><span>Note (optional)</span><input type="text" id="gift-note" maxlength="60" value="' + esc(state.giftNote || '') + '"></label>' +
+    (state.giftError ? '<div class="form-error">' + esc(state.giftError) + '</div>' : '') +
+    '</div><div class="sheet-foot"><button class="btn btn-gold btn-block btn-big" data-action="gift-review">Review gift</button></div>';
+}
+function giftConfirmHtml() {
+  const r = state.giftRecipient || {};
+  return sheetHead('Send a gift') + '<div class="sheet-body wallet-hero">' +
+    '<span class="avatar-dot">' + esc(initials(r.name || '?')) + '</span><h2>' + esc(r.name || '') + '</h2>' +
+    '<div class="prize-amount">' + fmtNaira(state.giftAmount || 0) + '</div>' +
+    (state.giftNote ? '<p class="muted">' + esc(state.giftNote) + '</p>' : '') +
+    '<p class="muted">This comes out of your wallet and cannot be undone.</p>' +
+    (state.giftError ? '<div class="form-error">' + esc(state.giftError) + '</div>' : '') +
+    '</div><div class="sheet-foot"><button class="btn btn-gold btn-block btn-big" data-action="gift-send" ' + (state.giftBusy ? 'disabled' : '') + '>' +
+    (state.giftBusy ? 'Sending...' : 'Send ' + fmtNaira(state.giftAmount || 0)) + '</button>' +
+    '<button class="btn btn-block" data-action="gift-back">Back</button></div>';
+}
+function homeTabsHtml() {
+  const tabs = [['play', '▶', 'Play'], ['wallet', '👛', 'Wallet'], ['ranks', '🏆', 'Ranks'], ['me', '👤', 'Me']];
+  return '<nav class="home-tabs" role="tablist" aria-label="Home">' + tabs.map(([id, icon, label]) =>
+    '<button type="button" role="tab" class="home-tab' + (state.homeTab === id ? ' on' : '') + '" aria-selected="' + (state.homeTab === id) + '" data-action="home-tab" data-tab="' + id + '">' +
+    '<span aria-hidden="true">' + icon + '</span><span>' + label + (id === 'wallet' && state.giftBadge ? ' · ' + state.giftBadge + ' new gift' : '') + '</span></button>').join('') + '</nav>';
+}
 function renderHome() {
   const signedIn = !!state.player;
   const heroCards = [
     { shape: 'circle', value: 7 }, { shape: 'star', value: 5 },
     { shape: 'whot', value: 20 }, { shape: 'triangle', value: 14 },
   ].map((c) => cardHtml(c)).join('');
+  const open = state.openRooms || [];
   const roomsHtml = !state.openRoomsLoaded
     ? '<div class="empty-note">Loading open tables...</div>'
-    : state.openRooms.length
-      ? state.openRooms.map(openRoomRowHtml).join('')
+    : open.length ? open.slice(0, 3).map(openRoomRowHtml).join('')
       : '<div class="empty-note">No open tables right now. Create one and share the code with your friends.</div>';
-
-  $('#app').innerHTML =
-    '<div class="wrap">' + topbarHtml() +
-    '<section class="hero"><div class="hero-cards" aria-hidden="true">' + heroCards + '</div>' +
-    '<h1 class="wordmark">WHOT</h1>' +
-    '<p class="hero-tag">Nigerian Whot with your people. <b>Last Card. Check Up. Collect.</b></p></section>' +
-
-    '<div class="signin-row">' +
-    (signedIn
-      ? '<button type="button" class="profile-open" data-action="open-profile" aria-label="Open your profile"><span class="avatar-dot">' + esc(initials(state.player.name)) + '</span><span class="grow">Signed in as <b>' + esc(state.player.name) + '</b><br><span class="small">' + esc(state.player.email) + '</span></span></button>' +
-        '<button class="btn btn-sm" data-action="sign-out">Sign out</button>'
-      : '<span class="grow">Play free as a guest, or <b>sign in</b> to play for stakes and collect prizes. Same account as Kolopoly.</span>' +
-        '<button class="btn btn-sm btn-gold" data-action="open-auth">Sign in</button>') +
-    '</div>' +
-
-    (() => { let code = ''; try { code = localStorage.getItem('whot_last_room') || ''; } catch (e) {}
-      return code ? '<button class="btn btn-green btn-block btn-big" style="margin-bottom:14px" data-action="join-open" data-code="' + esc(code) + '">Continue table ' + esc(code) + '</button>' : ''; })() +
-    (state.myRooms && state.myRooms.length ? '<details class="panel"><summary style="cursor:pointer;font-size:22px;font-weight:800;min-height:44px">Your tables (' + state.myRooms.length + ')</summary>' + state.myRooms.map((r) =>
-      '<button class="btn btn-green btn-block btn-big" style="margin-top:10px" data-action="join-open" data-code="' + esc(r.code) + '">Continue ' + esc(r.code) +
-      (r.stakeNaira ? ' · ' + fmtNaira(r.stakeNaira) + (r.paid ? ' paid' : '') : ' · Free') + ' · ' + esc(r.players) + '/' + esc(r.maxPlayers) + '</button>').join('') + '</details>' : '') +
-    streakPanelsHtml() +
-    (signedIn ? winningsPanelHtml(false) : '') +
-    '<div class="panel"><h2>Start a table</h2>' +
-    '<label class="field"><span>Your name</span>' +
-    '<input type="text" id="home-name" maxlength="24" autocomplete="name" placeholder="e.g. Tunde" value="' + esc(state.name) + '"></label>' +
-    '<button class="btn btn-gold btn-block btn-big" data-action="open-create">Create table</button>' +
-    '<div class="or-line">or join a table</div>' +
-    '<div class="join-row"><input type="text" id="join-code" class="code-input" maxlength="8" placeholder="CODE" aria-label="Room code" autocomplete="off">' +
-    '<button class="btn btn-green" data-action="join-code">Join</button></div></div>' +
-
-    '<div class="panel"><div class="row-flex" style="margin-bottom:10px"><h2 class="grow" style="margin:0">Open tables</h2>' +
-    '<button class="btn btn-sm" data-action="refresh-rooms" aria-label="Refresh open tables">↻ Refresh</button></div>' +
-    '<div id="open-rooms">' + roomsHtml + '</div></div>' +
-
-    onlinePanelHtml() +
-    leaderboardPanelHtml() +
-    howtoPanelHtml() +
-
-    '<p class="footer-note">Whot by <a href="https://kolopoly.fun">Kolopoly</a>. Free tables are for fun. Staked tables need sign in, and prizes are paid to your verified bank account.</p>' +
-    '</div>';
+  let lastCode = '';
+  try { lastCode = localStorage.getItem('whot_last_room') || ''; } catch (e) {}
+  const mine = (state.myRooms || []).slice();
+  if (lastCode && !mine.some((r) => r.code === lastCode)) mine.unshift({ code: lastCode, stakeNaira: 0, players: '?', maxPlayers: '?' });
+  const myRow = (r) => '<button class="btn btn-green btn-block btn-big" data-action="join-open" data-code="' + esc(r.code) + '">Continue ' + esc(r.code) +
+    (r.stakeNaira ? ' · ' + fmtNaira(r.stakeNaira) + (r.paid ? ' paid' : '') : ' · Free') + ' · ' + esc(r.players) + '/' + esc(r.maxPlayers) + '</button>';
+  const onlineCount = (state.onlinePlayers || []).filter((p) => p.id !== state.presenceId).length;
+  let body = '';
+  if (state.homeTab === 'wallet') body = walletTabHtml();
+  else if (state.homeTab === 'ranks') body = leaderboardPanelHtml();
+  else if (state.homeTab === 'me') {
+    body = (signedIn
+      ? '<div class="signin-row"><button type="button" class="profile-open" data-action="open-profile" aria-label="Open your profile"><span class="avatar-dot">' + esc(initials(state.player.name)) + '</span><span class="grow"><b>' + esc(state.player.name) + '</b><br><span class="small">' + esc(state.player.email) + '</span></span></button>' +
+        '<button class="btn btn-sm" data-action="sign-out">Sign out</button></div>'
+      : '<div class="signin-row"><span class="grow">Play free as a guest, or sign in.</span><button class="btn btn-sm btn-gold" data-action="open-auth">Sign in</button></div>') +
+      streakPanelsHtml() + onlinePanelHtml() + howtoPanelHtml() +
+      '<p class="footer-note">Whot by <a href="https://kolopoly.fun">Kolopoly</a>. Free tables are for fun. Staked tables need sign in, and prizes are paid to your verified bank account.</p>';
+  } else {
+    body = (!signedIn
+      ? '<section class="hero hero-short"><div class="hero-cards" aria-hidden="true">' + heroCards + '</div><h1 class="wordmark">WHOT</h1>' +
+        '<p class="hero-tag">Nigerian Whot with your people.</p></section>' +
+        '<div class="signin-row"><span class="grow">Play free as a guest, or <b>sign in</b> to play for stakes and collect prizes.</span>' +
+        '<button class="btn btn-sm btn-gold" data-action="open-auth">Sign in</button></div>' +
+        '<label class="field"><span>Your name</span><input type="text" id="home-name" maxlength="24" autocomplete="name" placeholder="e.g. Tunde" value="' + esc(state.name) + '"></label>'
+      : '') +
+      (mine.length ? '<div class="panel compact-panel"><h2>Your tables</h2>' + myRow(mine[0]) +
+        (mine.length > 1 ? '<button class="btn btn-block" data-action="my-tables-all">See all (' + mine.length + ')</button>' : '') + '</div>' : '') +
+      '<div class="quick-actions"><button class="btn btn-gold btn-big" data-action="open-create">Create table</button>' +
+      '<button class="btn btn-green btn-big" data-action="open-join">Join by code</button></div>' +
+      '<div class="panel compact-panel"><div class="row-flex"><h2 class="grow">Open tables</h2>' +
+      '<button class="btn btn-sm" data-action="refresh-rooms" aria-label="Refresh open tables">↻ Refresh</button></div>' +
+      '<div id="open-rooms">' + roomsHtml + '</div>' +
+      (open.length > 3 ? '<button class="btn btn-block" data-action="open-tables-all">See all (' + open.length + ')</button>' : '') + '</div>' +
+      '<button class="btn btn-block" data-action="online-all">' + onlineCount + ' players online</button>';
+  }
+  $('#app').innerHTML = '<div class="wrap wrap-home">' + topbarHtml() + body + '</div>' + homeTabsHtml();
   paintWinningsChip();
 }
 
@@ -979,7 +1076,7 @@ async function loadOpenRooms() {
   const box = $('#open-rooms');
   if (box) {
     box.innerHTML = state.openRooms.length
-      ? state.openRooms.map(openRoomRowHtml).join('')
+      ? state.openRooms.slice(0, 3).map(openRoomRowHtml).join('')
       : '<div class="empty-note">No open tables right now. Create one and share the code with your friends.</div>';
   }
 }
@@ -1195,6 +1292,7 @@ function renderRoomLobby(room) {
       '<span class="p-meta" style="display:block">' + (p.isBot ? 'Computer player' : p.connected || justJoined(p) ? 'At the table' : 'Reconnecting...') + '</span>' +
       h2hLineHtml(p) + '</span>' +
       '<span class="chip-row" style="justify-content:flex-end">' + badges.join('') +
+      (staked && state.player && mySeat && !p.isBot && !p.paid && p.id !== room.youId && !String(p.id).startsWith('g_') ? '<button class="btn btn-sm btn-gold" data-action="pay-seat" data-player-id="' + esc(p.id) + '">Pay their seat</button>' : '') +
       (host && p.id !== room.youId ? '<button class="btn btn-sm" data-action="kick-player" data-player-id="' + esc(p.id) + '">Remove</button>' : '') +
       '</span></div>';
   }).join('');
@@ -1795,7 +1893,7 @@ function renderAdmin() {
         : '';
       const open = !['paid', 'sent'].includes(p.status);
       return '<div class="admin-card"><div class="row-flex"><span class="grow"><span class="amt">' + fmtKobo(p.amountKobo) + '</span>' +
-        '<span class="muted small" style="display:block">' + esc(p.name || '') + ' · Room ' + esc(p.roomCode || '') + ' · ' + esc(p.kind || 'prize') + '</span></span>' +
+        '<span class="muted small" style="display:block">' + esc(p.name || '') + ' · Room ' + esc(p.roomCode || '') + ' · ' + esc((p.why && p.why.includes('Funded money refund')) ? 'Funded money refund' : (p.kind || 'prize')) + '</span></span>' +
         '<span class="badge ' + (open ? 'unpaid' : 'paid') + '">' + esc(p.status) + '</span></div>' +
         copyRow('Bank', bank.bankName) +
         copyRow('Account number', bank.accountNumber) +
@@ -1815,6 +1913,15 @@ function renderAdmin() {
         '<button class="btn btn-sm btn-gold" data-action="admin-credit" data-id="' + esc(b.accountId) + '" data-name="' + esc(b.name || 'Player') + '">Credit</button></div>').join('')
         : '<div class="empty-note">No balances yet.</div>') +
       '</div></div>';
+    if ((state.adminTab || 'overview') === 'players' && state.adminFilter) {
+      const shown = balances.filter((b) => (b.name + ' ' + (b.email || '')).toLowerCase().includes(state.adminFilter.toLowerCase()));
+      const ids = new Set(shown.map((b) => b.accountId));
+      const gifts = (state.adminData.giftAudit || []).filter((g) => ids.has(g.from) || ids.has(g.to));
+      body += '<div class="panel"><h2>Gifts</h2>' + (gifts.length ? gifts.map((g) =>
+        '<div class="copy-row"><span class="grow">' + esc(new Date(g.at).toLocaleString()) + ' · ' + esc(g.kind) + ' · ' +
+        esc(g.from) + ' to ' + esc(g.to) + (g.note ? ' · ' + esc(g.note) : '') + (g.reason ? ' · ' + esc(g.reason) : '') +
+        '</span><b>' + fmtKobo(g.amountKobo) + '</b></div>').join('') : '<div class="empty-note">No gifts for this player.</div>') + '</div>';
+    }
     if ((state.adminTab || 'overview') === 'music') body += adminMusicHtml();
     if (['rooms','overview'].includes(state.adminTab || 'overview')) body += '<div class="panel"><h2>Rooms</h2><div style="margin-top:8px">' +
       (rooms.length ? rooms.map((r) =>
@@ -2320,6 +2427,10 @@ function connectPresence() {
       if (!state.room && location.pathname === '/') {
         patchHomePanel('online-panel', onlinePanelHtml());
       }
+    } else if (msg.type === 'gift') {
+      toast(msg.fromName + ' sent you ' + fmtKobo(msg.amountKobo) + (msg.note ? '. ' + msg.note : ''));
+      state.giftBadge += 1; loadBalance(); loadWalletHistory();
+      if (!state.room) renderHome();
     } else if (msg.type === 'challenge_incoming') {
       state.incomingChallenge = msg;
       sfx('turn');
@@ -2642,6 +2753,15 @@ async function copyText(text, doneMsg) {
   }
 }
 
+document.addEventListener('input', (ev) => {
+  const id = ev.target && ev.target.id;
+  if (id === 'home-name') state.name = ev.target.value;
+  if (id === 'join-code') state.joinCode = ev.target.value;
+  if (id === 'fund-custom') state.fundCustom = ev.target.value;
+  if (id === 'gift-custom') state.giftCustom = ev.target.value;
+  if (id === 'gift-name') state.giftName = ev.target.value;
+  if (id === 'gift-note') state.giftNote = ev.target.value;
+});
 /* ---------------- Click handling ---------------- */
 document.addEventListener('click', async (ev) => {
   const el = ev.target.closest('[data-action]');
@@ -2654,10 +2774,129 @@ document.addEventListener('click', async (ev) => {
   }
   if (action === 'close-sheet') { closeSheet(); return; }
   if (action === 'winnings-chip') {
-    const target = (state.room && state.room.status === 'lobby' && document.getElementById('stake-choice')) ||
-      document.getElementById('winnings-panel') ||
-      document.getElementById('stake-choice');
-    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (!state.room) { state.homeTab = 'wallet'; state.giftBadge = 0; history.replaceState({}, '', '#wallet'); renderHome(); loadBalance(); loadWalletHistory(); }
+    else { const t = document.getElementById('winnings-panel') || document.getElementById('stake-choice'); if (t) t.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+    return;
+  }
+  if (action === 'home-tab') {
+    state.homeTab = el.dataset.tab;
+    if (state.homeTab === 'wallet') { state.giftBadge = 0; loadBalance(); loadWalletHistory(); }
+    history.replaceState({}, '', '#' + state.homeTab);
+    renderHome(); return;
+  }
+  if (action === 'my-tables-all') {
+    openSheet(sheetHead('Your tables') + '<div class="sheet-body">' + (state.myRooms || []).map((r) =>
+      '<button class="btn btn-green btn-block btn-big" data-action="join-open" data-code="' + esc(r.code) + '">Continue ' + esc(r.code) + '</button>').join('') + '</div>');
+    return;
+  }
+  if (action === 'open-tables-all') {
+    openSheet(sheetHead('Open tables') + '<div class="sheet-body"><button class="btn btn-sm" data-action="refresh-rooms">↻ Refresh</button>' +
+      (state.openRooms || []).map(openRoomRowHtml).join('') + '</div>');
+    return;
+  }
+  if (action === 'online-all') { openSheet(sheetHead('Online now') + '<div class="sheet-body">' + onlinePanelHtml() + '</div>'); return; }
+  if (action === 'open-join') {
+    openSheet(sheetHead('Join by code') + '<div class="sheet-body"><label class="field"><span>Table code</span>' +
+      '<input type="text" id="join-code" class="code-input" maxlength="8" placeholder="CODE" autocomplete="off" value="' + esc(state.joinCode || '') + '"></label>' +
+      '<button class="btn btn-green btn-block btn-big" data-action="join-code">Join</button></div>');
+    return;
+  }
+  if (action === 'wallet-withdraw') {
+    const t = document.getElementById('winnings-panel'); if (t) t.scrollIntoView({ behavior: 'smooth', block: 'center' }); return;
+  }
+  if (action === 'open-fund') { state.fundError = ''; openSheet(fundSheetHtml()); return; }
+  if (action === 'fund-preset') { state.fundAmount = Number(el.dataset.value); state.fundCustom = ''; openSheet(fundSheetHtml()); return; }
+  if (action === 'fund-continue') {
+    const custom = (($('#fund-custom') || {}).value || '').trim();
+    state.fundCustom = custom;
+    const amt = custom ? Number(custom) : state.fundAmount;
+    if (!/^\d+$/.test(custom || String(amt))) state.fundError = 'Enter a whole amount in naira.';
+    else if (amt < 100) state.fundError = 'The smallest top-up is ₦100.';
+    else if (amt > 50000) state.fundError = 'The most you can add at once is ₦50,000.';
+    else state.fundError = '';
+    if (state.fundError) { openSheet(fundSheetHtml()); return; }
+    state.fundAmount = amt;
+    try {
+      const data = await api('/api/wallet/fund', { body: { amountNaira: amt } });
+      if (data.authorizationUrl) { location.href = data.authorizationUrl; return; }
+      state.fundPending = data.reference; state.fundTest = !!data.testMode;
+      openSheet(fundSheetHtml());
+    } catch (e) { state.fundError = e.message; openSheet(fundSheetHtml()); }
+    return;
+  }
+  if (action === 'fund-simulate') {
+    try {
+      await api('/api/test/payment', { body: { action: 'fund-settle', reference: state.fundPending, status: el.dataset.value === 'success' ? 'success' : 'failed' } });
+      state.fundPending = null; closeSheet(); await loadBalance(); await loadWalletHistory(); renderHome();
+      toast(el.dataset.value === 'success' ? 'Funded. Balance updated.' : 'Payment did not go through. Nothing was added.');
+    } catch (e) { toast(e.message); }
+    return;
+  }
+  if (action === 'fund-refund') {
+    try { const d = await api('/api/wallet/fund-refund', { body: {} }); toast(d.message); await loadBalance(); await loadWalletHistory(); renderHome(); }
+    catch (e) { toast(e.message); }
+    return;
+  }
+  if (action === 'open-gift') {
+    state.giftError = '';
+    try { const d = await api('/api/wallet/gift/recent'); state.giftRecent = d.rivals || []; } catch (e) {}
+    openSheet(giftSheetHtml()); return;
+  }
+  if (action === 'gift-pick') { state.giftRecipient = { accountId: el.dataset.id, name: el.dataset.name }; state.giftName = el.dataset.name; openSheet(giftSheetHtml()); return; }
+  if (action === 'gift-preset') { state.giftAmount = Number(el.dataset.value); state.giftCustom = ''; openSheet(giftSheetHtml()); return; }
+  if (action === 'gift-review') {
+    state.giftName = (($('#gift-name') || {}).value || '').trim();
+    state.giftCustom = (($('#gift-custom') || {}).value || '').trim();
+    state.giftNote = (($('#gift-note') || {}).value || '').trim().slice(0, 60);
+    const amt = state.giftCustom ? Number(state.giftCustom) : state.giftAmount;
+    if (!/^\d+$/.test(state.giftCustom || String(amt)) || amt < 100 || amt > 20000) {
+      state.giftError = 'Enter a whole amount from ₦100 to ₦20,000.'; openSheet(giftSheetHtml()); return;
+    }
+    state.giftAmount = amt;
+    try {
+      if (!state.giftRecipient || state.giftRecipient.name.toLowerCase() !== state.giftName.toLowerCase()) {
+        const d = await api('/api/wallet/gift/lookup', { body: { name: state.giftName } });
+        state.giftRecipient = d.recipient;
+      }
+      state.giftError = '';
+      state.giftId = (crypto.randomUUID ? crypto.randomUUID() : 'gift-' + Date.now() + '-' + Math.random().toString(16).slice(2));
+      openSheet(giftConfirmHtml());
+    } catch (e) { state.giftError = e.message; openSheet(giftSheetHtml()); }
+    return;
+  }
+  if (action === 'gift-back') { openSheet(giftSheetHtml()); return; }
+  if (action === 'gift-send') {
+    if (state.giftBusy) return;
+    state.giftBusy = true; openSheet(giftConfirmHtml());
+    try {
+      const d = await api('/api/wallet/gift', { body: { giftId: state.giftId, toAccountId: state.giftRecipient.accountId, amountNaira: state.giftAmount, note: state.giftNote } });
+      closeSheet(); toast(d.message || ('You sent ' + fmtNaira(state.giftAmount) + ' to ' + state.giftRecipient.name + '.'));
+      await loadBalance(); await loadWalletHistory(); renderHome();
+    } catch (e) { state.giftError = e.message; openSheet(giftConfirmHtml()); }
+    finally { state.giftBusy = false; }
+    return;
+  }
+  if (action === 'pay-seat') {
+    const p = playerById(state.room, el.dataset.playerId);
+    if (!p) return;
+    const bal = state.balance ? state.balance.balanceKobo : (state.room.winningsKobo || 0);
+    const stake = state.room.stakeNaira * 100;
+    state.paySeatTarget = p;
+    state.paySeatId = (crypto.randomUUID ? crypto.randomUUID() : 'pay-' + Date.now() + '-' + Math.random().toString(16).slice(2));
+    openSheet(sheetHead('Pay their seat') + '<div class="sheet-body"><p class="muted">Pay ' + esc(p.name) + "'s " + fmtNaira(state.room.stakeNaira) +
+      ' seat from your wallet? Balance after: ' + fmtKobo(Math.max(0, bal - stake)) + '.</p>' +
+      (bal < stake ? '<p class="form-error">Your wallet has ' + fmtKobo(bal) + '. You need ' + fmtKobo(stake) + ' to pay this seat.</p>' : '') +
+      '</div><div class="sheet-foot"><button class="btn btn-gold btn-block btn-big" data-action="pay-seat-confirm" ' + (bal < stake ? 'disabled' : '') + '>Pay ' + fmtNaira(state.room.stakeNaira) + '</button>' +
+      '<button class="btn btn-block" data-action="close-sheet">Cancel</button></div>');
+    return;
+  }
+  if (action === 'pay-seat-confirm') {
+    const p = state.paySeatTarget;
+    try {
+      const d = await api('/api/rooms/' + state.room.code + '/pay-seat', { body: { playerId: p.id, payId: state.paySeatId } });
+      closeSheet(); toast(d.message || ('You paid ' + p.name + "'s seat.")); await loadBalance();
+      if (d.room) { state.room = d.room; render(); }
+    } catch (e) { toast(e.message); }
     return;
   }
   if (action === 'toggle-mute') {
@@ -2796,7 +3035,7 @@ document.addEventListener('click', async (ev) => {
   if (action === 'create-submit') { createRoom(); return; }
 
   if (action === 'join-code') {
-    const code = (($('#join-code') || {}).value || '').trim().toUpperCase();
+    const code = (($('#join-code') || {}).value || '').trim().toUpperCase(); state.joinCode = code;
     if (!code) { toast('Type the table code first.'); return; }
     if (!requireName()) return;
     joinRoom(code);
@@ -3462,7 +3701,21 @@ async function init() {
     }
   }
 
-  if (reference) {
+  if (reference && (reference.startsWith('whotfund') || params.get('fund') === '1')) {
+    state.homeTab = 'wallet';
+    state.fundMsg = 'Waiting for your payment to confirm. Your wallet updates by itself.';
+    renderHome();
+    for (let i = 0; i < 40; i++) {
+      try {
+        const d = await api('/api/wallet/fund/status?reference=' + encodeURIComponent(reference));
+        if (d.status === 'paid') { state.fundMsg = fmtKobo(d.amountKobo) + ' added to your wallet. Balance: ' + fmtKobo(d.balanceKobo) + '.'; break; }
+        if (d.status === 'failed') { state.fundMsg = 'Payment did not go through. Nothing was added.'; break; }
+      } catch (e) { break; }
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+    history.replaceState({}, '', '/#wallet');
+    await loadBalance(); await loadWalletHistory(); renderHome();
+  } else if (reference) {
     try {
       await api('/api/payments/status?reference=' + encodeURIComponent(reference));
       toast('Payment received. Welcome back to your table.');
