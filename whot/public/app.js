@@ -1222,23 +1222,23 @@ function renderRoomLobby(room) {
   const enough = (room.players || []).length >= 2;
   let actions = '<div class="btn-stack">';
   if (staked && mySeat && !mySeat.paid) {
-    const winnings = room.winningsKobo || 0;
+    const winnings = state.player ? (room.winningsKobo || 0) : 0;
     const stakeKobo = room.stakeNaira * 100;
     actions += '<div class="panel" id="stake-choice" style="margin-bottom:12px"><h3>Pay your stake · ' + fmtNaira(room.stakeNaira) + '</h3>';
     if (winnings > 0) {
       actions += '<p class="muted" style="margin:6px 0 10px">Use balance: <b>' + fmtKobo(winnings) + '</b>. Choose how to pay. Nothing leaves your balance until you pick.</p>';
       if (winnings >= stakeKobo) {
         actions += '<button class="btn btn-green btn-big btn-block" data-action="pay-stake" data-use="balance" ' + (state.payBusy ? 'disabled' : '') + '>' +
-          (state.payBusy ? 'Paying...' : 'Use winnings · ' + fmtNaira(room.stakeNaira)) + '</button>' +
+          (state.payBusy ? 'Paying...' : 'Use balance · ' + fmtNaira(room.stakeNaira)) + '</button>' +
           '<p class="muted small" style="text-align:center;margin:6px 0 10px">Balance left after: ' + fmtKobo(winnings - stakeKobo) + '</p>';
       } else {
         actions += '<button class="btn btn-green btn-big btn-block" data-action="pay-stake" data-use="balance" ' + (state.payBusy ? 'disabled' : '') + '>' +
-          (state.payBusy ? 'Opening payment...' : 'Use winnings ' + fmtKobo(winnings) + ' + pay ' + fmtKobo(stakeKobo - winnings) + ' by card') + '</button>' +
-          '<p class="muted small" style="text-align:center;margin:6px 0 10px">Your winnings go in first. If the card part fails, the winnings part comes back.</p>';
+          (state.payBusy ? 'Opening payment...' : 'Use balance ' + fmtKobo(winnings) + ' + pay ' + fmtKobo(stakeKobo - winnings) + ' by card') + '</button>' +
+          '<p class="muted small" style="text-align:center;margin:6px 0 10px">Your balance goes in first. If the card part fails, the balance part comes back.</p>';
       }
       actions += '<button class="btn btn-gold btn-big btn-block" data-action="pay-stake" data-use="full" ' + (state.payBusy ? 'disabled' : '') + '>' +
         (state.payBusy ? 'Opening payment...' : 'Pay full ' + fmtNaira(room.stakeNaira) + ' by card') + '</button>' +
-        '<p class="muted small" style="text-align:center;margin-top:6px">Your winnings stay untouched.</p>';
+        '<p class="muted small" style="text-align:center;margin-top:6px">Your balance stays untouched.</p>';
     } else {
       actions += '<button class="btn btn-gold btn-big btn-block" data-action="pay-stake" data-use="full" ' + (state.payBusy ? 'disabled' : '') + '>' +
         (state.payBusy ? 'Opening payment...' : 'Pay stake · ' + fmtNaira(room.stakeNaira)) + '</button>' +
@@ -1267,7 +1267,7 @@ function renderRoomLobby(room) {
     (room.paidFromBalance ? '<div class="form-ok" style="margin-bottom:12px">' +
       ((room.paidBalanceKobo || 0) >= room.stakeNaira * 100
         ? 'Paid from your balance. Balance left: ' + fmtKobo(room.winningsKobo || 0) + '.'
-        : 'Paid ' + fmtKobo(room.paidBalanceKobo || 0) + ' from your winnings and the rest by card. Balance left: ' + fmtKobo(room.winningsKobo || 0) + '.') +
+        : 'Paid ' + fmtKobo(room.paidBalanceKobo || 0) + ' from your balance and the rest by card. Balance left: ' + fmtKobo(room.winningsKobo || 0) + '.') +
       '</div>' : '') +
     actions +
     (state.lobbyToast ? '<div class="toast lobby-toast" role="status">' + esc(state.lobbyToast) + '</div>' : '') +
