@@ -1447,7 +1447,7 @@ async function initializePayment(room, who, useBalance) {
       return { status: 200, body: {
         ok: true, paidFromBalance: true, reference: reserved.reference,
         balanceKobo: reserved.balanceKobo,
-        message: 'Paid from your winnings. Balance left: ' + naira(reserved.balanceKobo) + '.',
+        message: 'Paid from your balance. Balance left: ' + naira(reserved.balanceKobo) + '.',
         room: roomView(room, who.id)
       } };
     }
@@ -1618,7 +1618,7 @@ function leaveRoom(room, playerId, explicit) {
 function maybeAutoStart(room) {
   if (room.status !== 'lobby' || room.stakeNaira <= 0) return;
   if (room.players.length < 2 || room.players.length < room.maxPlayers) return;
-  if (room.players.some((p) => p.isBot || !p.paid || !p.connected)) return;
+  if (room.players.some((p) => p.isBot || !p.paid)) return;
   announce(room, 'starting', 'Everyone has paid. Game starting now.', null);
   startGame(room);
 }
@@ -1728,6 +1728,7 @@ function reconcileBalances() {
 }
 reconcileBalances();
 setInterval(() => { try { reconcileBalances(); } catch (e) {} }, 5 * 60 * 1000);
+setInterval(() => { try { for (const r of rooms.values()) maybeAutoStart(r); } catch (e) {} }, 10000);
 
 // ---- HTTP --------------------------------------------------------------
 function readRaw(req, limit) {

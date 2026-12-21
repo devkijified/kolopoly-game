@@ -564,7 +564,7 @@ test('winnings balance: stake from balance, refund back, Paystack when short', a
   assert.equal(chose.status, 200, JSON.stringify(chose.data));
   assert.equal(chose.data.paidFromBalance, true);
   assert.equal(chose.data.balanceKobo, 8000);
-  assert.match(chose.data.message, /Paid from your winnings\. Balance left: ₦80\./);
+  assert.match(chose.data.message, /Paid from your balance\. Balance left: ₦80\./);
   assert.equal(chose.data.room.players.find((p) => p.id === winner.id).paid, true);
   assert.equal(chose.data.room.paidFromBalance, true);
 
