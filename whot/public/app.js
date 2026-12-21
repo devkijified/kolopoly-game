@@ -391,6 +391,7 @@ function startCustomMusic(fadeSec) {
     gain.gain.linearRampToValueAtTime(target, ctx.currentTime + (fadeSec || 4));
   } else if (gain) { gain.gain.value = target; }
   else el.volume = target;
+  toast('Now playing: ' + (musicCustom.name || 'Custom track'), true);
   const started = el.play();
   if (started && started.catch) started.catch(() => { if (customSrc === el) { customSrc = null; customGain = null; } });
 }
@@ -407,7 +408,7 @@ function stopCustomMusic(fadeSec) {
   } else el.pause();
 }
 function applyMusicInfo(info) {
-  const next = info && info.custom && info.url ? { url: info.url, volume: info.volume == null ? 60 : info.volume } : null;
+  const next = info && info.custom && info.url ? { url: info.url, name: info.name || 'Custom track', volume: info.volume == null ? 60 : info.volume } : null;
   const sameTrack = !!(next && musicCustom && next.url === musicCustom.url);
   const wasCustom = !!musicCustom;
   musicCustom = next;
