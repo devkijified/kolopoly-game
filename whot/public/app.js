@@ -1764,7 +1764,17 @@ function renderAdmin() {
   } else {
     const payouts = state.adminData.payouts || [];
     const rooms = state.adminData.rooms || [];
-    body = '<div class="panel"><div class="row-flex"><h2 class="grow" style="margin:0">Payout queue</h2>' +
+    const bals = state.adminData.balances || [];
+    const totalBal = bals.reduce((a, b) => a + (b.balanceKobo || 0), 0);
+    const live = rooms.filter((r) => r.status === 'playing').length;
+    const lobby = rooms.filter((r) => r.status === 'lobby').length;
+    const pending = payouts.filter((p) => !['paid','sent','paid-manual','moved-to-balance'].includes(p.status));
+    const stat = (label, value) => '<div style="flex:1;min-width:100px;background:#fff;border:3px solid #10201c;border-radius:14px;padding:10px"><div class="muted small">' + label + '</div><b style="font-size:20px">' + value + '</b></div>';
+    body = '<div class="panel"><h2>Overview</h2><div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px">' +
+      stat('Players', bals.length) + stat('Balances held', fmtKobo(totalBal)) + stat('Live games', live) +
+      stat('Lobbies', lobby) + stat('Payouts pending', pending.length) + stat('Pending amount', fmtKobo(pending.reduce((a,p)=>a+(p.amountKobo||0),0))) +
+      '</div></div>' +
+      '<div class="panel"><div class="row-flex"><h2 class="grow" style="margin:0">Payout queue</h2>' +
       '<button class="btn btn-sm" data-action="admin-refresh">↻ Refresh</button></div>' +
       '<div class="row-flex" style="gap:8px;margin-top:10px"><button class="btn btn-sm grow" data-action="admin-lock">Lock admin</button>' +
       '<button class="btn btn-sm grow" data-action="admin-reset-totp">Reset Authenticator</button></div><div id="totp-reset"></div>' +
@@ -1791,8 +1801,8 @@ function renderAdmin() {
         '</div>';
     }).join('');
     const balances = state.adminData.balances || [];
-    body += '<div class="panel"><h2>Winnings balances</h2><div style="margin-top:8px">' +
-      (balances.length ? balances.map((b) =>
+    body += '<div class="panel"><h2>Winnings balances</h2><input type="search" id="admin-player-filter" placeholder="Filter players by name or email" style="width:100%;min-height:48px;font-size:16px;margin-top:8px" value="' + esc(state.adminFilter || '') + '"><div style="margin-top:8px">' +
+      (balances.length ? balances.filter((b) => !state.adminFilter || (b.name + ' ' + (b.email || '')).toLowerCase().includes(state.adminFilter.toLowerCase())).map((b) =>
         '<div class="copy-row"><span class="grow"><b>' + esc(b.name || 'Player') + '</b> · ' + esc(b.email || '') +
         '<span class="muted small" style="display:block">' +
         (b.ledger || []).slice(0, 5).map((e) => esc(e.kind) + ' ' + (e.deltaKobo >= 0 ? '+' : '') + fmtKobo(e.deltaKobo) +
@@ -3127,6 +3137,7 @@ document.addEventListener('change', async (ev) => {
   }
 });
 document.addEventListener('input', (ev) => {
+  if (ev.target.id === 'admin-player-filter') { state.adminFilter = ev.target.value; const v = ev.target.value; renderAdmin(); const el = document.getElementById('admin-player-filter'); if (el) { el.focus(); el.setSelectionRange(v.length, v.length); } return; }
   if (ev.target.id === 'music-volume') {
     const v = $('#music-volume-val'); if (v) v.textContent = ev.target.value + '%';
   }
