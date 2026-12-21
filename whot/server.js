@@ -2262,7 +2262,7 @@ const server = http.createServer((req, res) => {
         const view = balanceView(acct.accountId);
         const queueBank = payouts.mine(acct.accountId).bank;
         if (!view.bank || (payMode !== 'test' && !queueBank)) {
-          return { status: 409, body: { ok: false, error: 'bank', message: 'Add your bank first, then withdraw. Your winnings stay in your balance.' } };
+          return { status: 409, body: { ok: false, error: 'bank', message: 'Add your bank first, then withdraw. Your money stays in your balance.' } };
         }
         const full = body.amountNaira == null || body.amountNaira === '';
         const amountKobo = full ? view.balanceKobo : Math.round(Number(body.amountNaira) * 100);
@@ -2273,7 +2273,7 @@ const server = http.createServer((req, res) => {
           return { status: 400, body: { ok: false, error: 'amount', message: 'The smallest withdrawal is ₦100, or withdraw your full balance.' } };
         }
         if (amountKobo > view.balanceKobo) {
-          return { status: 400, body: { ok: false, error: 'amount', message: 'That is more than your winnings balance of ' + naira(view.balanceKobo) + '.' } };
+          return { status: 400, body: { ok: false, error: 'amount', message: 'That is more than your balance of ' + naira(view.balanceKobo) + '.' } };
         }
         const withdrawalId = 'wd_' + crypto.randomBytes(8).toString('hex');
         const entry = ledgerMove(acct.accountId, {
@@ -2287,7 +2287,7 @@ const server = http.createServer((req, res) => {
           why: 'Withdrawal to bank'
         });
         if (!entry) {
-          return { status: 400, body: { ok: false, error: 'amount', message: 'That is more than your winnings balance.' } };
+          return { status: 400, body: { ok: false, error: 'amount', message: 'That is more than your balance.' } };
         }
         const row = payouts.fromLedger({
           kind: 'prize',
@@ -2310,12 +2310,20 @@ const server = http.createServer((req, res) => {
           ['A winnings withdrawal of ' + naira(amountKobo) + ' is queued.',
            'Player: ' + (namesStore.doc.names[acct.accountId] || 'Player'),
            'Open the Whot desk: ' + PUBLIC_URL + '/admin']).catch(() => {});
-        return { status: 200, body: {
+        return { status: 200, payoutId: row ? row.id : null, withdrawalId, body: {
           ok: true, withdrawalId, amountKobo,
           balanceKobo: entry.balanceAfterKobo,
           message: 'Withdrawal queued. We pay it to your bank soon. Balance left: ' + naira(entry.balanceAfterKobo) + '.'
         } };
       });
+      if (out.status === 200 && out.payoutId && payMode !== 'test') {
+        try {
+          const sent = await payouts.send(out.payoutId, 'auto-withdraw');
+          const w = balancesStore.doc.withdrawals[out.withdrawalId];
+          if (w && ['paid','paid-manual','sent','ongoing','pending'].includes(sent.status)) { w.status = sent.status === 'pending' || sent.status === 'ongoing' ? 'sent' : 'paid'; balancesStore.save(); }
+          if (sent.ok) out.body.message = 'Withdrawal sent to your bank. Balance left: ' + naira(out.body.balanceKobo) + '.';
+        } catch (e) { /* stays queued, house mail already sent */ }
+      }
       json(res, out.status, out.body);
     });
     return;
