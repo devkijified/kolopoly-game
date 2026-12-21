@@ -2480,7 +2480,7 @@ const server = http.createServer((req, res) => {
     const balanceRows = Object.values(balancesStore.doc.accounts || {})
       .sort((a, b) => (b.balanceKobo || 0) - (a.balanceKobo || 0))
       .map((a) => ({
-        accountId: a.accountId, name: a.name || '', email: a.email || null,
+        accountId: a.accountId, name: a.name || namesStore.doc.names[a.accountId] || '', email: a.email || null,
         balanceKobo: Math.max(0, a.balanceKobo || 0),
         ledger: (a.ledger || []).slice(-20).reverse()
       }));
