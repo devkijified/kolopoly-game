@@ -175,7 +175,7 @@ function createMusicStore(opts) {
   }
   function publicInfo() {
     if (!setting || !setting.file) return { ok: true, custom: false, url: null, volume: setting && setting.volume != null ? setting.volume : 60, version: setting ? setting.updatedAt || 0 : 0 };
-    return { ok: true, custom: true, url: '/music/' + setting.file, volume: setting.volume == null ? 60 : setting.volume, version: setting.updatedAt || 0 };
+    return { ok: true, custom: true, name: setting.name || 'Custom track', url: '/music/' + setting.file, volume: setting.volume == null ? 60 : setting.volume, version: setting.updatedAt || 0 };
   }
   function adminInfo() {
     const pub = publicInfo();
