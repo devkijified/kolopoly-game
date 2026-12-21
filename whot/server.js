@@ -1165,21 +1165,22 @@ function queueRefund(room, player, reference, why, amountKobo) {
 }
 
 // ---- admin mail --------------------------------------------------------
-async function sendHouseMail(subject, lines) {
+async function sendMailTo(to, subject, lines) {
   const key = String(process.env.RESEND_API_KEY || '').trim();
   if (!key) {
-    adminMailOutbox.push({ to: ADMIN_EMAIL, subject, text: lines.join('\n'), at: Date.now(), test: true });
+    adminMailOutbox.push({ to, subject, text: lines.join('\n'), at: Date.now(), test: true });
     return { ok: TEST, test: true };
   }
   try {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from: process.env.KP_MAIL_FROM || 'onboarding@resend.dev', to: [ADMIN_EMAIL], subject, text: lines.join('\n') })
+      body: JSON.stringify({ from: process.env.KP_MAIL_FROM || 'onboarding@resend.dev', to: [to], subject, text: lines.join('\n') })
     });
     return { ok: !!res.ok };
   } catch (e) { return { ok: false }; }
 }
+function sendHouseMail(subject, lines) { return sendMailTo(ADMIN_EMAIL, subject, lines); }
 async function sendAdminMail(room) {
   if (room.adminMailed) return { ok: true, already: true };
   const winner = playerById(room, room.winnerId);
@@ -1196,7 +1197,7 @@ async function sendAdminMail(room) {
   ];
   const key = String(process.env.RESEND_API_KEY || '').trim();
   if (!key) {
-    adminMailOutbox.push({ to: ADMIN_EMAIL, subject, text: lines.join('\n'), at: Date.now(), test: true });
+    adminMailOutbox.push({ to, subject, text: lines.join('\n'), at: Date.now(), test: true });
     room.adminMail = { to: ADMIN_EMAIL, at: Date.now(), ok: TEST, test: true };
     if (TEST) room.adminMailed = true;
     persistRooms();
@@ -1207,7 +1208,7 @@ async function sendAdminMail(room) {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from: process.env.KP_MAIL_FROM || 'onboarding@resend.dev', to: [ADMIN_EMAIL], subject, text: lines.join('\n') })
+      body: JSON.stringify({ from: process.env.KP_MAIL_FROM || 'onboarding@resend.dev', to: [to], subject, text: lines.join('\n') })
     });
     room.adminMail = { to: ADMIN_EMAIL, at: Date.now(), ok: !!res.ok };
     if (res.ok) room.adminMailed = true;
@@ -2324,6 +2325,7 @@ const server = http.createServer((req, res) => {
           if (sent.ok) out.body.message = 'Withdrawal sent to your bank. Balance left: ' + naira(out.body.balanceKobo) + '.';
         } catch (e) { /* stays queued, house mail already sent */ }
       }
+      if (out.status === 200 && acct.email) sendMailTo(acct.email, 'Whot withdrawal: ' + naira(out.body.amountKobo), [out.body.message, 'Table balance left: ' + naira(out.body.balanceKobo) + '.', PUBLIC_URL]).catch(() => {});
       json(res, out.status, out.body);
     });
     return;
