@@ -2889,6 +2889,8 @@ const server = http.createServer((req, res) => {
   if (pathname === '/api/admin/queue' && req.method === 'GET') {
     if (!adminToken()) { json(res, 503, { ok: false, error: 'locked', message: 'Admin is locked until KP_ADMIN_TOKEN is set.' }); return; }
     if (!adminOk(req)) { json(res, 401, { ok: false, error: 'auth', message: 'Open the desk first.' }); return; }
+    guard(async () => {
+    await payouts.checkRefunds(0).catch(() => {});
     const view = payouts.view();
     const payoutRows = view.payouts.map((p) => {
       const details = p.accountId ? bankDetailsFor(p.accountId) : null;
@@ -2966,6 +2968,7 @@ const server = http.createServer((req, res) => {
         createdAt: r.createdAt
       })),
       adminMailOutbox: TEST ? adminMailOutbox.slice(-10) : undefined
+    });
     });
     return;
   }

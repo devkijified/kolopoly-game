@@ -1693,3 +1693,29 @@ test('admin refund choice: wallet once, card locked out, and card attempt locks 
   assert.match(appJs, /Refund to wallet/);
   assert.match(appJs, /One road only\. Once you pick, the other road closes\./);
 });
+
+test('refund check-back: processed refunded, failed failed, pending stays', async () => {
+  const { createPayouts } = require('../../payouts.js');
+  const statuses = { refDone: 'processed', refBad: 'failed', refWait: 'pending' };
+  let refundCalls = 0;
+  const stub = {
+    enabled: true,
+    refund: async () => { refundCalls += 1; return { ok: true, status: 'pending' }; },
+    refundStatus: async (ref) => ({ ok: true, status: statuses[ref], refundId: 42 })
+  };
+  const payments = { get: () => ({ status: 'paid' }), update: () => {} };
+  const q = createPayouts({ memory: true, paystack: stub, payments, mode: 'manual' });
+  for (const ref of Object.keys(statuses)) {
+    const row = q.fromLedger({ kind: 'refund-due', reference: ref, roomCode: 'ABCD', playerId: 1, name: 'P', amountKobo: 50000 });
+    await q.send(row.id, 'desk');
+    assert.equal(q.get(row.id).status, 'refund-pending');
+  }
+  assert.equal(refundCalls, 3);
+  await q.checkRefunds(0);
+  assert.equal(q.get('refund:refDone').status, 'refunded');
+  assert.equal(q.get('refund:refBad').status, 'failed');
+  assert.equal(q.get('refund:refWait').status, 'refund-pending');
+  assert.equal(refundCalls, 3, 'check-back moves no money');
+  const appJs = fs.readFileSync(path.join(root, 'whot/public/app.js'), 'utf8');
+  assert.match(appJs, /Refunded to card/);
+});

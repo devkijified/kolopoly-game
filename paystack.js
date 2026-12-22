@@ -181,9 +181,25 @@ function createPaystack(opts) {
       if (!out.httpOk || !out.data || out.data.status !== true) {
         return { ok: false, error: 'refund', message: (out.data && out.data.message) || 'Paystack refuse the refund.' };
       }
-      return { ok: true, status: String((d && d.status) || 'pending') };
+      return { ok: true, status: String((d && d.status) || 'pending'), refundId: (d && d.id) || null };
     } catch (e) {
       return { ok: false, error: 'refund', unsure: true, message: 'Paystack no answer. Try the refund again.' };
+    }
+  }
+
+  // Ask Paystack what a refund did, by the original transaction
+  // reference. Read only: this never moves money.
+  async function refundStatus(reference) {
+    if (!enabled) return { ok: false, error: 'not-set-up' };
+    try {
+      const out = await call('GET', '/refund?transaction=' + encodeURIComponent(reference));
+      const list = out.data && Array.isArray(out.data.data) ? out.data.data : null;
+      if (!out.httpOk || !list) return { ok: false, error: 'verify' };
+      if (!list.length) return { ok: false, error: 'verify', notFound: true };
+      const d = list.slice().sort((a, b) => Number(b.id || 0) - Number(a.id || 0))[0];
+      return { ok: true, status: String(d.status || 'pending'), refundId: d.id || null, amountKobo: Number(d.amount) || 0 };
+    } catch (e) {
+      return { ok: false, error: 'verify' };
     }
   }
 
@@ -197,7 +213,7 @@ function createPaystack(opts) {
     return a.length === b.length && crypto.timingSafeEqual(a, b);
   }
 
-  return { enabled, initialize, verify, verifySignature, listBanks, resolveAccount, createRecipient, transfer, verifyTransfer, refund };
+  return { enabled, initialize, verify, verifySignature, listBanks, resolveAccount, createRecipient, transfer, verifyTransfer, refund, refundStatus };
 }
 
 // The payment records: one row per seat payment attempt, keyed by the

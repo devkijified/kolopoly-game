@@ -231,6 +231,7 @@ function createPayouts(opts) {
     setStatus(p, 'sending', { via: by });
     save();
     const r = await paystack.refund({ reference: p.paymentRef });
+    if (r && r.refundId) p.refundId = r.refundId;
     if (r.ok) {
       if (r.status === 'processed') refunded(p, 'refund');
       else setStatus(p, 'refund-pending', { via: 'refund', detail: r.status });
@@ -303,8 +304,26 @@ function createPayouts(opts) {
 
   // Any prize left in sending (a crash mid-call, a pending transfer, a
   // lost webhook) is settled by asking Paystack about its reference.
+  // A refund Paystack took but had not finished (refund-pending) is
+  // settled by asking Paystack again. Read only, no money moves:
+  // processed -> refunded, failed -> failed, pending stays pending.
+  async function checkRefunds(ageMs) {
+    if (!paystack.enabled || typeof paystack.refundStatus !== 'function') return;
+    const cut = Date.now() - (ageMs || 0);
+    for (const p of doc.payouts.filter((x) => x.kind === 'refund' && x.status === 'refund-pending' && x.paymentRef && x.updatedAt <= cut).slice(0, 10)) {
+      const v = await paystack.refundStatus(p.paymentRef);
+      if (v.ok) {
+        if (v.refundId) p.refundId = v.refundId;
+        if (v.status === 'processed') refunded(p, 'check-back');
+        else if (v.status === 'failed') { p.lastError = 'Refund failed at Paystack.'; setStatus(p, 'failed', { via: 'check-back' }); }
+        else p.updatedAt = Date.now();
+      } else p.updatedAt = Date.now();
+      save();
+    }
+  }
   async function sweep(ageMs) {
     if (!paystack.enabled) return;
+    await checkRefunds(ageMs || 30000);
     const cut = Date.now() - (ageMs || 30000);
     for (const p of doc.payouts.filter((x) => x.kind === 'prize' && x.status === 'sending' && x.updatedAt <= cut).slice(0, 5)) {
       const v = await paystack.verifyTransfer(p.transferRef);
@@ -406,7 +425,7 @@ function createPayouts(opts) {
     }));
   }
 
-  return { fromLedger, setBank, mine, collect, send, approve, markManual, onWebhook, sweep, view, list, openRows, hydrate, get, OPEN, DONE };
+  return { fromLedger, setBank, mine, collect, send, approve, markManual, onWebhook, sweep, checkRefunds, view, list, openRows, hydrate, get, OPEN, DONE };
 }
 
 module.exports = { createPayouts, isHouseHoldError, HOUSE_HOLD_MESSAGE, CLAIMED_MESSAGE };
