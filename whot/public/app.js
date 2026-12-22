@@ -1892,7 +1892,7 @@ function renderAdmin() {
     const totalBal = bals.reduce((a, b) => a + (b.balanceKobo || 0), 0);
     const live = rooms.filter((r) => r.status === 'playing').length;
     const lobby = rooms.filter((r) => r.status === 'lobby').length;
-    const pending = payouts.filter((p) => !['paid','sent','paid-manual','moved-to-balance'].includes(p.status));
+    const pending = payouts.filter((p) => !['paid','sent','paid-manual','moved-to-balance','refunded','refunded-manual','rejected'].includes(p.status));
     const stat = (label, value) => '<div style="flex:1;min-width:100px;background:#fff;border:3px solid #10201c;border-radius:14px;padding:10px"><div class="muted small">' + label + '</div><b style="font-size:20px">' + value + '</b></div>';
     body = '<div class="panel"><h2>Overview</h2><div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px">' +
       stat('Players', bals.length) + stat('Balances held', fmtKobo(totalBal)) + stat('Live games', live) +
@@ -1907,20 +1907,29 @@ function renderAdmin() {
       '<p class="muted small" style="margin-top:6px">' + payouts.length + ' payout' + (payouts.length === 1 ? '' : 's') + ' waiting or done.</p></div>';
     if ((state.adminTab || 'overview') === 'payouts' || (state.adminTab || 'overview') === 'overview') {
     if (!payouts.length) body += '<div class="panel"><div class="empty-note">No payouts in the queue.</div></div>';
-    body += payouts.filter((p) => (state.adminTab || 'overview') === 'payouts' || !['paid','sent','paid-manual','moved-to-balance'].includes(p.status)).map((p) => {
+    body += payouts.filter((p) => (state.adminTab || 'overview') === 'payouts' || !['paid','sent','paid-manual','moved-to-balance','refunded','refunded-manual','rejected'].includes(p.status)).map((p) => {
       const bank = p.bank || {};
       const copyRow = (label, value) => value
         ? '<div class="copy-row"><span class="grow"><span class="lbl">' + label + '</span>' + esc(value) + '</span>' +
           '<button class="btn btn-sm" data-action="copy-text" data-text="' + esc(value) + '" aria-label="Copy ' + label + '">Copy</button></div>'
         : '';
-      const open = !['paid', 'sent'].includes(p.status);
+      const open = !['paid', 'sent', 'refunded', 'refunded-manual', 'paid-manual'].includes(p.status);
+      const refundOpen = p.kind === 'refund' && open && p.status !== 'moved-to-balance' && p.status !== 'rejected' &&
+        !['sending', 'refund-pending'].includes(p.status);
       return '<div class="admin-card"><div class="row-flex"><span class="grow"><span class="amt">' + fmtKobo(p.amountKobo) + '</span>' +
         '<span class="muted small" style="display:block">' + esc(p.name || '') + ' · Room ' + esc(p.roomCode || '') + ' · ' + esc((p.why && p.why.includes('Funded money refund')) ? 'Funded money refund' : (p.kind || 'prize')) + '</span></span>' +
         '<span class="badge ' + (open ? 'unpaid' : 'paid') + '">' + esc(p.status) + '</span></div>' +
         copyRow('Bank', bank.bankName) +
         copyRow('Account number', bank.accountNumber) +
         copyRow('Verified name', bank.accountName) +
-        (open && p.status !== 'moved-to-balance' && p.status !== 'rejected' ? '<div class="btn-row" style="margin-top:11px">' +
+        (p.refundChoice ? '<p class="muted small" style="margin-top:8px">House choice: refund to ' + esc(p.refundChoice) + '.</p>' : '') +
+        (refundOpen ? '<div class="btn-row" style="margin-top:11px">' +
+          '<button class="btn btn-gold grow" data-action="admin-refund-choice" data-choice="card" data-id="' + esc(p.id) + '"' + (p.canRefundCard ? '' : ' disabled') + '>Refund to card</button>' +
+          '<button class="btn btn-green grow" data-action="admin-refund-choice" data-choice="wallet" data-id="' + esc(p.id) + '"' + (p.canRefundWallet ? '' : ' disabled') + '>Refund to wallet</button>' +
+          '</div>' +
+          (!p.canRefundCard && p.refundChoice !== 'wallet' ? '<p class="muted small" style="margin-top:6px">Card is not open for this row.</p>' : '') +
+          (!p.canRefundWallet && p.refundChoice !== 'card' ? '<p class="muted small" style="margin-top:6px">No wallet behind this row.</p>' : '')
+        : open && p.kind !== 'refund' && p.status !== 'moved-to-balance' && p.status !== 'rejected' ? '<div class="btn-row" style="margin-top:11px">' +
           '<button class="btn btn-green" data-action="admin-mark-paid" data-id="' + esc(p.id) + '">Mark Paid</button>' +
           '<button class="btn btn-gold" data-action="admin-send" data-id="' + esc(p.id) + '">Send</button>' +
           (p.withdrawalId ? '<button class="btn" data-action="admin-reject" data-id="' + esc(p.id) + '">Reject to balance</button>' : '') +
@@ -3411,6 +3420,35 @@ document.addEventListener('click', async (ev) => {
   if (action === 'admin-tab') { state.adminTab = el.dataset.tab; renderAdmin(); return; }
   if (action === 'admin-refresh') {
     try { await loadAdminQueue(); } catch (e) { toast(e.message); }
+    return;
+  }
+  if (action === 'admin-refund-choice') {
+    const row = ((state.adminData && state.adminData.payouts) || []).find((p) => p.id === el.dataset.id);
+    if (!row) return;
+    const choice = el.dataset.choice;
+    const where = choice === 'card' ? 'their card' : 'their wallet';
+    openSheet(sheetHead('Refund ' + fmtKobo(row.amountKobo) + '?') +
+      '<div class="sheet-body"><p>Send ' + fmtKobo(row.amountKobo) + ' to ' + esc(row.name || 'this player') +
+      ', to ' + where + '.</p>' +
+      '<p class="muted" style="margin-top:8px">One road only. Once you pick, the other road closes. It cannot go to both.</p>' +
+      '<button class="btn ' + (choice === 'card' ? 'btn-gold' : 'btn-green') + ' btn-block btn-big" style="margin-top:16px" data-action="admin-refund-confirm" data-choice="' + esc(choice) + '" data-id="' + esc(row.id) + '">Yes, refund to ' + esc(choice) + '</button>' +
+      '<button class="btn btn-block" style="margin-top:10px" data-action="close-sheet">Cancel</button></div>');
+    return;
+  }
+  if (action === 'admin-refund-confirm') {
+    el.disabled = true;
+    el.textContent = 'Sending...';
+    try {
+      const data = await api('/api/admin/payouts/refund-choice', { admin: true, body: { id: el.dataset.id, choice: el.dataset.choice } });
+      closeSheet();
+      toast(data.message || 'Refund done.');
+      await loadAdminQueue();
+    } catch (e) {
+      toast(e.message);
+      el.disabled = false;
+      el.textContent = 'Yes, refund to ' + el.dataset.choice;
+      loadAdminQueue();
+    }
     return;
   }
   if (action === 'admin-mark-paid' || action === 'admin-send') {
