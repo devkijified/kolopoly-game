@@ -1311,7 +1311,7 @@ function renderRoomLobby(room) {
       h2hLineHtml(p) + '</span>' +
       '<span class="chip-row" style="justify-content:flex-end">' + badges.join('') +
       (staked && state.player && mySeat && !p.isBot && !p.paid && p.id !== room.youId && !String(p.id).startsWith('g_') ? '<button class="btn btn-sm btn-gold" data-action="pay-seat" data-player-id="' + esc(p.id) + '">Pay their seat</button>' : '') +
-      (host && p.id !== room.youId ? '<button class="btn btn-sm" data-action="kick-player" data-player-id="' + esc(p.id) + '">Remove</button>' : '') +
+      (host && room.status === 'lobby' && p.id !== room.youId ? '<button class="btn btn-sm" data-action="kick-player" data-player-id="' + esc(p.id) + '">Remove</button>' : '') +
       '</span></div>';
   }).join('');
   const emptySeats = Math.max(0, room.maxPlayers - (room.players || []).length);
@@ -1342,7 +1342,7 @@ function renderRoomLobby(room) {
   const enough = (room.players || []).length >= 2;
   let actions = '<div class="btn-stack">';
   if (room.status === 'cancelled') {
-    actions += '<div class="form-ok" style="margin-bottom:12px">' + esc(room.voidReason || 'This table was voided and all stakes were refunded.') + '</div>';
+    actions += '<div class="form-ok" style="margin-bottom:12px">' + esc(room.voidReason || (staked ? 'This table was voided and all stakes were refunded.' : 'This table closed after 12 hours without play.')) + '</div>';
   }
   if (staked && mySeat && !mySeat.paid) {
     const winnings = state.player ? (room.winningsKobo || 0) : 0;
@@ -1392,7 +1392,7 @@ function renderRoomLobby(room) {
           : 'Tap I\'m ready above when you are at the table.';
     actions += '<p class="muted" style="text-align:center">' + esc(waitMsg) + '</p>';
   }
-  actions += '<button class="btn btn-block" data-action="leave-room">Leave table</button></div>';
+  actions += '<button class="btn btn-block" data-action="leave-room">' + (room.status === 'cancelled' ? 'Back to lobby' : 'Leave table') + '</button></div>';
 
   $('#app').innerHTML = '<div class="wrap">' + topbarHtml() +
     '<div class="room-code-box"><span class="grow"><span class="small" style="letter-spacing:.1em;text-transform:uppercase;font-weight:600;color:rgba(255,246,227,.8)">Table code</span>' +

@@ -1880,3 +1880,107 @@ test('staked unplayed match: reconnect-timeout at turnCount 0 voids match and re
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+
+test('free idle auto-close: playing and lobby free rooms close after threshold, drop from liveGames, leave staked untouched and record no stats', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'whot-idle-'));
+  const portI = 4423;
+  const baseI = 'http://127.0.0.1:' + portI;
+  const oldAt = Date.now() - 13 * 60 * 60 * 1000;
+  // Seed a pre-existing stale free 'playing' room (paused offline, like FEFGD3),
+  // a stale free 'lobby' room, and an old staked 'playing' room (must NOT close via free idle rule).
+  const seededRooms = [
+    {
+      code: 'STALE1', hostId: 'a_s1', status: 'playing', isPrivate: false, maxPlayers: 2, stakeNaira: 0,
+      rules: { mode: 'standard' }, rulesLocked: false, gameKey: 'STALE1-k', createdAt: oldAt,
+      pausedFor: 'a_s1', pauseKind: 'offline', pauseUntil: null,
+      players: [
+        { id: 'a_s1', name: 'Stale One', isBot: false, paid: false, connected: false, joinedAt: oldAt },
+        { id: 'a_s2', name: 'Stale Two', isBot: false, paid: false, connected: false, joinedAt: oldAt }
+      ],
+      game: { playerIds: ['a_s1', 'a_s2'], rules: { mode: 'standard' }, hands: { a_s1: [{ id: 'circle-2', shape: 'circle', value: 2 }], a_s2: [{ id: 'circle-3', shape: 'circle', value: 3 }] }, market: [], discard: [{ id: 'circle-1', shape: 'circle', value: 1 }], eliminated: [], currentIndex: 0, calledShape: null, pendingPick: 0, pendingKind: null, holdOnChain: false, finished: false, winnerId: null, turnCount: 2 },
+      feed: [{ seq: 1, at: oldAt, kind: 'paused', text: 'Paused' }],
+      audit: [{ at: oldAt, kind: 'disconnected', playerId: 'a_s1', status: 'playing' }]
+    },
+    {
+      code: 'STALE2', hostId: 'a_s3', status: 'lobby', isPrivate: false, maxPlayers: 2, stakeNaira: 0,
+      rules: { mode: 'standard' }, rulesLocked: false, gameKey: 'STALE2-k', createdAt: oldAt,
+      players: [{ id: 'a_s3', name: 'Lobby Idle', isBot: false, paid: false, connected: false, joinedAt: oldAt }],
+      game: null, feed: [], audit: [{ at: oldAt, kind: 'created', hostId: 'a_s3' }]
+    },
+    {
+      code: 'STAKED1', hostId: 'a_st1', status: 'playing', isPrivate: true, maxPlayers: 2, stakeNaira: 500,
+      rules: { mode: 'standard' }, rulesLocked: true, gameKey: 'STAKED1-k', createdAt: oldAt,
+      players: [
+        { id: 'a_st1', name: 'Staked One', isBot: false, paid: true, connected: false, joinedAt: oldAt },
+        { id: 'a_st2', name: 'Staked Two', isBot: false, paid: true, connected: false, joinedAt: oldAt }
+      ],
+      game: { playerIds: ['a_st1', 'a_st2'], rules: { mode: 'standard' }, hands: { a_st1: [{ id: 'circle-2', shape: 'circle', value: 2 }], a_st2: [{ id: 'circle-3', shape: 'circle', value: 3 }] }, market: [], discard: [{ id: 'circle-1', shape: 'circle', value: 1 }], eliminated: [], currentIndex: 0, calledShape: null, pendingPick: 0, pendingKind: null, holdOnChain: false, finished: false, winnerId: null, turnCount: 2 },
+      feed: [{ seq: 1, at: oldAt, kind: 'start', text: 'Started' }],
+      audit: [{ at: oldAt, kind: 'start', players: ['a_st1', 'a_st2'], stakeNaira: 500 }]
+    }
+  ];
+  fs.writeFileSync(path.join(dir, 'rooms.json'), JSON.stringify({ rooms: seededRooms }));
+
+  const proc = spawn(process.execPath, ['whot/server.js'], {
+    cwd: root,
+    env: Object.assign({}, process.env, {
+      PORT: String(portI), KP_TEST: '1', WHOT_PAY_MODE: 'test',
+      WHOT_FREE_IDLE_SECONDS: '2',
+      WHOT_RECONNECT_SECONDS: '60',
+      WHOT_DATA_DIR: dir, WHOT_PUBLIC_URL: baseI,
+      KP_AUTH_SECRET: 'test-secret', KP_ADMIN_TOKEN: 'test-admin',
+      KP_ADMIN_TOTP_FILE: '/tmp/whot-test-idle-totp-' + process.pid + '.json'
+    }),
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  try {
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      try { const r = await fetch(baseI + '/api/health'); if (r.ok) break; } catch (e) {}
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    // Wait for first sweep (400ms interval) to close seeded stale free rooms.
+    let health = null;
+    for (let i = 0; i < 20; i++) {
+      health = await (await fetch(baseI + '/api/health')).json();
+      if (health.liveGames === 1 && health.lobbies === 0) break;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    assert.equal(health.liveGames, 1, 'stale free playing room dropped from liveGames, staked kept');
+    assert.equal(health.lobbies, 0, 'stale free lobby closed');
+
+    const r1 = await (await fetch(baseI + '/api/rooms/STALE1')).json();
+    assert.equal(r1.room.status, 'cancelled');
+    assert.equal(r1.room.winnerId, null);
+    assert.equal(r1.room.voidReason, 'This table closed after 12 hours without play.');
+
+    const r2 = await (await fetch(baseI + '/api/rooms/STALE2')).json();
+    assert.equal(r2.room.status, 'cancelled');
+    assert.equal(r2.room.voidReason, 'This table closed after 12 hours without play.');
+
+    const r3 = await (await fetch(baseI + '/api/rooms/STAKED1')).json();
+    assert.equal(r3.room.status, 'playing', 'staked room must never be closed by free idle rule');
+
+    // Verify audit entry recorded and zero leaderboard/h2h/streaks written.
+    const saved = JSON.parse(fs.readFileSync(path.join(dir, 'rooms.json'), 'utf8'));
+    const s1 = saved.rooms.find((x) => x.code === 'STALE1');
+    assert.ok(s1.audit.some((e) => e.kind === 'idle-closed' && e.fromStatus === 'playing'), 'idle-closed audit recorded');
+    const s2 = saved.rooms.find((x) => x.code === 'STALE2');
+    assert.ok(s2.audit.some((e) => e.kind === 'idle-closed' && e.fromStatus === 'lobby'), 'lobby idle-closed audit recorded');
+    const lbPath = path.join(dir, 'leaderboard.json');
+    if (fs.existsSync(lbPath)) {
+      const lb = JSON.parse(fs.readFileSync(lbPath, 'utf8'));
+      assert.equal(Object.keys(lb.players || {}).length, 0, 'no leaderboard entries for idle-closed room');
+    }
+    const h2hPath = path.join(dir, 'h2h.json');
+    if (fs.existsSync(h2hPath)) {
+      const h2hDoc = JSON.parse(fs.readFileSync(h2hPath, 'utf8'));
+      assert.equal(Object.keys(h2hDoc.pairs || {}).length, 0, 'no h2h entries for idle-closed room');
+    }
+  } finally {
+    proc.kill('SIGTERM');
+    await new Promise((r) => setTimeout(r, 300));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
