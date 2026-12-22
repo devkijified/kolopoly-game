@@ -31,6 +31,7 @@ const ADMIN_EMAIL = cleanEmail(process.env.WHOT_ADMIN_EMAIL) || 'kijified@gmail.
 const TURN_MS = Math.max(3, Number(process.env.WHOT_TURN_SECONDS) || 30) * 1000;
 const RECONNECT_MS = Math.max(5, Number(process.env.WHOT_RECONNECT_SECONDS) || 120) * 1000;
 const READY_FRESH_MS = Math.max(5, Number(process.env.WHOT_READY_FRESH_SECONDS) || 90) * 1000;
+const FREE_IDLE_MS = Math.max(1, Number(process.env.WHOT_FREE_IDLE_SECONDS) || 12 * 60 * 60) * 1000;
 const BOT_DELAY_FIXED = process.env.WHOT_BOT_DELAY_MS != null && process.env.WHOT_BOT_DELAY_MS !== '';
 const BOT_DELAY_MS = Math.max(50, Number(process.env.WHOT_BOT_DELAY_MS) || 900);
 const TEST = process.env.KP_TEST === '1';
@@ -3689,9 +3690,50 @@ wss.on('connection', (ws) => {
 });
 
 // ---- timers, bots, sweep ----------------------------------------------
+function roomLastActivityAt(room) {
+  let latest = Number(room.createdAt) || 0;
+  const bump = (t) => { const n = Number(t); if (Number.isFinite(n) && n > latest) latest = n; };
+  bump(room.lastActivityAt);
+  bump(room.startedAt);
+  if (room.lastEvent) bump(room.lastEvent.at);
+  if (Array.isArray(room.audit) && room.audit.length) bump(room.audit[room.audit.length - 1].at);
+  if (Array.isArray(room.feed) && room.feed.length) bump(room.feed[room.feed.length - 1].at);
+  for (const p of room.players || []) bump(p.joinedAt);
+  return latest;
+}
+function closeIdleFreeRoom(room, now) {
+  if (!room || room.stakeNaira !== 0) return false;
+  if (room.status !== 'playing' && room.status !== 'lobby') return false;
+  const lastAt = roomLastActivityAt(room);
+  if (!lastAt || now - lastAt <= FREE_IDLE_MS) return false;
+  const fromStatus = room.status;
+  const reason = 'This table closed after 12 hours without play.';
+  room.status = 'cancelled';
+  room.voidReason = reason;
+  if (room.game) {
+    room.game.finished = true;
+    room.game.finishReason = 'idle-closed';
+    room.game.winnerId = null;
+  }
+  room.winnerId = null;
+  room.turnDeadline = null;
+  room.pauseVote = null;
+  room.pausedFor = null;
+  room.pauseKind = null;
+  room.pauseUntil = null;
+  audit(room, 'idle-closed', { fromStatus, idleMs: now - lastAt });
+  announce(room, 'idle-closed', reason, null);
+  persistRooms();
+  broadcast(room);
+  return true;
+}
 function tickRoom(room) {
   const now = Date.now();
   if (room.status === 'lobby') {
+    if (room.stakeNaira === 0) {
+      closeIdleFreeRoom(room, now);
+      return;
+    }
     // A staked lobby nobody finished after 2 hours closes and refunds.
     const holdsMoney = paidHumans(room).length > 0 ||
       room.players.some((p) => !p.paid && p.balanceStakeRef && p.balanceStakeKobo > 0);
@@ -3708,6 +3750,7 @@ function tickRoom(room) {
     return;
   }
   if (room.status !== 'playing' || !room.game || room.game.finished) return;
+  if (room.stakeNaira === 0 && closeIdleFreeRoom(room, now)) return;
   if (room.pauseVote && now > room.pauseVote.expiresAt) {
     const byName = room.pauseVote.byName;
     room.pauseVote = null;
