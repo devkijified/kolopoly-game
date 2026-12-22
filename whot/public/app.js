@@ -492,6 +492,14 @@ function showInBanner(name) {
   app.prepend(el);
   setTimeout(() => el.remove(), 4000);
 }
+function showTeaseBubble(from, text) {
+  let root = document.getElementById('tease-bubbles');
+  if (!root) { root = document.createElement('div'); root.id = 'tease-bubbles'; document.body.appendChild(root); }
+  const b = document.createElement('div'); b.className = 'tease-bubble';
+  b.textContent = from + ': ' + text; root.appendChild(b);
+  while (root.children.length > 3) root.firstChild.remove();
+  setTimeout(() => b.remove(), 4500);
+}
 function toast(text, big) {
   if (document.querySelector('.sheet')) return;
   if (!big && state.room && state.room.status === 'lobby') {
@@ -1512,7 +1520,7 @@ function renderTable(room) {
     (room.status === 'playing' && !room.paused
       ? '<button class="btn btn-sm pause-btn" data-action="pause-request" ' + (room.pauseVote ? 'disabled' : '') + '>Pause</button>'
       : '') +
-    '<button class="btn btn-sm" data-action="tease-open">Tease</button><button class="btn btn-sm" data-action="pip-open">Mini</button>' + muteBtnHtml() +
+    '<button class="btn btn-sm" data-action="pip-open">Mini</button>' + muteBtnHtml() +
     '<button class="icon-btn" data-action="leave-room" aria-label="Leave table">✕</button></div></div>' +
 
     '<div class="opponents' + (opponents.length > 3 ? ' many' : '') + '">' + opponents.map((p) => oppHtml(p, room)).join('') + '</div>' +
@@ -1520,7 +1528,7 @@ function renderTable(room) {
     '<div class="table-feed" id="table-feed" role="log" aria-live="polite" data-action="feed-open" aria-label="Table feed, tap for full history">' +
     (state.feed || []).slice(window.innerHeight <= 700 ? -2 : -3).map((e, i, arr) =>
       '<div class="feed-line' + (i === arr.length - 1 ? ' newest' : '') + (e.seq === state.feedNewSeq ? ' feed-in' : '') + '">' + esc(e.text) + '</div>').join('') +
-    '</div>' +
+    '</div><button class="tease-fab" data-action="tease-open" aria-label="Tease them">💬</button>' +
     '<div class="table-centre">' +
     ruleChipsHtml(room.rules, true) +
     '<div class="piles">' +
@@ -2504,7 +2512,7 @@ function connectWs(code) {
     let msg;
     try { msg = JSON.parse(ev.data); } catch (e) { return; }
     if (msg.type === 'music-changed') applyMusicInfo(msg);
-    if (msg.type === 'tease') { toast(msg.from + ': ' + msg.text, true); return; }
+    if (msg.type === 'tease') { showTeaseBubble(msg.from, msg.text); return; }
     else if (msg.type === 'room' && msg.room) onRoomUpdate(msg.room);
     else if (msg.type === 'error') {
       const text = msg.message || 'Something went wrong.';
