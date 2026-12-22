@@ -1583,3 +1583,9 @@ input,select{font-size:16px}
 .tease-fab:active{transform:translateY(3px);box-shadow:0 1px 0 #10201c}
 #tease-bubbles{position:fixed;left:14px;bottom:calc(190px + env(safe-area-inset-bottom));z-index:81;display:flex;flex-direction:column;gap:8px;max-width:75vw;pointer-events:none}
 .tease-bubble{background:#fff;color:#10201c;border:3px solid #10201c;border-radius:18px 18px 18px 4px;padding:10px 14px;font-weight:700;box-shadow:0 4px 0 #10201c;animation:feed-in .18s ease}
+
+.finished-topbar .brand,.finished-topbar .chip.gold,.finished-topbar .btn{display:none!important}
+.finished-topbar{justify-content:flex-end}
+.result-overlay{padding-top:calc(96px + env(safe-area-inset-top))}
+.result-overlay .overlay-card{max-height:calc(100dvh - 112px - env(safe-area-inset-top) - env(safe-area-inset-bottom))}
+.tease-fab{bottom:calc(210px + env(safe-area-inset-bottom))}
