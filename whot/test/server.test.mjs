@@ -1984,3 +1984,89 @@ test('free idle auto-close: playing and lobby free rooms close after threshold, 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+
+test('pay-seat succeeds over abandoned pending checkout and late duplicate card payment credits target wallet as funded money', async () => {
+  const host = await signIn('Cover Host');
+  const target = await signIn('Cover Target');
+  await api('GET', '/api/balance', null, host.token);
+  await api('GET', '/api/balance', null, target.token);
+  const unlock = await api('POST', '/api/admin/unlock', { token: 'whot-test-admin' });
+  const adminCookie = unlock.setCookie.split(';')[0];
+  await api('POST', '/api/admin/balance/credit', { accountId: host.id, amountNaira: 1500, key: 'ps-h1' }, null, adminCookie);
+  await api('POST', '/api/admin/balance/credit', { accountId: target.id, amountNaira: 100, key: 'ps-t1' }, null, adminCookie);
+
+  // Finish one free game so host is gift-eligible.
+  const free = await makeTable(host, [target], { stakeNaira: 0 });
+  await driveToFinish(free.clients, free.byId);
+  free.clients.forEach((c) => c.close());
+
+  // Create staked ₦500 table; host pays from balance.
+  const created = await api('POST', '/api/rooms', { name: host.name, stakeNaira: 500, maxPlayers: 2, isPrivate: true, rules: { mode: 'standard' } }, host.token);
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  const code = created.data.room.code;
+  await api('POST', '/api/rooms/' + code + '/join', { name: target.name }, target.token);
+  const hostWs = new Client();
+  const targetWs = new Client();
+  await hostWs.connect({ code, token: host.token, name: host.name });
+  await targetWs.connect({ code, token: target.token, name: target.name });
+  const payHost = await api('POST', '/api/payments/initialize', { code, useBalance: true }, host.token);
+  assert.equal(payHost.status, 200, JSON.stringify(payHost.data));
+
+  // Target starts a split checkout (₦100 from wallet + ₦400 pending card) and abandons it.
+  const pendingRes = await api('POST', '/api/test/payment', { action: 'reserve', code }, target.token);
+  assert.equal(pendingRes.status, 200, JSON.stringify(pendingRes.data));
+  const pendingRef = pendingRes.data.reference;
+  assert.equal(pendingRes.data.reserved.restKobo, 40000);
+  const targetBalDuring = await api('GET', '/api/balance', null, target.token);
+  assert.equal(targetBalDuring.data.balanceKobo, 0, 'target ₦100 reserved while checkout open');
+
+  // Host pays target's seat -> succeeds despite pending checkout, returns target's ₦100 reservation!
+  const payId = 'cover_test_idempotent_12345';
+  const cover = await api('POST', '/api/rooms/' + code + '/pay-seat', { playerId: target.id, payId }, host.token);
+  assert.equal(cover.status, 200, JSON.stringify(cover.data));
+  assert.equal(cover.data.balanceKobo, 50000, 'host spent ₦500 own + ₦500 target from ₦1,500');
+  const dup = await api('POST', '/api/rooms/' + code + '/pay-seat', { playerId: target.id, payId }, host.token);
+  assert.equal(dup.status, 200);
+  assert.equal(dup.data.duplicate, true, 'same payId is idempotent');
+  const targetSeat = cover.data.room.players.find((p) => p.id === target.id);
+  assert.equal(targetSeat.paid, true);
+  assert.equal(targetSeat.ready, false, 'covered target must still confirm Ready');
+
+  const targetBalReleased = await api('GET', '/api/balance', null, target.token);
+  assert.equal(targetBalReleased.data.balanceKobo, 10000, 'target ₦100 reservation returned');
+
+  // Target's late ₦400 card payment settles AFTER host already covered the seat ->
+  // must credit target's Whot wallet as funded (playable, non-withdrawable) money,
+  // with NO card/bank refund queued, and be idempotent on replay!
+  const late = await api('POST', '/api/test/payment', { action: 'settle', reference: pendingRef, status: 'success', amountKobo: 40000 }, target.token);
+  assert.equal(late.status, 200, JSON.stringify(late.data));
+  assert.equal(late.data.out.creditedToWallet, true);
+
+  const lateReplay = await api('POST', '/api/test/payment', { action: 'settle', reference: pendingRef, status: 'success', amountKobo: 40000 }, target.token);
+  assert.equal(lateReplay.status, 200);
+  assert.equal(lateReplay.data.out.duplicate, true, 'late duplicate settlement is idempotent');
+
+  const targetBalAfterLate = await api('GET', '/api/balance', null, target.token);
+  assert.equal(targetBalAfterLate.data.balanceKobo, 50000, 'target has ₦100 original + ₦400 late card payment');
+  assert.equal(targetBalAfterLate.data.fundedKobo, 40000, 'late card payment credited as funded (non-withdrawable) money');
+  assert.equal(targetBalAfterLate.data.withdrawableKobo, 10000, 'late card payment is not withdrawable');
+  const dupEntry = targetBalAfterLate.data.ledger.find((e) => e.id === 'seat-dup-wallet:' + pendingRef);
+  assert.ok(dupEntry, 'clear wallet ledger entry recorded');
+  assert.match(dupEntry.why, /Seat already paid by Cover Host, your payment added to your wallet/);
+
+  // Confirm NO card/bank refund was queued for that reference!
+  const q = await api('GET', '/api/admin/queue', null, null, adminCookie);
+  assert.ok(!(q.data.payouts || []).some((p) => p.reference === pendingRef), 'no card/bank refund queued for covered-seat duplicate');
+
+  // Target leaves before start -> ₦500 covered seat refunds back to payer (host), not target!
+  targetWs.send({ type: 'leave' });
+  await hostWs.waitRoom((r) => r.players.length === 1);
+  const hostBalAfter = await api('GET', '/api/balance', null, host.token);
+  const targetBalFinal = await api('GET', '/api/balance', null, target.token);
+  assert.equal(hostBalAfter.data.balanceKobo, 100000, 'covered seat refund goes back to payer');
+  assert.equal(targetBalFinal.data.balanceKobo, 50000, 'target keeps original ₦100 + ₦400 funded wallet credit');
+
+  hostWs.close();
+  targetWs.close();
+});
