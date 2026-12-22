@@ -1719,3 +1719,164 @@ test('refund check-back: processed refunded, failed failed, pending stays', asyn
   const appJs = fs.readFileSync(path.join(root, 'whot/public/app.js'), 'utf8');
   assert.match(appJs, /Refunded to card/);
 });
+
+
+
+
+test('staked ready check: absent player blocks auto-start, gets notified, and must tap Ready after reconnecting', async () => {
+  const host = await signIn('Absent Host');
+  const guest = await signIn('Joining Guest');
+  const created = await api('POST', '/api/rooms', {
+    name: host.name, stakeNaira: 500, maxPlayers: 2, isPrivate: true, rules: { mode: 'standard' }
+  }, host.token);
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  const code = created.data.room.code;
+
+  // Host connects, pays stake, then disconnects while waiting (exact W275B4 bug scenario).
+  const hostWs = new Client();
+  await hostWs.connect({ code, token: host.token, name: host.name });
+  const payHost = await api('POST', '/api/payments/initialize', { code }, host.token);
+  assert.equal(payHost.status, 200, JSON.stringify(payHost.data));
+  hostWs.close();
+  await new Promise((r) => setTimeout(r, 120));
+
+  // Guest joins, connects, and pays while host is offline.
+  const joined = await api('POST', '/api/rooms/' + code + '/join', { name: guest.name }, guest.token);
+  assert.equal(joined.status, 200, JSON.stringify(joined.data));
+  const guestWs = new Client();
+  await guestWs.connect({ code, token: guest.token, name: guest.name });
+  const payGuest = await api('POST', '/api/payments/initialize', { code }, guest.token);
+  assert.equal(payGuest.status, 200, JSON.stringify(payGuest.data));
+
+  // Room MUST stay in lobby — must NOT auto-start without host!
+  await new Promise((r) => setTimeout(r, 250));
+  const check1 = await api('GET', '/api/rooms/' + code, null, guest.token);
+  assert.equal(check1.data.room.status, 'lobby', 'paid game must not auto-start while host is offline');
+  const hostSeat1 = check1.data.room.players.find((p) => p.id === host.id);
+  assert.equal(hostSeat1.connected, false);
+  assert.equal(hostSeat1.ready, false);
+
+  // Absent host must have received an email notification (captured in adminMailOutbox in test mode).
+  const unlock = await api('POST', '/api/admin/unlock', { token: 'whot-test-admin' });
+  assert.equal(unlock.status, 200);
+  const adminCookie = unlock.setCookie.split(';')[0];
+  const queue = await api('GET', '/api/admin/queue', null, null, adminCookie);
+  const mail = (queue.data.adminMailOutbox || []).find((m) => m.to === host.email && m.subject.includes(code));
+  assert.ok(mail, 'absent staked player should be notified by email when everyone has paid');
+
+  // Even if host briefly reconnects (e.g. background iOS wake), ready stays false and game does not start.
+  const hostWs2 = new Client();
+  await hostWs2.connect({ code, token: host.token, name: host.name });
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(hostWs2.room.status, 'lobby', 'reconnecting without confirming Ready must not start match');
+  const hostSeat2 = hostWs2.room.players.find((p) => p.id === host.id);
+  assert.equal(hostSeat2.ready, false, 'reconnected player must explicitly confirm Ready');
+
+  // Once host taps Ready, both players are paid + connected + ready -> match starts!
+  hostWs2.send({ type: 'ready', ready: true });
+  await hostWs2.waitRoom((r) => r.status === 'playing');
+  await guestWs.waitRoom((r) => r.status === 'playing');
+
+  hostWs2.close();
+  guestWs.close();
+});
+
+test('staked unplayed match: reconnect-timeout at turnCount 0 voids match and refunds both stakes', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'whot-void-'));
+  const portV = 4421;
+  const baseV = 'http://127.0.0.1:' + portV;
+  const proc = spawn(process.execPath, ['whot/server.js'], {
+    cwd: root,
+    env: Object.assign({}, process.env, {
+      PORT: String(portV), KP_TEST: '1', WHOT_PAY_MODE: 'test',
+      WHOT_RECONNECT_SECONDS: '5', WHOT_TURN_SECONDS: '15',
+      WHOT_DATA_DIR: dir, WHOT_PUBLIC_URL: baseV,
+      KP_AUTH_SECRET: 'test-secret', KP_ADMIN_TOKEN: 'test-admin',
+      KP_ADMIN_TOTP_FILE: '/tmp/whot-test-void-totp-' + process.pid + '.json'
+    }),
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  const apiV = async (method, p, body, token, cookie) => {
+    const headers = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = 'Bearer ' + token;
+    if (cookie) headers.Cookie = cookie;
+    const res = await fetch(baseV + p, { method, headers, body: body ? JSON.stringify(body) : undefined });
+    return { status: res.status, data: await res.json(), setCookie: res.headers.get('set-cookie') || '' };
+  };
+  try {
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      try { const r = await fetch(baseV + '/api/health'); if (r.ok) break; } catch (e) {}
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    const signInV = async (name) => {
+      const email = name.toLowerCase().replace(/\s+/g, '.') + '@void.test';
+      const req = await apiV('POST', '/api/auth/request', { email, name });
+      const ver = await apiV('POST', '/api/auth/verify', { email, code: req.data.devCode, name });
+      return { id: ver.data.player.id, email, name, token: ver.data.token };
+    };
+    const p1 = await signInV('Void Host');
+    const p2 = await signInV('Void Guest');
+    const unlockV = await apiV('POST', '/api/admin/unlock', { token: 'test-admin' });
+    const adminCookieV = unlockV.setCookie.split(';')[0];
+    // Touch balances so accounts exist, then credit both wallets ₦500 each.
+    await apiV('GET', '/api/balance', null, p1.token);
+    await apiV('GET', '/api/balance', null, p2.token);
+    const cr1 = await apiV('POST', '/api/admin/balance/credit', { accountId: p1.id, amountNaira: 500, key: 'v1' }, null, adminCookieV);
+    const cr2 = await apiV('POST', '/api/admin/balance/credit', { accountId: p2.id, amountNaira: 500, key: 'v2' }, null, adminCookieV);
+    assert.equal(cr1.status, 200, JSON.stringify(cr1.data));
+    assert.equal(cr2.status, 200, JSON.stringify(cr2.data));
+
+    const created = await apiV('POST', '/api/rooms', { name: p1.name, stakeNaira: 500, maxPlayers: 2, isPrivate: true, rules: { mode: 'standard' } }, p1.token);
+    const code = created.data.room.code;
+    await apiV('POST', '/api/rooms/' + code + '/join', { name: p2.name }, p2.token);
+
+    const openWs = (u) => new Promise((resolve, reject) => {
+      const ws = new WebSocket('ws://127.0.0.1:' + portV + '/ws');
+      const rooms = [];
+      ws.on('open', () => ws.send(JSON.stringify({ type: 'hello', code, name: u.name, token: u.token })));
+      ws.on('message', (raw) => {
+        const m = JSON.parse(String(raw));
+        if (m.type === 'room') { rooms.push(m.room); if (rooms.length === 1) resolve({ ws, rooms }); }
+      });
+      ws.on('error', reject);
+    });
+    const c1 = await openWs(p1);
+    const c2 = await openWs(p2);
+
+    // Both pay from balance while connected -> match starts.
+    const pay1 = await apiV('POST', '/api/payments/initialize', { code, useBalance: true }, p1.token);
+    assert.equal(pay1.status, 200, JSON.stringify(pay1.data));
+    const pay2 = await apiV('POST', '/api/payments/initialize', { code, useBalance: true }, p2.token);
+    assert.equal(pay2.status, 200, JSON.stringify(pay2.data));
+
+    // Wait for status === 'playing'
+    for (let i = 0; i < 40 && (c1.rooms[c1.rooms.length - 1]?.status !== 'playing'); i++) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(c1.rooms[c1.rooms.length - 1].status, 'playing');
+
+    // Host disconnects immediately before ANY move is played (turnCount === 0).
+    c1.ws.close();
+
+    // Wait past the 5s reconnect deadline -> match must be VOIDED (cancelled), NOT forfeited!
+    for (let i = 0; i < 80 && (c2.rooms[c2.rooms.length - 1]?.status !== 'cancelled'); i++) {
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    const finalRoom = c2.rooms[c2.rooms.length - 1];
+    assert.equal(finalRoom.status, 'cancelled', 'unplayed match should be voided, not forfeited');
+    assert.equal(finalRoom.winnerId, null, 'voided match has no winner');
+
+    // Both players must have their full ₦500 (50000 kobo) refunded!
+    const b1 = await apiV('GET', '/api/balance', null, p1.token);
+    const b2 = await apiV('GET', '/api/balance', null, p2.token);
+    assert.equal(b1.data.balanceKobo, 50000, 'host stake must be fully refunded');
+    assert.equal(b2.data.balanceKobo, 50000, 'guest stake must be fully refunded');
+
+    c2.ws.close();
+  } finally {
+    proc.kill('SIGTERM');
+    await new Promise((r) => setTimeout(r, 300));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -1300,7 +1300,10 @@ function renderRoomLobby(room) {
     const badges = [];
     if (p.isHost) badges.push('<span class="badge host">Host</span>');
     if (p.isBot) badges.push('<span class="badge bot">Bot</span>');
-    if (staked && !p.isBot) badges.push(p.paid ? '<span class="badge paid">Paid ✓</span>' : '<span class="badge unpaid">Not paid</span>');
+    if (staked && !p.isBot) {
+      badges.push(p.paid ? '<span class="badge paid">Paid ✓</span>' : '<span class="badge unpaid">Not paid</span>');
+      if (p.paid) badges.push(p.ready ? '<span class="badge paid">Ready ✓</span>' : '<span class="badge unpaid">Not ready</span>');
+    }
     if (!p.connected && !p.isBot && !justJoined(p)) badges.push('<span class="badge off">Offline</span>');
     return '<div class="player-row"><span class="avatar-dot">' + esc(initials(p.name)) + '</span>' +
       '<span class="grow"><span class="p-name">' + esc(p.name) + (p.id === room.youId ? ' (you)' : '') + '</span>' +
@@ -1331,9 +1334,16 @@ function renderRoomLobby(room) {
   }
   rulesHtml += '</div>';
 
-  const allPaid = !staked || (room.players || []).filter((p) => !p.isBot).every((p) => p.paid);
+  const humans = (room.players || []).filter((p) => !p.isBot);
+  const allPaid = !staked || humans.every((p) => p.paid);
+  const allConnected = !staked || humans.every((p) => p.connected);
+  const allReady = !staked || humans.every((p) => p.ready);
+  const waitingOn = staked ? humans.filter((p) => !p.connected || !p.ready).map((p) => p.name) : [];
   const enough = (room.players || []).length >= 2;
   let actions = '<div class="btn-stack">';
+  if (room.status === 'cancelled') {
+    actions += '<div class="form-ok" style="margin-bottom:12px">' + esc(room.voidReason || 'This table was voided and all stakes were refunded.') + '</div>';
+  }
   if (staked && mySeat && !mySeat.paid) {
     const winnings = state.player ? (room.winningsKobo || 0) : 0;
     const stakeKobo = room.stakeNaira * 100;
@@ -1359,15 +1369,28 @@ function renderRoomLobby(room) {
     }
     actions += '</div>';
   }
-  if (host) {
+  if (room.status === 'lobby' && staked && mySeat && mySeat.paid && enough && allPaid && !mySeat.ready) {
+    actions += '<button class="btn btn-green btn-big btn-block" data-action="ready-up">I\'m ready — start match</button>';
+    actions += '<p class="muted small" style="text-align:center">Everyone has paid. Tap I\'m ready so the match can start.</p>';
+  }
+  if (host && room.status === 'lobby') {
     if (!staked && emptySeats > 0) {
       actions += '<button class="btn btn-block" data-action="add-bot">Add a bot to fill a seat</button>';
     }
-    actions += '<button class="btn btn-green btn-big btn-block" data-action="start-game" ' + (!enough || !allPaid ? 'disabled' : '') + '>Start game</button>';
+    const hostCanStart = enough && allPaid && (!staked || (allConnected && humans.every((p) => p.id === room.youId || p.ready)));
+    actions += '<button class="btn btn-green btn-big btn-block" data-action="start-game" ' + (!hostCanStart ? 'disabled' : '') + '>Start game</button>';
     if (!enough) actions += '<p class="muted small" style="text-align:center">You need at least 2 players to start.</p>';
-    else if (!allPaid) actions += '<p class="muted small" style="text-align:center">Everyone pays, game starts by itself.</p>';
-  } else {
-    actions += '<p class="muted" style="text-align:center">' + (staked ? 'Pay your stake above. Game starts by itself when everyone has paid.' : 'Waiting for the host to start the game...') + '</p>';
+    else if (!allPaid) actions += '<p class="muted small" style="text-align:center">Once everyone pays and is ready at the table, the match starts.</p>';
+    else if (staked && !allReady) actions += '<p class="muted small" style="text-align:center">Waiting for ' + esc(waitingOn.join(', ')) + ' to be at the table and tap Ready.</p>';
+  } else if (room.status === 'lobby') {
+    const waitMsg = !staked
+      ? 'Waiting for the host to start the game...'
+      : !allPaid
+        ? 'Pay your stake above. The match starts once everyone has paid and is ready at the table.'
+        : mySeat && mySeat.ready && waitingOn.length
+          ? 'You are ready. Waiting for ' + waitingOn.join(', ') + ' to tap Ready...'
+          : 'Tap I\'m ready above when you are at the table.';
+    actions += '<p class="muted" style="text-align:center">' + esc(waitMsg) + '</p>';
   }
   actions += '<button class="btn btn-block" data-action="leave-room">Leave table</button></div>';
 
@@ -2459,6 +2482,10 @@ function connectPresence() {
       if (!state.room && location.pathname === '/') {
         patchHomePanel('online-panel', onlinePanelHtml());
       }
+    } else if (msg.type === 'staked_ready' || msg.type === 'staked_started') {
+      sfx('last');
+      toast(msg.message || ('Table ' + msg.code + ' is ready.'));
+      notifyBrowser(msg.type === 'staked_started' ? 'Whot match started!' : 'Your Whot table is ready!', msg.message || ('Open table ' + msg.code));
     } else if (msg.type === 'gift') {
       toast(msg.fromName + ' sent you ' + fmtKobo(msg.amountKobo) + (msg.note ? '. ' + msg.note : ''));
       state.giftBadge += 1; loadBalance(); loadWalletHistory();
@@ -2563,6 +2590,21 @@ function wsSend(obj) {
   return false;
 }
 
+const DEFAULT_TITLE = document.title || 'Whot · Kolopoly';
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && document.title !== DEFAULT_TITLE) document.title = DEFAULT_TITLE;
+});
+function notifyBrowser(title, body) {
+  try { if (navigator.vibrate) navigator.vibrate([120, 80, 120]); } catch (e) {}
+  if (document.hidden) {
+    document.title = title;
+    try {
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        new Notification(title, { body: body || '' });
+      }
+    } catch (e) {}
+  }
+}
 let lastAnnounceAt = 0;
 function onAnnounce(msg) {
   const text = msg.text || '';
@@ -2587,8 +2629,14 @@ function onAnnounce(msg) {
   const ownPaidInLobby = kind === 'paid' && state.room && state.room.status === 'lobby' &&
     msg.playerId && msg.playerId === state.room.youId;
   if (!ownPaidInLobby && !(state.room && state.room.status === 'finished')) toast(text);
-  if (kind === 'whot-called') sfx('whot');
-  else if (kind === 'start') sfx('shuffle');
+  if (kind === 'ready-check' && state.room && state.room.stakeNaira > 0) {
+    sfx('last');
+    notifyBrowser('Your Whot table is ready!', text);
+  } else if (kind === 'whot-called') sfx('whot');
+  else if (kind === 'start') {
+    sfx('shuffle');
+    if (state.room && state.room.stakeNaira > 0) notifyBrowser('Whot match started!', text);
+  }
   else if (kind === 'pause-declined' || kind === 'paused' || kind === 'resumed') sfx('turn');
   else if (/pick/i.test(text)) sfx('pick');
   else sfx('play');
@@ -2751,6 +2799,11 @@ async function payStake(useBalance) {
   const room = state.room;
   if (!room || state.payBusy) return;
   if (!state.player) { toast('Sign in first to pay your stake.'); openAuth(); return; }
+  try {
+    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      Notification.requestPermission().catch(() => {});
+    }
+  } catch (e) {}
   state.payBusy = true;
   render();
   try {
@@ -3120,6 +3173,7 @@ document.addEventListener('click', async (ev) => {
   if (action === 'pay-stake') { payStake(el.dataset.use === 'balance'); return; }
   if (action === 'add-bot') { wsSend({ type: 'add_bot' }); return; }
   if (action === 'kick-player') { wsSend({ type: 'kick', playerId: el.dataset.playerId }); return; }
+  if (action === 'ready-up') { wsSend({ type: 'ready', ready: true }); return; }
   if (action === 'start-game') { wsSend({ type: 'start' }); return; }
   if (action === 'rematch') { wsSend({ type: 'rematch' }); return; }
   if (action === 'open-profile') { openProfileSheet(); return; }
