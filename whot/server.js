@@ -205,6 +205,10 @@ function giftEligible(accountId) {
   const p = (streaksStore.doc.accounts || {})[accountId];
   return !!(p && p.games >= 1);
 }
+function referralCodeFor(accountId){const a=balanceAccount(accountId);if(!a.referralCode){a.referralCode=crypto.createHash('sha256').update('whot-ref:'+accountId).digest('hex').slice(0,8).toUpperCase();balancesStore.save();}return a.referralCode;}
+function referralStats(accountId){const code=referralCodeFor(accountId);let count=0,rewardKobo=0;for(const a of Object.values(balancesStore.doc.accounts||{})){if(a.referredBy===accountId){count++;if(a.referralRewarded)rewardKobo+=20000;}}return{code,link:PUBLIC_URL+'/?ref='+code,count,rewardKobo};}
+function captureReferral(accountId,code){if(!code||!accountId||String(accountId).startsWith('g_'))return;const a=balanceAccount(accountId);if(a.referredBy||a.ledger.length)return;const c=String(code).trim().toUpperCase();for(const o of Object.values(balancesStore.doc.accounts||{})){if(o.accountId!==accountId&&referralCodeFor(o.accountId)===c){a.referredBy=o.accountId;a.referredAt=Date.now();balancesStore.save();return;}}}
+function rewardReferrals(room){if(!(room.stakeNaira>0))return;for(const player of room.players){if(player.isBot||String(player.id).startsWith('g_'))continue;const a=balanceAccount(player.id);if(!a.referredBy||a.referralRewarded)continue;const entry=ledgerMove(a.referredBy,{id:'referral:'+player.id,kind:'referral',deltaKobo:20000,roomCode:room.code,why:'Referral reward, '+player.name+' finished first paid game',otherName:player.name});if(entry){adjustFunded(a.referredBy,20000);a.referralRewarded=true;balancesStore.save();}}}
 // One ledger entry. Returns the entry, or the existing entry when the
 // id was already recorded, or null when a debit cannot be covered.
 function ledgerMove(accountId, entry) {
@@ -255,6 +259,7 @@ function balanceView(accountId) {
     withdrawableKobo: Math.max(0, (acct.balanceKobo || 0) - fundedOf(accountId)),
     fundLimits: { minNaira: 100, maxNaira: 50000, presetsNaira: [500, 1000, 2000, 5000] },
     dva: !!dvaEnabled,
+    referral: referralStats(accountId),
     ledger: acct.ledger.slice(-30).reverse(),
     bank: mine.bank ? { bankName: mine.bank.bankName, accountName: mine.bank.accountName, last4: mine.bank.last4 }
       : (details ? { bankName: details.bankName, accountName: details.accountName, last4: details.accountNumber.slice(-4) } : null),
@@ -1250,6 +1255,7 @@ function finishRoom(room) {
   }
   recordLeaderboard(room);
   recordProfileFinish(room);
+  rewardReferrals(room);
   recordHeadToHead(room);
   announce(room, 'finished', winner ? winner.name + ' wins the table.' : 'The match is finished.', room.winnerId);
   persistRooms();
@@ -2100,6 +2106,7 @@ const server = http.createServer((req, res) => {
       if (!name) { json(res, 400, { ok: false, error: 'name', message: 'Enter a display name (2 to 40 characters).' }); return; }
       const out = auth.verifyCode(body.email, body.code);
       if (!out.ok) { json(res, 400, { ok: false, error: out.error, message: 'That code is not correct, or it has expired. Ask for a new code.' }); return; }
+      captureReferral(out.accountId, body.ref);
       namesStore.doc.names[out.accountId] = name;
       namesStore.save();
       if (email) pendingNames.delete(email);
@@ -2918,7 +2925,7 @@ const server = http.createServer((req, res) => {
       .sort((a, b) => (b.balanceKobo || 0) - (a.balanceKobo || 0))
       .map((a) => ({
         accountId: a.accountId, name: a.name || namesStore.doc.names[a.accountId] || '', email: a.email || null,
-        balanceKobo: Math.max(0, a.balanceKobo || 0), joinedAt: a.firstSeenAt || null,
+        balanceKobo: Math.max(0, a.balanceKobo || 0), joinedAt: a.firstSeenAt || null, referral: referralStats(a.accountId),
         ledger: (a.ledger || []).slice(-20).reverse()
       }));
     json(res, 200, {

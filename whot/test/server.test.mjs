@@ -1622,3 +1622,11 @@ test('no playable card hints', () => {
   const srv = fs.readFileSync(path.join(root, 'whot/server.js'), 'utf8');
   assert.match(srv, /misses a turn\. ' \+ who \+ ' plays again/);
 });
+test('referral reward wiring', () => {
+  const srv = fs.readFileSync(path.join(root, 'whot/server.js'), 'utf8');
+  assert.match(srv, /captureReferral\(out\.accountId, body\.ref\)/);
+  assert.match(srv, /id:'referral:'\+player\.id/);
+  assert.match(srv, /deltaKobo:20000/);
+  const appJs = fs.readFileSync(path.join(root, 'whot/public/app.js'), 'utf8');
+  assert.match(appJs, /Copy invite link/);
+});
