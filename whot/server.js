@@ -34,6 +34,13 @@ const BOT_DELAY_MS = Math.max(50, Number(process.env.WHOT_BOT_DELAY_MS) || 900);
 const TEST = process.env.KP_TEST === '1';
 const MAX_STAKE_NAIRA = 50000;
 const MIN_STAKE_NAIRA = 100;
+const FUND_MIN_KOBO = 10000;
+const FUND_MAX_KOBO = 5000000;
+const GIFT_MIN_KOBO = 10000;
+const GIFT_MAX_KOBO = 2000000;
+const GIFT_SEND_DAY_KOBO = 5000000;
+const GIFT_RECV_DAY_KOBO = 5000000;
+const dvaEnabled = process.env.WHOT_DVA === '1';
 const BOT_NAMES = ['Ada Bot', 'Tunde Bot', 'Funmi Bot', 'Chidi Bot', 'Bola Bot'];
 
 function clampPercent(v) {
@@ -127,20 +134,75 @@ function balanceAccount(accountId, name, email) {
   if (!doc.accounts || typeof doc.accounts !== 'object') doc.accounts = {};
   if (!doc.movedPayouts || typeof doc.movedPayouts !== 'object') doc.movedPayouts = {};
   if (!doc.withdrawals || typeof doc.withdrawals !== 'object') doc.withdrawals = {};
+  if (!doc.gifts || typeof doc.gifts !== 'object') doc.gifts = {};
+  if (!Array.isArray(doc.giftAudit)) doc.giftAudit = [];
   let acct = doc.accounts[accountId];
   if (!acct) {
-    acct = { accountId, name: name || '', email: email || null, balanceKobo: 0, ledger: [] };
+    acct = { accountId, name: name || '', email: email || null, balanceKobo: 0, fundedKobo: 0, firstSeenAt: Date.now(), ledger: [] };
     doc.accounts[accountId] = acct;
   }
   if (name) acct.name = name;
   if (email) acct.email = email;
   if (!Array.isArray(acct.ledger)) acct.ledger = [];
+  if (!(acct.fundedKobo >= 0)) acct.fundedKobo = 0;
+  acct.fundedKobo = Math.min(Math.max(0, Math.round(acct.fundedKobo) || 0), Math.max(0, acct.balanceKobo || 0));
+  if (!acct.firstSeenAt) {
+    const old = acct.ledger.length > 0 || ((streaksStore.doc.accounts || {})[accountId] || {}).games > 0;
+    acct.firstSeenAt = old ? Date.now() - 25 * 60 * 60 * 1000 : Date.now();
+  }
   return acct;
 }
 function balanceOf(accountId) {
   if (!accountId || String(accountId).startsWith('g_')) return 0;
   const acct = balancesStore.doc.accounts && balancesStore.doc.accounts[accountId];
   return acct ? Math.max(0, Math.round(acct.balanceKobo) || 0) : 0;
+}
+function fundedOf(accountId) {
+  const a = balancesStore.doc.accounts && balancesStore.doc.accounts[accountId];
+  if (!a) return 0;
+  return Math.min(Math.max(0, Math.round(a.fundedKobo) || 0), balanceOf(accountId));
+}
+function adjustFunded(accountId, delta) {
+  const a = balancesStore.doc.accounts[accountId] || balanceAccount(accountId);
+  a.fundedKobo = Math.min(Math.max(0, (a.fundedKobo || 0) + delta), Math.max(0, a.balanceKobo || 0));
+  balancesStore.save();
+  return a.fundedKobo;
+}
+function spendFundedFirst(accountId, amountKobo) {
+  const part = Math.min(fundedOf(accountId), amountKobo);
+  return part;
+}
+function validWholeNaira(v, minKobo, maxKobo) {
+  if (typeof v === 'boolean' || v == null || Array.isArray(v) || typeof v === 'object') return null;
+  if (typeof v === 'string' && !/^\d+$/.test(v.trim())) return null;
+  const n = Number(v);
+  if (!Number.isFinite(n) || !Number.isInteger(n)) return null;
+  const kobo = n * 100;
+  if (kobo < minKobo || kobo > maxKobo) return null;
+  return kobo;
+}
+function giftAuditPush(row) {
+  const doc = balancesStore.doc;
+  if (!Array.isArray(doc.giftAudit)) doc.giftAudit = [];
+  doc.giftAudit.push(Object.assign({ at: Date.now() }, row));
+  if (doc.giftAudit.length > 5000) doc.giftAudit = doc.giftAudit.slice(-5000);
+  balancesStore.save();
+}
+function giftDayTotals(accountId) {
+  const today = lagosDay();
+  let sent = 0, received = 0;
+  for (const g of balancesStore.doc.giftAudit || []) {
+    if (g.refused || lagosDay(g.at) !== today) continue;
+    if (g.from === accountId) sent += g.amountKobo || 0;
+    if (g.to === accountId) received += g.amountKobo || 0;
+  }
+  return { sent, received };
+}
+function giftEligible(accountId) {
+  const a = balanceAccount(accountId);
+  if (Date.now() - (a.firstSeenAt || Date.now()) >= 24 * 60 * 60 * 1000) return true;
+  const p = (streaksStore.doc.accounts || {})[accountId];
+  return !!(p && p.games >= 1);
 }
 // One ledger entry. Returns the entry, or the existing entry when the
 // id was already recorded, or null when a debit cannot be covered.
@@ -160,6 +222,9 @@ function ledgerMove(accountId, entry) {
     roomCode: entry.roomCode || null,
     gameKey: entry.gameKey || null,
     why: entry.why || null,
+    fundedPartKobo: entry.fundedPartKobo || 0,
+    otherName: entry.otherName || null,
+    note: entry.note || null,
     at: Date.now()
   };
   acct.ledger.push(row);
@@ -185,6 +250,10 @@ function balanceView(accountId) {
   return {
     ok: true,
     balanceKobo: Math.max(0, acct.balanceKobo || 0),
+    fundedKobo: fundedOf(accountId),
+    withdrawableKobo: Math.max(0, (acct.balanceKobo || 0) - fundedOf(accountId)),
+    fundLimits: { minNaira: 100, maxNaira: 50000, presetsNaira: [500, 1000, 2000, 5000] },
+    dva: !!dvaEnabled,
     ledger: acct.ledger.slice(-30).reverse(),
     bank: mine.bank ? { bankName: mine.bank.bankName, accountName: mine.bank.accountName, last4: mine.bank.last4 }
       : (details ? { bankName: details.bankName, accountName: details.accountName, last4: details.accountNumber.slice(-4) } : null),
@@ -1104,33 +1173,41 @@ function finishRoom(room) {
 }
 function refundBalancePart(room, player, why) {
   if (!player || !player.balanceStakeRef || !(player.balanceStakeKobo > 0)) return null;
-  if (String(player.id).startsWith('g_')) return null;
-  const entry = ledgerMove(player.id, {
+  const targetId = player.coveredBy || player.id;
+  if (String(targetId).startsWith('g_')) return null;
+  const existed = (balanceAccount(targetId).ledger || []).some((e) => e.id === 'refund:' + player.balanceStakeRef);
+  const entry = ledgerMove(targetId, {
     id: 'refund:' + player.balanceStakeRef,
     kind: 'refund',
     deltaKobo: player.balanceStakeKobo,
     roomCode: room.code,
     gameKey: room.gameKey,
-    name: player.name,
-    email: player.email || null,
+    name: namesStore.doc.names[targetId] || player.name,
+    email: player.coveredBy ? null : (player.email || null),
+    fundedPartKobo: player.balanceFundedKobo || player.coveredFundedKobo || 0,
     why
   });
+  if (entry && !existed) adjustFunded(targetId, player.balanceFundedKobo || player.coveredFundedKobo || 0);
   audit(room, 'refund-to-balance', { playerId: player.id, reference: player.balanceStakeRef, why, amountKobo: player.balanceStakeKobo, balanceKobo: entry ? entry.balanceAfterKobo : null });
   return entry;
 }
 function queueRefund(room, player, reference, why, amountKobo) {
   if (!reference) return null;
-  if (String(reference).startsWith('bal_') && player && !String(player.id).startsWith('g_')) {
-    const entry = ledgerMove(player.id, {
+  if ((String(reference).startsWith('bal_') || String(reference).startsWith('cover_')) && player && !String(player.coveredBy || player.id).startsWith('g_')) {
+    const targetId = player.coveredBy || player.id;
+    const existed = (balanceAccount(targetId).ledger || []).some((e) => e.id === 'refund:' + reference);
+    const entry = ledgerMove(targetId, {
       id: 'refund:' + reference,
       kind: 'refund',
       deltaKobo: amountKobo || player.balanceStakeKobo || stakeKobo(room),
       roomCode: room.code,
       gameKey: room.gameKey,
-      name: player.name,
-      email: player.email || null,
+      name: namesStore.doc.names[targetId] || player.name,
+      email: player.coveredBy ? null : (player.email || null),
+      fundedPartKobo: player.balanceFundedKobo || player.coveredFundedKobo || 0,
       why
     });
+    if (entry && !existed) adjustFunded(targetId, player.balanceFundedKobo || player.coveredFundedKobo || 0);
     audit(room, 'refund-to-balance', { playerId: player.id, reference, why, balanceKobo: entry ? entry.balanceAfterKobo : null });
     return entry;
   }
@@ -1232,7 +1309,7 @@ function returnStrandedReservation(accountId, roomCode, why, name, email) {
   for (const e of acct.ledger) {
     if (e.kind !== 'stake' || e.roomCode !== roomCode || !(e.deltaKobo < 0)) continue;
     const reference = String(e.id || '').replace(/^stake:/, '');
-    if (!reference.startsWith('bal_')) continue;
+    if (!reference.startsWith('bal_') && !reference.startsWith('cover_')) continue;
     const settled = acct.ledger.some((x) =>
       x.id === 'refund:' + reference || x.id === 'consumed:' + reference);
     if (settled) continue;
@@ -1244,8 +1321,10 @@ function returnStrandedReservation(accountId, roomCode, why, name, email) {
       gameKey: e.gameKey || null,
       name: name || acct.name,
       email: email || acct.email || null,
+      fundedPartKobo: e.fundedPartKobo || 0,
       why
     });
+    if (returned) adjustFunded(accountId, e.fundedPartKobo || 0);
   }
   return returned;
 }
@@ -1335,6 +1414,29 @@ function settlePayment(rec, outcome, via) {
   broadcast(room);
   return { ok: true, paid: true };
 }
+function settleFund(rec, outcome, via) {
+  if (rec.status === 'paid') return { ok: true, duplicate: true };
+  if (outcome.status !== 'success') {
+    const terminal = ['failed', 'abandoned', 'reversed'].includes(String(outcome.status || ''));
+    if (!terminal) { payments.touch(rec.reference); return { ok: false, error: 'pending', status: outcome.status }; }
+    payments.update(rec.reference, { status: 'failed' }, { kind: 'rejected', via, status: outcome.status });
+    return { ok: false, error: 'rejected', status: 'failed' };
+  }
+  const amountOk = Number(outcome.amountKobo) === Number(rec.amountKobo) && String(outcome.currency || 'NGN').toUpperCase() === 'NGN';
+  if (!amountOk || !rec.accountId || String(rec.accountId).startsWith('g_')) {
+    payments.update(rec.reference, { status: 'paid', seat: 'refund-due' }, { kind: 'settled-refund', via });
+    payouts.fromLedger({ kind: 'refund-due', roomCode: 'WALLET', gameKey: 'fund-refund-' + rec.reference, playerId: 1,
+      name: namesStore.doc.names[rec.accountId] || 'Player', accountId: rec.accountId, email: rec.email,
+      amountKobo: rec.amountKobo, reference: rec.reference, testMode: payMode === 'test', why: 'Funded money refund: amount did not match' });
+    return { ok: true, refundQueued: true };
+  }
+  const existed = (balanceAccount(rec.accountId).ledger || []).some((e) => e.id === 'fund:' + rec.reference);
+  const entry = ledgerMove(rec.accountId, { id: 'fund:' + rec.reference, kind: 'fund', deltaKobo: rec.amountKobo,
+    roomCode: 'WALLET', email: rec.email, why: 'Wallet top-up' });
+  if (entry && !existed) adjustFunded(rec.accountId, rec.amountKobo);
+  payments.update(rec.reference, { status: 'paid', seat: 'held' }, { kind: 'settled', via });
+  return { ok: true, paid: true, balanceKobo: balanceOf(rec.accountId) };
+}
 async function confirmReference(reference, via) {
   const rec = payments.get(reference);
   if (!rec) return { ok: false, error: 'unknown' };
@@ -1343,7 +1445,7 @@ async function confirmReference(reference, via) {
   payments.touch(reference);
   const v = await paystack.verify(reference);
   if (!v.ok) return { ok: false, error: 'verify' };
-  return settlePayment(rec, v, via);
+  return rec.purpose === 'fund' ? settleFund(rec, v, via) : settlePayment(rec, v, via);
 }
 // The player chooses how to pay a stake: winnings, winnings plus the
 // rest by card, or the full stake by card. Nothing is debited until
@@ -1366,6 +1468,7 @@ function reserveBalanceStake(room, player) {
   const amountKobo = Math.min(balanceOf(player.id), stakeKobo(room));
   if (!(amountKobo > 0)) return null;
   const reference = 'bal_' + crypto.randomBytes(8).toString('hex');
+  const fundedPart = spendFundedFirst(player.id, amountKobo);
   const entry = ledgerMove(player.id, {
     id: 'stake:' + reference,
     kind: 'stake',
@@ -1374,9 +1477,12 @@ function reserveBalanceStake(room, player) {
     gameKey: room.gameKey,
     name: player.name,
     email: player.email || null,
+    fundedPartKobo: fundedPart,
     why: 'Stake for table ' + room.code
   });
   if (!entry) return null;
+  adjustFunded(player.id, -fundedPart);
+  player.balanceFundedKobo = fundedPart;
   player.balanceStakeKobo = amountKobo;
   player.balanceStakeRef = reference;
   const restKobo = stakeKobo(room) - amountKobo;
@@ -1662,7 +1768,7 @@ function rematch(room, playerId) {
   room.stakeTestMode = false;
   room.createdAt = Date.now();
   room.gameKey = room.code + '-' + crypto.randomBytes(4).toString('hex');
-  for (const p of room.players) { p.paid = false; p.paymentRef = null; p.paidFromBalance = false; p.balanceStakeKobo = 0; p.balanceStakeRef = null; p.cardPaidKobo = null; p.afkBot = false; p.timeoutCount = 0; }
+  for (const p of room.players) { p.paid = false; p.paymentRef = null; p.paidFromBalance = false; p.balanceStakeKobo = 0; p.balanceStakeRef = null; p.balanceFundedKobo = 0; p.coveredBy = null; p.coveredRef = null; p.coveredFundedKobo = 0; p.cardPaidKobo = null; p.afkBot = false; p.timeoutCount = 0; }
   audit(room, 'rematch', { hostId: playerId });
   announce(room, 'rematch', 'Rematch table is open. ' + (room.stakeNaira > 0 ? 'Pay the stake to play again.' : 'The host can start when ready.'), null);
   persistRooms();
@@ -1704,7 +1810,7 @@ function reconcileBalances() {
           changed = true;
         }
       }
-      if (entry.kind === 'stake' && entry.id.startsWith('stake:bal_')) {
+      if (entry.kind === 'stake' && (entry.id.startsWith('stake:bal_') || entry.id.startsWith('stake:cover_'))) {
         const reference = entry.id.slice(6);
         if ((acct.ledger || []).some((e) => e.id === 'consumed:' + reference)) continue;
         const room = entry.roomCode ? rooms.get(entry.roomCode) : null;
@@ -1712,11 +1818,12 @@ function reconcileBalances() {
         const seated = !!(seat && (seat.balanceStakeRef === reference || (seat.paid && seat.paymentRef === reference)));
         const consumed = !!(room && (room.status === 'playing' || room.status === 'finished') && seat && seat.paid);
         if (!seated && !consumed) {
-          ledgerMove(acct.accountId, {
+          const back = ledgerMove(acct.accountId, {
             id: 'refund:' + reference, kind: 'refund', deltaKobo: -entry.deltaKobo,
-            roomCode: entry.roomCode, gameKey: entry.gameKey,
+            roomCode: entry.roomCode, gameKey: entry.gameKey, fundedPartKobo: entry.fundedPartKobo || 0,
             why: 'Stake refunded: the seat never landed'
           });
+          if (back) adjustFunded(acct.accountId, entry.fundedPartKobo || 0);
         }
       }
     }
@@ -2075,6 +2182,14 @@ const server = http.createServer((req, res) => {
         json(res, 200, { ok: true, reference, reserved, room: roomView(room, acct.accountId) });
         return;
       }
+      if (body.action === 'fund-settle') {
+        const rec = payments.get(String(body.reference || ''));
+        if (!rec) { json(res, 404, { ok: false }); return; }
+        const out = await withBalanceLock(() => settleFund(rec, { status: body.status || 'success',
+          amountKobo: body.amountKobo == null ? rec.amountKobo : body.amountKobo, currency: 'NGN' }, 'test-hook'));
+        json(res, 200, { ok: true, out, balance: balanceView(acct.accountId) });
+        return;
+      }
       if (body.action === 'settle') {
         const rec = payments.get(String(body.reference || ''));
         if (!rec) { json(res, 404, { ok: false }); return; }
@@ -2139,7 +2254,7 @@ const server = http.createServer((req, res) => {
             const v = await paystack.verify(reference);
             if (v.ok) outcome = { status: v.status, amountKobo: v.amountKobo, currency: v.currency };
           }
-          settlePayment(rec, outcome, 'webhook');
+          if (rec.purpose === 'fund') settleFund(rec, outcome, 'webhook'); else settlePayment(rec, outcome, 'webhook');
         }
       } else if (/^(transfer|refund)\./.test(event)) {
         payouts.onWebhook(event, body.data || {});
@@ -2247,6 +2362,226 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  if (pathname === '/api/wallet/fund' && req.method === 'POST') {
+    guard(async () => {
+      const acct = accountOf(req);
+      if (!acct) { json(res, 401, { ok: false, error: 'auth', message: 'Sign in to fund your wallet.' }); return; }
+      let body; try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, message: 'That request was not valid.' }); return; }
+      const amountKobo = validWholeNaira(body.amountNaira, FUND_MIN_KOBO, FUND_MAX_KOBO);
+      if (!amountKobo) { json(res, 400, { ok: false, error: 'amount', message: 'Enter a whole amount from ₦100 to ₦50,000.' }); return; }
+      if (payMode === 'off') { json(res, 503, { ok: false, error: 'off', message: 'Top-ups are not available right now.' }); return; }
+      if (!allow('fund:' + acct.accountId, 10, 60 * 60 * 1000) || !allow('fund-ip:' + clientIp(req), 30, 60 * 60 * 1000)) {
+        json(res, 429, { ok: false, error: 'rate', message: 'Too many top-up attempts. Wait a bit.' }); return;
+      }
+      const existing = payments.findPending('WALLET', acct.accountId);
+      if (existing && existing.purpose === 'fund' && existing.authorizationUrl && Date.now() - existing.createdAt < 20 * 60 * 1000) {
+        json(res, 200, { ok: true, reference: existing.reference, authorizationUrl: existing.authorizationUrl, amountKobo: existing.amountKobo }); return;
+      }
+      const reference = 'whotfund' + Date.now().toString(36) + crypto.randomBytes(6).toString('hex');
+      if (payMode === 'test') {
+        payments.create({ reference, roomCode: 'WALLET', accountId: acct.accountId, email: acct.email, amountKobo, via: 'test' });
+        payments.update(reference, { purpose: 'fund' });
+        json(res, 200, { ok: true, reference, testMode: true, status: 'pending', amountKobo }); return;
+      }
+      const init = await paystack.initialize({ email: acct.email, amountKobo, reference,
+        callbackUrl: PUBLIC_URL + '/?fund=1', metadata: { product: 'whot', purpose: 'fund', accountId: acct.accountId } });
+      if (!init.ok) { json(res, 502, { ok: false, error: 'paystack', message: 'Payment could not start. Try again.' }); return; }
+      payments.create({ reference, roomCode: 'WALLET', accountId: acct.accountId, email: acct.email, amountKobo, authorizationUrl: init.authorizationUrl });
+      payments.update(reference, { purpose: 'fund' });
+      json(res, 200, { ok: true, reference, authorizationUrl: init.authorizationUrl, amountKobo });
+    });
+    return;
+  }
+  if (pathname === '/api/wallet/fund/status' && req.method === 'GET') {
+    guard(async () => {
+      const acct = accountOf(req);
+      const rec = payments.get(url.searchParams.get('reference') || '');
+      if (!acct || !rec || rec.purpose !== 'fund' || rec.accountId !== acct.accountId) { json(res, 404, { ok: false, error: 'unknown', message: 'That payment is not one of ours.' }); return; }
+      if (rec.status === 'pending') await confirmReference(rec.reference, 'verify');
+      const fresh = payments.get(rec.reference);
+      const view = balanceView(acct.accountId);
+      json(res, 200, { ok: true, reference: rec.reference, status: fresh.status === 'paid' ? 'paid' : fresh.status === 'failed' ? 'failed' : 'pending',
+        amountKobo: rec.amountKobo, balanceKobo: view.balanceKobo, fundedKobo: view.fundedKobo, withdrawableKobo: view.withdrawableKobo });
+    });
+    return;
+  }
+  if (pathname === '/api/wallet/history' && req.method === 'GET') {
+    const acct = accountOf(req);
+    if (!acct) { json(res, 401, { ok: false, error: 'auth', message: 'Sign in first.' }); return; }
+    const view = balanceView(acct.accountId);
+    const a = balanceAccount(acct.accountId);
+    const pendingFunds = payments.list().filter((r) => r.purpose === 'fund' && r.accountId === acct.accountId && r.status === 'pending')
+      .map((r) => ({ reference: r.reference, amountKobo: r.amountKobo, status: 'pending', at: r.createdAt }));
+    json(res, 200, { ok: true, balanceKobo: view.balanceKobo, fundedKobo: view.fundedKobo, withdrawableKobo: view.withdrawableKobo,
+      history: (a.ledger || []).filter((e) => e.deltaKobo !== 0).slice(-50).reverse(), pendingFunds, withdrawals: view.withdrawals });
+    return;
+  }
+  if (pathname === '/api/wallet/fund-refund' && req.method === 'POST') {
+    guard(async () => {
+      const acct = accountOf(req);
+      if (!acct) { json(res, 401, { ok: false, error: 'auth', message: 'Sign in first.' }); return; }
+      if (!allow('fundrefund:' + acct.accountId, 3, 24 * 60 * 60 * 1000)) { json(res, 429, { ok: false, message: 'Too many refund requests. Wait a bit.' }); return; }
+      const out = await withBalanceLock(() => {
+        const view = balanceView(acct.accountId);
+        if (!view.bank) return { status: 409, body: { ok: false, error: 'bank', message: 'Add your bank first, then refund.' } };
+        const amountKobo = fundedOf(acct.accountId);
+        if (!(amountKobo > 0)) return { status: 400, body: { ok: false, error: 'amount', message: 'No funded money is left to refund.' } };
+        const refundId = 'fr_' + crypto.randomBytes(8).toString('hex');
+        const entry = ledgerMove(acct.accountId, { id: 'fund-refund:' + refundId, kind: 'fund-refund', deltaKobo: -amountKobo,
+          roomCode: 'WALLET', email: acct.email, why: 'Refund of unused funded money' });
+        if (!entry) return { status: 400, body: { ok: false, message: 'Refund could not go through.' } };
+        adjustFunded(acct.accountId, -amountKobo);
+        const row = payouts.fromLedger({ kind: 'refund-due', roomCode: 'WALLET', gameKey: 'fund-refund-' + refundId, playerId: 1,
+          name: namesStore.doc.names[acct.accountId] || 'Player', accountId: acct.accountId, email: acct.email,
+          amountKobo, testMode: payMode === 'test', why: 'Funded money refund' });
+        balancesStore.doc.withdrawals[refundId] = { id: refundId, accountId: acct.accountId, amountKobo,
+          payoutId: row ? row.id : null, status: 'queued', at: Date.now(), fundedRestoreKobo: amountKobo };
+        balancesStore.save();
+        sendHouseMail('Whot: funded money refund queued · ' + naira(amountKobo),
+          ['Refund of unused funded money: ' + naira(amountKobo), 'Open the Whot desk: ' + PUBLIC_URL + '/admin']).catch(() => {});
+        return { status: 200, body: { ok: true, amountKobo, balanceKobo: balanceOf(acct.accountId), message: 'Refund queued. We pay it to your bank soon.' } };
+      });
+      json(res, out.status, out.body);
+    });
+    return;
+  }
+  if (pathname === '/api/wallet/gift/recent' && req.method === 'GET') {
+    const acct = accountOf(req);
+    if (!acct) { json(res, 401, { ok: false, message: 'Sign in to send gifts.' }); return; }
+    const rivals = h2hForViewer(acct.accountId).rivals.filter((r) => !String(r.id).startsWith('g_')).slice(0, 10)
+      .map((r) => ({ accountId: r.id, name: namesStore.doc.names[r.id] || r.name }));
+    json(res, 200, { ok: true, rivals });
+    return;
+  }
+  if (pathname === '/api/wallet/gift/lookup' && req.method === 'POST') {
+    guard(async () => {
+      const acct = accountOf(req);
+      if (!acct) { json(res, 401, { ok: false, message: 'Sign in to send gifts.' }); return; }
+      if (!allow('giftlookup:' + acct.accountId, 30, 10 * 60 * 1000)) { json(res, 429, { ok: false, message: 'Too many lookups. Wait a bit.' }); return; }
+      let body; try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false }); return; }
+      if (body.accountId) {
+        const id = String(body.accountId);
+        if (String(id).startsWith('g_') || !namesStore.doc.names[id]) { json(res, 404, { ok: false, message: 'No player with that name.' }); return; }
+        json(res, 200, { ok: true, recipient: { accountId: id, name: namesStore.doc.names[id] } }); return;
+      }
+      const wanted = String(body.name || '').trim().toLowerCase();
+      const hits = Object.entries(namesStore.doc.names).filter(([, n]) => String(n).trim().toLowerCase() === wanted);
+      if (!hits.length) { json(res, 404, { ok: false, message: 'No player with that name.' }); return; }
+      if (hits.length > 1) { json(res, 409, { ok: false, message: 'More than one player uses that name. Pick them from your recent opponents.' }); return; }
+      json(res, 200, { ok: true, recipient: { accountId: hits[0][0], name: hits[0][1] } });
+    });
+    return;
+  }
+  if (pathname === '/api/wallet/gift' && req.method === 'POST') {
+    guard(async () => {
+      const acct = accountOf(req);
+      if (!acct) { json(res, 401, { ok: false, message: 'Sign in to send gifts.' }); return; }
+      let body; try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false }); return; }
+      const giftId = String(body.giftId || '');
+      const to = String(body.toAccountId || '');
+      const note = String(body.note || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 60);
+      const amountKobo = validWholeNaira(body.amountNaira, GIFT_MIN_KOBO, GIFT_MAX_KOBO);
+      const refuse = (status, message) => {
+        giftAuditPush({ kind: 'gift', refused: true, from: acct.accountId, to, amountKobo: amountKobo || 0, giftId, note, reason: message });
+        json(res, status, { ok: false, message });
+      };
+      if (!/^[A-Za-z0-9_-]{16,64}$/.test(giftId)) { refuse(400, 'That gift could not be sent. Try again.'); return; }
+      const prior = (balancesStore.doc.gifts || {})[acct.accountId + ':' + giftId];
+      if (prior) { json(res, 200, { ok: true, duplicate: true, amountKobo: prior.amountKobo, balanceKobo: balanceOf(acct.accountId) }); return; }
+      if (!amountKobo) { refuse(400, 'Enter a whole amount from ₦100 to ₦20,000.'); return; }
+      if (to === acct.accountId) { refuse(400, 'You cannot send a gift to yourself.'); return; }
+      if (!to || String(to).startsWith('g_') || !namesStore.doc.names[to]) { refuse(400, 'You can only send gifts to signed-in players.'); return; }
+      if (!allow('gift:' + acct.accountId, 10, 10 * 60 * 1000)) { refuse(429, 'Too many gifts. Wait a bit.'); return; }
+      const out = await withBalanceLock(() => {
+        const again = (balancesStore.doc.gifts || {})[acct.accountId + ':' + giftId];
+        if (again) return { status: 200, body: { ok: true, duplicate: true, amountKobo: again.amountKobo, balanceKobo: balanceOf(acct.accountId) } };
+        if (!giftEligible(acct.accountId)) return { status: 403, body: { ok: false, message: 'Gifts unlock after your account is a day old or after you finish one game.' } };
+        const totals = giftDayTotals(acct.accountId);
+        if (totals.sent + amountKobo > GIFT_SEND_DAY_KOBO) return { status: 400, body: { ok: false, message: 'You can send ' + naira(Math.max(0, GIFT_SEND_DAY_KOBO - totals.sent)) + ' more in gifts today.' } };
+        const recv = giftDayTotals(to);
+        if (recv.received + amountKobo > GIFT_RECV_DAY_KOBO) return { status: 400, body: { ok: false, message: (namesStore.doc.names[to] || 'That player') + ' cannot receive more gifts today.' } };
+        if (balanceOf(acct.accountId) < amountKobo) return { status: 400, body: { ok: false, message: 'Your wallet does not have enough for that gift.' } };
+        const fromName = namesStore.doc.names[acct.accountId] || 'A player';
+        const toName = namesStore.doc.names[to];
+        const fundedPart = spendFundedFirst(acct.accountId, amountKobo);
+        const debit = ledgerMove(acct.accountId, { id: 'gift-out:' + acct.accountId + ':' + giftId, kind: 'gift-sent',
+          deltaKobo: -amountKobo, roomCode: 'WALLET', email: acct.email, otherName: toName, note, fundedPartKobo: fundedPart, why: 'Gift to ' + toName });
+        if (!debit) return { status: 400, body: { ok: false, message: 'Your wallet does not have enough for that gift.' } };
+        adjustFunded(acct.accountId, -fundedPart);
+        const credit = ledgerMove(to, { id: 'gift-in:' + acct.accountId + ':' + giftId, kind: 'gift-received',
+          deltaKobo: amountKobo, roomCode: 'WALLET', otherName: fromName, note, why: fromName + ' sent you ' + naira(amountKobo) });
+        if (!credit) {
+          ledgerMove(acct.accountId, { id: 'gift-undo:' + acct.accountId + ':' + giftId, kind: 'refund', deltaKobo: amountKobo, roomCode: 'WALLET', why: 'Gift could not land, returned' });
+          adjustFunded(acct.accountId, fundedPart);
+          return { status: 400, body: { ok: false, message: 'That gift could not be sent.' } };
+        }
+        adjustFunded(to, amountKobo);
+        if (!balancesStore.doc.gifts) balancesStore.doc.gifts = {};
+        balancesStore.doc.gifts[acct.accountId + ':' + giftId] = { from: acct.accountId, to, amountKobo, note, at: Date.now() };
+        giftAuditPush({ kind: 'gift', from: acct.accountId, to, amountKobo, giftId, note });
+        balancesStore.save();
+        presenceSend(to, { type: 'gift', fromName, amountKobo, note });
+        return { status: 200, body: { ok: true, amountKobo, balanceKobo: balanceOf(acct.accountId), message: 'You sent ' + naira(amountKobo) + ' to ' + toName + '. Balance: ' + naira(balanceOf(acct.accountId)) + '.' } };
+      });
+      if (out.status !== 200) giftAuditPush({ kind: 'gift', refused: true, from: acct.accountId, to, amountKobo, giftId, note, reason: out.body.message });
+      json(res, out.status, out.body);
+    });
+    return;
+  }
+  const paySeatRoute = pathname.match(/^\/api\/rooms\/([A-Za-z0-9]+)\/pay-seat$/);
+  if (paySeatRoute && req.method === 'POST') {
+    guard(async () => {
+      const acct = accountOf(req);
+      if (!acct) { json(res, 401, { ok: false, message: 'Sign in to pay a seat.' }); return; }
+      let body; try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false }); return; }
+      const room = rooms.get(paySeatRoute[1].toUpperCase());
+      const payId = String(body.payId || '');
+      if (!room) { json(res, 404, { ok: false, message: 'No table with that code.' }); return; }
+      if (!/^[A-Za-z0-9_-]{16,64}$/.test(payId)) { json(res, 400, { ok: false, message: 'That payment could not be sent. Try again.' }); return; }
+      const out = await withBalanceLock(() => {
+        const payer = playerById(room, acct.accountId);
+        const target = playerById(room, String(body.playerId || ''));
+        const fail = (status, message) => {
+          giftAuditPush({ kind: 'cover', refused: true, from: acct.accountId, to: target ? target.id : String(body.playerId || ''), amountKobo: stakeKobo(room), giftId: payId, reason: message });
+          audit(room, 'seat-covered-refused', { from: acct.accountId, to: target && target.id, reason: message });
+          return { status, body: { ok: false, message } };
+        };
+        if (target && target.paid && target.coveredRef === 'cover_' + payId) return { status: 200, body: { ok: true, duplicate: true, room: roomView(room, acct.accountId) } };
+        if (!payer || payer.isBot) return fail(403, 'You are not seated at this table.');
+        if (room.stakeNaira <= 0 || room.status !== 'lobby') return fail(400, 'This table is not taking seat payments.');
+        if (!target || target.isBot || String(target.id).startsWith('g_') || target.id === acct.accountId) return fail(400, 'You can only pay for a signed-in player at this table.');
+        if (target.paid) return fail(409, target.name + ' has already paid their seat.');
+        const pending = payments.findPending(room.code, target.id);
+        if (pending || (target.balanceStakeRef && target.balanceStakeKobo > 0)) return fail(409, target.name + ' is already paying their seat.');
+        if (!giftEligible(acct.accountId)) return fail(403, 'Gifts unlock after your account is a day old or after you finish one game.');
+        const amountKobo = stakeKobo(room);
+        const totals = giftDayTotals(acct.accountId);
+        if (totals.sent + amountKobo > GIFT_SEND_DAY_KOBO) return fail(400, 'You can send ' + naira(Math.max(0, GIFT_SEND_DAY_KOBO - totals.sent)) + ' more in gifts today.');
+        if (giftDayTotals(target.id).received + amountKobo > GIFT_RECV_DAY_KOBO) return fail(400, target.name + ' cannot receive more gifts today.');
+        if (balanceOf(acct.accountId) < amountKobo) return fail(400, 'Your wallet has ' + naira(balanceOf(acct.accountId)) + '. You need ' + naira(amountKobo) + ' to pay this seat.');
+        const fundedPart = spendFundedFirst(acct.accountId, amountKobo);
+        const entry = ledgerMove(acct.accountId, { id: 'stake:cover_' + payId, kind: 'stake', deltaKobo: -amountKobo,
+          roomCode: room.code, gameKey: room.gameKey, email: acct.email, otherName: target.name, fundedPartKobo: fundedPart,
+          why: 'Paid ' + target.name + "'s seat at table " + room.code });
+        if (!entry) return fail(400, 'Your wallet does not have enough for that seat.');
+        adjustFunded(acct.accountId, -fundedPart);
+        target.paid = true; target.paidFromBalance = true; target.paymentRef = 'cover_' + payId;
+        target.balanceStakeKobo = amountKobo; target.balanceStakeRef = 'cover_' + payId;
+        target.balanceFundedKobo = fundedPart; target.coveredBy = acct.accountId;
+        target.coveredRef = 'cover_' + payId; target.coveredFundedKobo = fundedPart;
+        room.rulesLocked = true;
+        if (paidHumans(room).length === 1) room.stakeTestMode = payMode === 'test';
+        giftAuditPush({ kind: 'cover', from: acct.accountId, to: target.id, amountKobo, giftId: payId });
+        audit(room, 'seat-covered', { from: acct.accountId, to: target.id, amountKobo });
+        announce(room, 'paid', (namesStore.doc.names[acct.accountId] || payer.name) + ' paid ' + target.name + "'s seat.", target.id);
+        persistRooms(); maybeAutoStart(room); broadcast(room);
+        return { status: 200, body: { ok: true, balanceKobo: balanceOf(acct.accountId), room: roomView(room, acct.accountId),
+          message: 'You paid ' + target.name + "'s seat." } };
+      });
+      json(res, out.status, out.body);
+    });
+    return;
+  }
   if (pathname === '/api/balance' && req.method === 'GET') {
     const acct = accountOf(req);
     if (!acct) { json(res, 401, { ok: false, error: 'auth', message: 'Sign in first.' }); return; }
@@ -2266,15 +2601,15 @@ const server = http.createServer((req, res) => {
           return { status: 409, body: { ok: false, error: 'bank', message: 'Add your bank first, then withdraw. Your money stays in your balance.' } };
         }
         const full = body.amountNaira == null || body.amountNaira === '';
-        const amountKobo = full ? view.balanceKobo : Math.round(Number(body.amountNaira) * 100);
+        const amountKobo = full ? view.withdrawableKobo : Math.round(Number(body.amountNaira) * 100);
         if (!Number.isFinite(amountKobo) || amountKobo <= 0) {
           return { status: 400, body: { ok: false, error: 'amount', message: 'Enter an amount to withdraw.' } };
         }
         if (!full && amountKobo < 10000) {
           return { status: 400, body: { ok: false, error: 'amount', message: 'The smallest withdrawal is ₦100, or withdraw your full balance.' } };
         }
-        if (amountKobo > view.balanceKobo) {
-          return { status: 400, body: { ok: false, error: 'amount', message: 'That is more than your balance of ' + naira(view.balanceKobo) + '.' } };
+        if (amountKobo > view.withdrawableKobo) {
+          return { status: 400, body: { ok: false, error: 'amount', message: 'You can withdraw ' + naira(view.withdrawableKobo) + '. Money you added with Fund account is for playing, and unused funded money can be refunded.' } };
         }
         const withdrawalId = 'wd_' + crypto.randomBytes(8).toString('hex');
         const entry = ledgerMove(acct.accountId, {
@@ -2455,7 +2790,7 @@ const server = http.createServer((req, res) => {
       } : null;
       return {
         id: p.id, kind: p.kind, roomCode: p.roomCode, amountKobo: p.amountKobo,
-        status: p.status, name: p.name, email: p.email || null, note: p.note || null,
+        status: p.status, name: p.name, why: p.why || null, email: p.email || null, note: p.note || null,
         testMode: !!p.testMode, bank, createdAt: p.createdAt, updatedAt: p.updatedAt
       };
     });
@@ -2501,6 +2836,7 @@ const server = http.createServer((req, res) => {
       payoutMode: view.mode,
       payMode,
       balances: balanceRows,
+      giftAudit: (balancesStore.doc.giftAudit || []).slice(-500).reverse(),
       payouts: payoutRows,
       rooms: [...rooms.values()].sort((a, b) => b.createdAt - a.createdAt).slice(0, 50).map((r) => ({
         code: r.code, status: r.status, stakeNaira: r.stakeNaira, rules: r.rules, rulesLocked: !!r.rulesLocked,
@@ -2620,6 +2956,7 @@ const server = http.createServer((req, res) => {
           gameKey: 'withdraw-' + withdrawal.id,
           why: 'Withdrawal rejected by the house, credited back'
         });
+        if (withdrawal.fundedRestoreKobo) adjustFunded(withdrawal.accountId, withdrawal.fundedRestoreKobo);
         balancesStore.save();
         return { status: 200, body: {
           ok: true, status: 'rejected',
