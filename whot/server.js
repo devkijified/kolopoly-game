@@ -30,6 +30,7 @@ const HOUSE = clampPercent(process.env.WHOT_HOUSE_PERCENT == null || process.env
 const ADMIN_EMAIL = cleanEmail(process.env.WHOT_ADMIN_EMAIL) || 'kijified@gmail.com';
 const TURN_MS = Math.max(3, Number(process.env.WHOT_TURN_SECONDS) || 30) * 1000;
 const RECONNECT_MS = Math.max(5, Number(process.env.WHOT_RECONNECT_SECONDS) || 120) * 1000;
+const READY_FRESH_MS = Math.max(5, Number(process.env.WHOT_READY_FRESH_SECONDS) || 90) * 1000;
 const BOT_DELAY_FIXED = process.env.WHOT_BOT_DELAY_MS != null && process.env.WHOT_BOT_DELAY_MS !== '';
 const BOT_DELAY_MS = Math.max(50, Number(process.env.WHOT_BOT_DELAY_MS) || 900);
 const TEST = process.env.KP_TEST === '1';
@@ -812,6 +813,7 @@ function roomView(room, viewerId) {
       isBot: !!p.isBot,
       paid: !!p.paid,
       connected: !!p.connected,
+      ready: isReadyNow(p),
       afkBot: !!p.afkBot,
       cardCount: room.game && room.game.hands[p.id] ? room.game.hands[p.id].length : 0,
       lastCard: !!(room.game && room.game.hands[p.id] && room.game.hands[p.id].length === 1 && room.status === 'playing'),
@@ -851,6 +853,7 @@ function roomView(room, viewerId) {
     serverNow: Date.now(),
     winnerId: room.winnerId || null,
     winnerName: winner ? winner.name : null,
+    voidReason: room.voidReason || null,
     gameKey: room.gameKey,
     payoutStatus,
     bank,
@@ -1166,11 +1169,14 @@ function startGame(room) {
   room.fairDeckOrder = dealt;
   room.fairCommit = crypto.createHash('sha256').update(room.fairSeed + ':' + dealt.join(',')).digest('hex');
   room.status = 'playing';
+  room.startedAt = Date.now();
+  room.voidReason = null;
+  room.readyAlertedKey = null;
   room.winnerId = null;
   room.prizeKobo = null;
   room.pausedFor = null;
   room.pauseUntil = null;
-  for (const p of room.players) { p.timeoutCount = 0; p.afkBot = false; }
+  for (const p of room.players) { p.timeoutCount = 0; p.afkBot = false; p.acted = false; }
   for (const p of room.players) {
     if (p.paidFromBalance && (p.balanceStakeRef || p.paymentRef)) {
       ledgerMove(p.id, {
@@ -1184,6 +1190,9 @@ function startGame(room) {
   pushFeed(room, 'start', 'Cards dealt. ' + (first ? first.name : 'First player') + ' starts.', first ? first.id : null);
   pushFeed(room, 'fairness', 'Fair shuffle locked. Code ' + room.fairCommit.slice(0, 12), null);
   announce(room, 'start', 'The game has started. Good luck.', null, { noFeed: true });
+  if (room.stakeNaira > 0) {
+    notifyStakedAlert(room, room.players.filter((p) => !p.isBot), 'started');
+  }
   setTurnClock(room);
   persistRooms();
   broadcast(room);
@@ -1505,6 +1514,8 @@ function settlePayment(rec, outcome, via) {
   player.paymentRef = rec.reference;
   player.cardPaidKobo = Number(rec.amountKobo) || 0;
   player.paidFromBalance = (player.balanceStakeKobo || 0) > 0;
+  player.ready = !!player.connected;
+  player.readyAt = player.ready ? Date.now() : 0;
   room.rulesLocked = true;
   if (paidHumans(room).length === 1) room.stakeTestMode = payMode === 'test';
   audit(room, 'payment', { reference: rec.reference, playerId: player.id, via, amountKobo: rec.amountKobo, balanceKobo: player.balanceStakeKobo || 0 });
@@ -1594,6 +1605,8 @@ function reserveBalanceStake(room, player) {
     player.paid = true;
     player.paidFromBalance = true;
     player.paymentRef = reference;
+    player.ready = !!player.connected;
+    player.readyAt = player.ready ? Date.now() : 0;
     if (paidHumans(room).length === 1) room.stakeTestMode = payMode === 'test';
     announce(room, 'paid', player.name + ' has paid the stake from winnings.', player.id);
   }
@@ -1738,7 +1751,7 @@ function createRoom(who, body) {
     stakeNaira,
     rules: engine.normalizeRules(body.rules || {}),
     rulesLocked: false,
-    players: [{ id: who.id, name: who.name, email: who.email || null, isBot: false, paid: false, connected: false, afkBot: false, timeoutCount: 0, joinedAt: Date.now() }],
+    players: [{ id: who.id, name: who.name, email: who.email || null, isBot: false, paid: false, connected: false, ready: false, readyAt: 0, acted: false, afkBot: false, timeoutCount: 0, joinedAt: Date.now() }],
     game: null,
     gameKey: null,
     winnerId: null,
@@ -1779,7 +1792,7 @@ function joinRoom(room, who) {
   if (room.stakeNaira > 0 && !who.account) {
     return { status: 401, body: { ok: false, error: 'auth', message: 'Sign in with your email to join a staked table.' } };
   }
-  const seat = { id: who.id, name: who.name, email: who.email || null, isBot: false, paid: false, connected: false, afkBot: false, timeoutCount: 0, joinedAt: Date.now() };
+  const seat = { id: who.id, name: who.name, email: who.email || null, isBot: false, paid: false, connected: false, ready: false, readyAt: 0, acted: false, afkBot: false, timeoutCount: 0, joinedAt: Date.now() };
   room.players.push(seat);
   audit(room, 'joined', { playerId: who.id });
   persistRooms();
@@ -1827,11 +1840,95 @@ function leaveRoom(room, playerId, explicit) {
   }
   return { ok: true };
 }
+function isReadyNow(p, now) {
+  if (!p || p.isBot) return true;
+  if (!p.paid || !p.connected || !p.ready) return false;
+  if (p.readyAt && (now || Date.now()) - p.readyAt > READY_FRESH_MS) return false;
+  return true;
+}
+function notifyStakedAlert(room, targets, kind) {
+  const now = Date.now();
+  const list = (targets || []).filter((p) => p && !p.isBot);
+  if (!list.length) return;
+  if (kind === 'started') {
+    for (const p of list) {
+      presenceSend(p.id, {
+        type: 'staked_started',
+        code: room.code,
+        stakeNaira: room.stakeNaira,
+        message: 'Table ' + room.code + ' (' + naira(stakeKobo(room)) + ') has started. Your cards are dealt.'
+      });
+    }
+    return;
+  }
+  const names = list.map((p) => p.name).join(', ');
+  const alertKey = room.gameKey + ':' + list.map((p) => p.id).sort().join(',');
+  if (room.readyAlertedKey !== alertKey) {
+    room.readyAlertedKey = alertKey;
+    announce(room, 'ready-check', 'Everyone has paid. Waiting for ' + names + ' to be at the table and tap Ready.', null);
+  }
+  for (const p of list) {
+    if (p.readyNotifiedAt && now - p.readyNotifiedAt < 2 * 60 * 1000) continue;
+    p.readyNotifiedAt = now;
+    presenceSend(p.id, {
+      type: 'staked_ready',
+      code: room.code,
+      stakeNaira: room.stakeNaira,
+      message: 'Everyone has paid on table ' + room.code + '. Open the table and tap Ready to start.'
+    });
+    if (p.email) {
+      sendMailTo(
+        p.email,
+        'Whot: Everyone has paid · Table ' + room.code,
+        [
+          'Everyone has paid the ' + naira(stakeKobo(room)) + ' stake on table ' + room.code + '.',
+          'The match will not start without you. Open the table and tap "I\'m ready" when you are back:',
+          PUBLIC_URL + '/r/' + room.code
+        ]
+      ).catch(() => {});
+    }
+  }
+}
+function voidStakedRoom(room, reasonText, auditWhy, actorId) {
+  if (!room || room.status !== 'playing' || !room.game || room.game.finished) return;
+  room.status = 'cancelled';
+  room.voidReason = reasonText;
+  room.game.finished = true;
+  room.game.finishReason = 'voided';
+  room.game.winnerId = null;
+  room.winnerId = null;
+  room.prizeKobo = 0;
+  room.turnDeadline = null;
+  room.pauseVote = null;
+  room.pausedFor = null;
+  room.pauseKind = null;
+  room.pauseUntil = null;
+  for (const p of room.players) {
+    if (p.isBot) continue;
+    if (p.paid && p.paymentRef) queueRefund(room, p, p.paymentRef, reasonText);
+    else releaseBalanceStake(room, p, reasonText);
+  }
+  audit(room, 'voided', { why: auditWhy, playerId: actorId || null });
+  announce(room, 'voided', reasonText, actorId || null);
+  persistRooms();
+  broadcast(room);
+}
 function maybeAutoStart(room) {
   if (room.status !== 'lobby' || room.stakeNaira <= 0) return;
   if (room.players.length < 2 || room.players.length < room.maxPlayers) return;
   if (room.players.some((p) => p.isBot || !p.paid)) return;
-  announce(room, 'starting', 'Everyone has paid. Game starting now.', null);
+  const now = Date.now();
+  const notReady = room.players.filter((p) => !isReadyNow(p, now));
+  if (notReady.length) {
+    let changed = false;
+    for (const p of notReady) {
+      if (p.ready && !isReadyNow(p, now)) { p.ready = false; p.readyAt = 0; changed = true; }
+    }
+    notifyStakedAlert(room, notReady, 'ready');
+    if (changed) { persistRooms(); broadcast(room); }
+    return;
+  }
+  announce(room, 'starting', 'Everyone is paid and ready. Game starting now.', null);
   startGame(room);
 }
 function tryStart(room, playerId) {
@@ -1843,7 +1940,21 @@ function tryStart(room, playerId) {
     const unpaid = room.players.filter((p) => !p.paid);
     if (unpaid.length) return { ok: false, message: 'Waiting for payment from: ' + unpaid.map((p) => p.name).join(', ') + '.' };
     const away = room.players.filter((p) => !p.connected);
-    if (away.length) return { ok: false, message: 'Waiting for: ' + away.map((p) => p.name).join(', ') + ' to reconnect.' };
+    if (away.length) {
+      notifyStakedAlert(room, away, 'ready');
+      return { ok: false, message: 'Waiting for: ' + away.map((p) => p.name).join(', ') + ' to reconnect and confirm Ready.' };
+    }
+    const host = playerById(room, playerId);
+    if (host && host.connected && host.paid) { host.ready = true; host.readyAt = Date.now(); }
+    const now = Date.now();
+    const notReady = room.players.filter((p) => !isReadyNow(p, now));
+    if (notReady.length) {
+      for (const p of notReady) { if (p.ready && !isReadyNow(p, now)) { p.ready = false; p.readyAt = 0; } }
+      notifyStakedAlert(room, notReady, 'ready');
+      persistRooms();
+      broadcast(room);
+      return { ok: false, message: 'Waiting for: ' + notReady.map((p) => p.name).join(', ') + ' to confirm Ready.' };
+    }
   }
   startGame(room);
   return { ok: true };
@@ -1878,7 +1989,10 @@ function rematch(room, playerId) {
   room.stakeTestMode = false;
   room.createdAt = Date.now();
   room.gameKey = room.code + '-' + crypto.randomBytes(4).toString('hex');
-  for (const p of room.players) { p.paid = false; p.paymentRef = null; p.paidFromBalance = false; p.balanceStakeKobo = 0; p.balanceStakeRef = null; p.balanceFundedKobo = 0; p.coveredBy = null; p.coveredRef = null; p.coveredFundedKobo = 0; p.cardPaidKobo = null; p.afkBot = false; p.timeoutCount = 0; }
+  room.readyAlertedKey = null;
+  room.startedAt = null;
+  room.voidReason = null;
+  for (const p of room.players) { p.paid = false; p.paymentRef = null; p.paidFromBalance = false; p.balanceStakeKobo = 0; p.balanceStakeRef = null; p.balanceFundedKobo = 0; p.coveredBy = null; p.coveredRef = null; p.coveredFundedKobo = 0; p.cardPaidKobo = null; p.ready = false; p.readyAt = 0; p.readyNotifiedAt = 0; p.acted = false; p.afkBot = false; p.timeoutCount = 0; }
   audit(room, 'rematch', { hostId: playerId });
   announce(room, 'rematch', 'Rematch table is open. ' + (room.stakeNaira > 0 ? 'Pay the stake to play again.' : 'The host can start when ready.'), null);
   persistRooms();
@@ -2677,6 +2791,7 @@ const server = http.createServer((req, res) => {
         if (!entry) return fail(400, 'Your wallet does not have enough for that seat.');
         adjustFunded(acct.accountId, -fundedPart);
         target.paid = true; target.paidFromBalance = true; target.paymentRef = 'cover_' + payId;
+        target.ready = false; target.readyAt = 0;
         target.balanceStakeKobo = amountKobo; target.balanceStakeRef = 'cover_' + payId;
         target.balanceFundedKobo = fundedPart; target.coveredBy = acct.accountId;
         target.coveredRef = 'cover_' + payId; target.coveredFundedKobo = fundedPart;
@@ -3371,6 +3486,22 @@ wss.on('connection', (ws) => {
         for (const peer of (sockets.get(room.code) || [])) { try { peer.ws.send(out); } catch (e) {} }
         break;
       }
+      case 'ready': {
+        if (room.status !== 'lobby') { fail('This match has already started.'); break; }
+        if (room.stakeNaira <= 0) break;
+        const player = playerById(room, playerId);
+        if (!player || player.isBot) break;
+        if (!player.paid) { fail('Pay your stake first.'); break; }
+        const wantReady = msg.ready !== false;
+        player.ready = wantReady;
+        player.readyAt = wantReady ? Date.now() : 0;
+        audit(room, 'ready', { playerId, ready: wantReady });
+        if (wantReady) announce(room, 'ready', player.name + ' is ready.', playerId);
+        persistRooms();
+        broadcast(room);
+        if (wantReady) maybeAutoStart(room);
+        break;
+      }
       case 'start': {
         const out = tryStart(room, playerId);
         if (!out.ok) fail(out.message);
@@ -3408,6 +3539,7 @@ wss.on('connection', (ws) => {
         if (player && player.afkBot) player.afkBot = false;
         const out = doPlay(room, playerId, String(msg.cardId || ''), msg.calledShape ? String(msg.calledShape) : null);
         if (!out.ok) fail(out.message || 'That card cannot be played now.');
+        else if (player) player.acted = true;
         break;
       }
       case 'draw': {
@@ -3418,6 +3550,7 @@ wss.on('connection', (ws) => {
         if (player && player.afkBot) player.afkBot = false;
         const out = doDraw(room, playerId);
         if (!out.ok) fail(out.message || 'You cannot pick from the Market now.');
+        else if (player) player.acted = true;
         break;
       }
       case 'pause_request': {
@@ -3536,6 +3669,7 @@ wss.on('connection', (ws) => {
     if (!player || player.isBot) return;
     player.connected = false;
     player.disconnectedAt = Date.now();
+    if (room.status === 'lobby') { player.ready = false; player.readyAt = 0; }
     audit(room, 'disconnected', { playerId: rec.playerId, status: room.status });
     if (room.status === 'playing' && !room.pausedFor && room.game) {
       const isCurrent = engine.currentPlayerId(room.game) === rec.playerId;
@@ -3595,7 +3729,12 @@ function tickRoom(room) {
       const gone = room.pausedFor;
       room.pausedFor = null;
       room.pauseUntil = null;
-      announce(room, 'forfeit', ((playerById(room, gone) || {}).name || 'A player') + ' did not reconnect in time.', gone);
+      const goneName = ((playerById(room, gone) || {}).name || 'A player');
+      if (room.stakeNaira > 0 && room.game && (room.game.turnCount || 0) === 0) {
+        voidStakedRoom(room, 'Match voided: ' + goneName + ' was absent at the start. All stakes have been refunded.', 'absent-at-start', gone);
+        return;
+      }
+      announce(room, 'forfeit', goneName + ' did not reconnect in time.', gone);
       doForfeit(room, gone, 'reconnect-timeout');
       // Another staked player still away: pause again for them.
       if (room.status === 'playing' && room.stakeNaira > 0) {
@@ -3615,6 +3754,13 @@ function tickRoom(room) {
   const currentId = engine.currentPlayerId(room.game);
   const current = playerById(room, currentId);
   if (!current) return;
+  if (!current.isBot && !current.connected && room.stakeNaira > 0) {
+    freezeTurn(room, currentId, 'reconnect');
+    announce(room, 'paused', current.name + ' is offline. The match is paused for reconnect.', currentId);
+    persistRooms();
+    broadcast(room);
+    return;
+  }
   if (!current.isBot && !current.connected && room.stakeNaira === 0) {
     freezeTurn(room, currentId, 'offline');
     announce(room, 'paused', current.name + ' is offline. Their turn timer is frozen until they reconnect.', currentId);
@@ -3643,6 +3789,10 @@ function tickRoom(room) {
       current.timeoutCount = (current.timeoutCount || 0) + 1;
       audit(room, 'turn-timeout', { playerId: currentId, count: current.timeoutCount });
       if (current.timeoutCount >= 3) {
+        if (!current.acted && (room.game.turnCount || 0) <= 3) {
+          voidStakedRoom(room, 'Match voided: ' + current.name + ' never played a turn. All stakes have been refunded.', 'never-acted', currentId);
+          return;
+        }
         announce(room, 'forfeit', current.name + ' timed out three times and forfeits the match.', currentId);
         doForfeit(room, currentId, 'three-timeouts');
       } else {
