@@ -1918,7 +1918,7 @@ function renderAdmin() {
         !['sending', 'refund-pending'].includes(p.status);
       return '<div class="admin-card"><div class="row-flex"><span class="grow"><span class="amt">' + fmtKobo(p.amountKobo) + '</span>' +
         '<span class="muted small" style="display:block">' + esc(p.name || '') + ' · Room ' + esc(p.roomCode || '') + ' · ' + esc((p.why && p.why.includes('Funded money refund')) ? 'Funded money refund' : (p.kind || 'prize')) + '</span></span>' +
-        '<span class="badge ' + (open ? 'unpaid' : 'paid') + '">' + esc(p.status) + '</span></div>' +
+        '<span class="badge ' + (open ? 'unpaid' : 'paid') + '">' + esc(p.status === 'refunded' ? 'Refunded to card' : p.status === 'refund-pending' ? 'Refund pending at Paystack' : p.status) + '</span></div>' +
         copyRow('Bank', bank.bankName) +
         copyRow('Account number', bank.accountNumber) +
         copyRow('Verified name', bank.accountName) +
