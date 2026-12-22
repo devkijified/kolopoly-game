@@ -777,7 +777,8 @@ async function openRivalsSheet() {
   openSheet(
     sheetHead('Rivals') +
     '<div class="sheet-body">' + rivalRowsHtml() +
-    '<button class="btn btn-block" data-action="close-sheet" style="margin-top:16px">Close</button>' +
+    '<button class="btn btn-gold btn-block btn-big" data-action="challenge-rival" data-name="' + esc(pair.name) + '" style="margin-top:16px">Challenge ' + esc(pair.name) + '</button>' +
+    '<button class="btn btn-block" data-action="close-sheet" style="margin-top:10px">Close</button>' +
     '</div>');
 }
 async function openRivalSheet(playerId, playerName) {
@@ -804,7 +805,8 @@ async function openRivalSheet(playerId, playerName) {
     (pair.other > 0 ? '<p class="muted small" style="margin-top:10px">' + esc(pair.other) + (pair.other === 1 ? ' game was' : ' games were') + ' won by someone else at the table.</p>' : '') +
     '<h3 style="margin:16px 0 8px">Recent games</h3>' +
     (recent || '<div class="empty-note">No recent games.</div>') +
-    '<button class="btn btn-block" data-action="close-sheet" style="margin-top:16px">Close</button>' +
+    '<button class="btn btn-gold btn-block btn-big" data-action="challenge-rival" data-name="' + esc(pair.name) + '" style="margin-top:16px">Challenge ' + esc(pair.name) + '</button>' +
+    '<button class="btn btn-block" data-action="close-sheet" style="margin-top:10px">Close</button>' +
     '</div>');
 }
 
@@ -2136,7 +2138,8 @@ function openProfileSheet() {
     '<div><b>' + esc(p.games) + '</b><span>games</span></div></div>' +
     '<button class="btn btn-gold btn-block" data-action="open-rivals" style="margin-top:14px">Rivals</button>' +
     '<h3 style="margin:16px 0 10px">Badges</h3><div class="badge-grid">' + grid + '</div>' +
-    '<button class="btn btn-block" data-action="close-sheet" style="margin-top:16px">Close</button>' +
+    '<button class="btn btn-gold btn-block btn-big" data-action="challenge-rival" data-name="' + esc(pair.name) + '" style="margin-top:16px">Challenge ' + esc(pair.name) + '</button>' +
+    '<button class="btn btn-block" data-action="close-sheet" style="margin-top:10px">Close</button>' +
     '</div>');
 }
 let lottiePromise = null;
@@ -3060,6 +3063,7 @@ document.addEventListener('click', async (ev) => {
   }
 
   if (action === 'open-create') { openCreate(); return; }
+  if (action === 'challenge-rival') { state.create.isPrivate = true; state.create.maxPlayers = 2; openCreate(); toast('Challenge table for ' + el.dataset.name + '. Create it, then share the code.'); return; }
   if (action === 'create-type') { state.create.staked = el.dataset.value === 'staked'; refreshCreate(); return; }
   if (action === 'stake-chip') {
     state.create.stake = parseInt(el.dataset.value, 10);
