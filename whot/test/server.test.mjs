@@ -1570,3 +1570,55 @@ test('wallet fund, gifts, pay seat, withdraw cap', async () => {
   const hist = await api('GET', '/api/wallet/history', null, b.token);
   assert.ok(hist.data.history.some((e) => e.kind === 'gift-received'));
 });
+test('live feed, fairness commit, spoof blocked, human never auto-acts', async () => {
+  const host = { name: '<img src=x onerror=alert(1)>', guestId: 'feed-host-1234' };
+  const created = await api('POST', '/api/rooms', { stakeNaira: 0, maxPlayers: 2, isPrivate: true, rules: { mode: 'standard' }, name: host.name, guestId: host.guestId });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  const code = created.data.room.code;
+  const a = new Client();
+  await a.connect(Object.assign({ code }, host));
+  a.send({ type: 'add_bot' });
+  await a.waitRoom((r) => r.players.length === 2);
+  a.send({ type: 'start' });
+  const started = await a.waitRoom((r) => r.status === 'playing' && r.feed && r.feed.length >= 2);
+  assert.match(started.feed[0].text, /Cards dealt\./);
+  assert.match(started.feed[1].text, /Fair shuffle locked\. Code [0-9a-f]{12}/);
+  assert.equal(started.fairness, null, 'no fairness reveal while playing');
+  const payload = JSON.stringify(started);
+  assert.ok(!payload.includes('fairSeed') && !payload.includes('deckOrder'), 'seed and deck order stay secret');
+  const seqs = started.feed.map((e) => e.seq);
+  assert.deepEqual(seqs, seqs.slice().sort((x, y) => x - y));
+  assert.ok(started.feed.length <= 40);
+  for (const e of started.feed) if (e.kind === 'draw') assert.ok(e.count >= 1 && !e.card, 'draw feed carries count only');
+  const beforeFeed = JSON.stringify(a.room.feed);
+  a.send({ type: 'feed', entry: { seq: 999, text: 'spoof' } });
+  a.send({ type: 'announce', text: 'spoof' });
+  await new Promise((r) => setTimeout(r, 500));
+  assert.ok(!JSON.stringify(a.room.feed).includes('spoof'), 'client cannot spoof feed');
+  assert.ok(a.errors.length >= 1, 'unknown feed message errors');
+  const appJs = fs.readFileSync(path.join(root, 'whot/public/app.js'), 'utf8');
+  assert.match(appJs, /esc\(e\.text\)/, 'feed rendered escaped');
+  // Human seat: if it is our turn, nothing moves without a message.
+  if (a.room.game.currentPlayerId === a.room.youId) {
+    const handBefore = a.room.game.yourHand.length;
+    const topBefore = a.room.game.topCard.id;
+    await new Promise((r) => setTimeout(r, 1200));
+    assert.equal(a.room.game.yourHand.length, handBefore);
+    assert.equal(a.room.game.topCard.id, topBefore);
+  }
+  a.close();
+});
+test('no playable card hints', () => {
+  const appJs = fs.readFileSync(path.join(root, 'whot/public/app.js'), 'utf8');
+  const css = fs.readFileSync(path.join(root, 'whot/public/style.css'), 'utf8');
+  assert.ok(!appJs.includes('glowing') && !appJs.includes('cards glow'));
+  assert.ok(!appJs.includes("can ? ' playable'") && !appJs.includes('aria-disabled'));
+  assert.match(appJs, /It's your turn/);
+  assert.match(appJs, /That card can't go on/);
+  assert.match(appJs, /classList\.add\('reject'\)/);
+  assert.ok(!appJs.includes('drag.playable'));
+  assert.match(appJs, /function flyCard[\s\S]{0,80}reducedMotion\(\)/);
+  assert.ok(!css.includes('.hand-card.playable') && !css.includes('.hand-card.dim'));
+  const srv = fs.readFileSync(path.join(root, 'whot/server.js'), 'utf8');
+  assert.match(srv, /misses a turn\. ' \+ who \+ ' plays again/);
+});

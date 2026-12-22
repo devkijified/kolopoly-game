@@ -147,7 +147,7 @@ function createGame(opts) {
   // Kept off the enumerable surface so a serialized state stays plain
   // data. If a state is reloaded without it, shuffles fall back to
   // Math.random.
-  Object.defineProperty(state, 'rng', { value: rng, writable: true, enumerable: false });
+  Object.defineProperty(state, 'rng', { value: rng, writable: true, enumerable: false, configurable: true });
   return state;
 }
 

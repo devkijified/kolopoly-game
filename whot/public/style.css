@@ -997,27 +997,12 @@ input::placeholder { color: #9db0a8; font-weight: 400; }
   transition: transform .18s cubic-bezier(.25,.9,.35,1.2);
 }
 .hand-card .card { width: 74px; height: 106px; }
-.hand-card.playable {
-  transform: translateY(calc(var(--arc, 0px) - 17px)) rotate(var(--rot, 0deg)) scale(1.045);
-}
-.hand-card.playable .card {
-  box-shadow:
-    0 0 0 3px var(--gold),
-    0 14px 24px rgba(0,0,0,.5),
-    0 0 22px rgba(255,184,0,.8);
-}
-.hand-card.dim { filter: brightness(0.86); }
-.hand-card:active.playable { transform: translateY(calc(var(--arc, 0px) - 9px)) rotate(var(--rot, 0deg)) scale(.97); }
+.hand-card:active { transform: translateY(calc(var(--arc, 0px) - 9px)) rotate(var(--rot, 0deg)) scale(.97); }
 .hand-card:focus-visible { z-index: 40 !important; }
 .hand-card.deal-in { animation: deal-in .42s cubic-bezier(.2,1.15,.4,1) both; }
 @keyframes deal-in {
   from { transform: translate(-38px, -64px) rotate(-9deg); opacity: 0; }
   to { transform: translateY(var(--arc, 0px)) rotate(var(--rot, 0deg)); opacity: 1; }
-}
-.hand-card.playable.deal-in { animation-name: deal-in-playable; }
-@keyframes deal-in-playable {
-  from { transform: translate(-38px, -78px) rotate(-9deg); opacity: 0; }
-  to { transform: translateY(calc(var(--arc, 0px) - 17px)) rotate(var(--rot, 0deg)) scale(1.045); opacity: 1; }
 }
 .fly-clone {
   position: fixed; z-index: 95;
@@ -1577,3 +1562,19 @@ body { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inse
 .gift-recipient{width:100%;text-align:left;background:#fff}
 input,select{font-size:16px}
 @media (max-width:360px){.fund-presets{grid-template-columns:repeat(2,1fr)}}
+.table-feed{margin:6px auto 2px;max-width:480px;width:calc(100% - 24px);min-height:44px;cursor:pointer;text-align:center;pointer-events:auto}
+.feed-line{font-size:14px;line-height:1.35;color:rgba(255,246,227,.55);overflow-wrap:break-word;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.feed-line.newest{color:#fff6e3;font-weight:700}
+.feed-in{animation:feedIn .18s ease-out}
+@keyframes feedIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.feed-sheet{max-height:55dvh;overflow-y:auto;padding:0 18px 12px}
+.feed-sheet-line{padding:8px 0;border-bottom:1px solid rgba(16,32,28,.12);font-size:15px;overflow-wrap:break-word}
+.fair-mono{font-family:monospace;font-size:12px;overflow-wrap:anywhere}
+@media (max-height:700px){.feed-line{font-size:13px}}
+@media (prefers-reduced-motion:reduce){.feed-in{animation:none}}
+
+.hand-card.reject{animation:hand-reject .32s ease}
+@keyframes hand-reject{0%,100%{translate:0}25%{translate:-5px 0}75%{translate:5px 0}}
+.fly-clone.deal-clone{z-index:5}
+@media (max-width:340px){.table-topbar .top-actions{gap:3px;flex-wrap:wrap;justify-content:flex-end}.table-topbar .btn-sm{padding:6px 7px;font-size:12px}.table-topbar .chip{padding:4px 6px;font-size:12px}}
+@media (prefers-reduced-motion:reduce){.hand-card.reject{animation:none}}
