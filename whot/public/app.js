@@ -500,20 +500,50 @@ function showTeaseBubble(from, text) {
   while (root.children.length > 3) root.firstChild.remove();
   setTimeout(() => b.remove(), 4500);
 }
-function showMusicBanner(text) {
+let musicBannerText = '';
+let musicBannerTimer = 0;
+let musicBannerOutTimer = 0;
+let musicBannerFading = false;
+function placeMusicBanner() {
+  // Lives in normal flow right under the header, so it never covers content.
+  const bar = document.querySelector('#app .topbar');
   let el = document.getElementById('music-banner');
-  if (el) el.remove();
-  el = document.createElement('div');
-  el.id = 'music-banner';
-  el.className = 'music-banner';
-  el.setAttribute('role', 'status');
-  el.setAttribute('aria-live', 'polite');
-  el.textContent = text;
-  document.body.appendChild(el);
-  setTimeout(() => {
-    el.classList.add('out');
-    setTimeout(() => el.remove(), 320);
-  }, 2600);
+  if (!musicBannerText || !bar) { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'music-banner';
+    el.className = 'music-banner';
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-live', 'polite');
+  }
+  if (el.textContent !== musicBannerText) el.textContent = musicBannerText;
+  el.classList.toggle('out', musicBannerFading);
+  if (bar.nextElementSibling !== el) bar.parentNode.insertBefore(el, bar.nextSibling);
+}
+function showMusicBanner(text) {
+  clearTimeout(musicBannerTimer);
+  clearTimeout(musicBannerOutTimer);
+  const old = document.getElementById('music-banner');
+  if (old) old.remove();
+  musicBannerText = text;
+  musicBannerFading = false;
+  placeMusicBanner();
+  const el = document.getElementById('music-banner');
+  if (el) el.classList.remove('out');
+  musicBannerTimer = setTimeout(() => {
+    musicBannerFading = true;
+    const cur = document.getElementById('music-banner');
+    if (cur) cur.classList.add('out');
+    musicBannerOutTimer = setTimeout(() => {
+      musicBannerText = '';
+      musicBannerFading = false;
+      const gone = document.getElementById('music-banner');
+      if (gone) gone.remove();
+    }, 320);
+  }, 3000);
+}
+if (window.MutationObserver) {
+  new MutationObserver(() => { if (musicBannerText) placeMusicBanner(); }).observe(document.getElementById('app'), { childList: true, subtree: true });
 }
 function toast(text, big) {
   if (document.querySelector('.sheet')) return;

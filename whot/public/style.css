@@ -1547,8 +1547,9 @@ body { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inse
 
 /* Compact home + Wallet */
 .wrap-home{padding-bottom:calc(132px + env(safe-area-inset-bottom))}
-.music-banner{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(74px + env(safe-area-inset-bottom));z-index:55;pointer-events:none;background:rgba(16,32,28,.92);color:var(--cream);border:2px solid var(--gold);border-radius:999px;padding:6px 14px;font-size:12.5px;font-weight:600;max-width:min(360px,88vw);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 6px 16px rgba(0,0,0,.35);transition:opacity .3s ease}
-body[data-view='table'] .music-banner{bottom:auto;top:calc(52px + env(safe-area-inset-top))}
+.music-banner{display:block;margin:-6px 0 10px;padding:0 6px;pointer-events:none;color:var(--gold);font-size:12px;font-weight:600;line-height:18px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:opacity .3s ease}
+body[data-view='table'] .music-banner{margin:-4px 0 4px}
+body[data-view='lobby'] .music-banner{margin:-2px 0 8px}
 .music-banner.out{opacity:0}
 .home-tabs{position:fixed;left:0;right:0;bottom:0;z-index:60;display:grid;grid-template-columns:repeat(4,1fr);background:#0b2a2a;border-top:3px solid #10201c;padding-bottom:env(safe-area-inset-bottom)}
 .home-tab{min-height:56px;background:transparent;border:0;color:#fff6e3;font:inherit;font-weight:700;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;cursor:pointer}
