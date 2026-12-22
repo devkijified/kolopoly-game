@@ -3512,7 +3512,7 @@ wss.on('connection', (ws) => {
     const fail = (message) => sendTo(rec, { type: 'error', message });
     switch (msg.type) {
       case 'tease': {
-        const PRESETS = ['Market go humble you 😂','Pick two, no vex','Your cards dey fear me?','Last card! Run if you can','You don finish, just dey watch','Na so you go take lose?','Hold on, make I finish you','General Market don land','Check up! No escape','You dey play abi you dey pray?','This one don cast for you','Oya play, time no dey','I go show you pepper 🌶️','Your luck don expire','Whot! I don call am','Suspension for you, rest small','Pick three, enjoy yourself','Na me be king for this table 👑','You never see anything','Good game, but na me win'];
+        const PRESETS = ['The Market is about to humble you 😂','Pick two, no hard feelings','Are your cards scared of mine?','Last card! Catch me if you can','It is over for you, just watch','Is that really how you want to lose?','Hold on, let me finish this','General Market has arrived','Check up! No way out','Are you playing or just praying?','That move just sealed your fate','Your turn, clock is ticking','Bringing the heat now 🌶️','Your luck just ran out','Whot! Calling the next shape','Suspension for you, take a breather','Pick three and enjoy the view','I run this table 👑','You have not seen anything yet','Good game, better luck next round'];
         const text = PRESETS[msg.i | 0];
         if (!text) break;
         if (!allow('tease:' + playerId, 6, 30000)) break;

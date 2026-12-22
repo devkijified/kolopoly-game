@@ -398,7 +398,7 @@ function startCustomMusic(fadeSec) {
     gain.gain.linearRampToValueAtTime(target, ctx.currentTime + (fadeSec || 4));
   } else if (gain) { gain.gain.value = target; }
   else el.volume = target;
-  toast('Now playing: ' + (musicCustom.name || 'Custom track'), true);
+  showMusicBanner('Now playing: ' + (musicCustom.name || 'Custom track'));
   const started = el.play();
   if (started && started.catch) started.catch(() => { if (customSrc === el) { customSrc = null; customGain = null; } });
 }
@@ -499,6 +499,21 @@ function showTeaseBubble(from, text) {
   b.textContent = from + ': ' + text; root.appendChild(b);
   while (root.children.length > 3) root.firstChild.remove();
   setTimeout(() => b.remove(), 4500);
+}
+function showMusicBanner(text) {
+  let el = document.getElementById('music-banner');
+  if (el) el.remove();
+  el = document.createElement('div');
+  el.id = 'music-banner';
+  el.className = 'music-banner';
+  el.setAttribute('role', 'status');
+  el.setAttribute('aria-live', 'polite');
+  el.textContent = text;
+  document.body.appendChild(el);
+  setTimeout(() => {
+    el.classList.add('out');
+    setTimeout(() => el.remove(), 320);
+  }, 2600);
 }
 function toast(text, big) {
   if (document.querySelector('.sheet')) return;
@@ -865,7 +880,7 @@ function howtoPanelHtml() {
     '<div class="howto-item"><span class="num">14</span><b>General Market</b><br>Every other player picks 1. You play again.</div>' +
     '<div class="howto-item"><span class="num">20</span><b>Whot</b><br>Play it on anything and call the next shape.</div>' +
     '</div>' +
-    '<p class="muted" style="margin-top:10px">Down to 1 card? We shout <b>Last Card!</b> for you. Play it and it is <b>Check Up!</b> On staked tables the winner collects the pot after the house fee, straight to their bank.</p>' +
+    '<p class="muted" style="margin-top:10px">Down to 1 card? We shout <b>Last Card!</b> for you. Play it and it is <b>Check Up!</b> On staked tables the winner collects the pot after the house fee into their Whot wallet, and can withdraw to their bank from there.</p>' +
     '</div></div>' +
     (isStandalone ? '' : '<button class="btn btn-block" style="margin-top:10px;min-height:48px" data-action="get-app">Get the app</button>') +
     '</div>';
@@ -1055,7 +1070,7 @@ function renderHome() {
         '<button class="btn btn-sm" data-action="sign-out">Sign out</button></div>'
       : '<div class="signin-row"><span class="grow">Play free as a guest, or sign in.</span><button class="btn btn-sm btn-gold" data-action="open-auth">Sign in</button></div>') +
       streakPanelsHtml() + onlinePanelHtml() + howtoPanelHtml() +
-      '<p class="footer-note">Whot by <a href="https://kolopoly.fun">Kolopoly</a>. Free tables are for fun. Staked tables need sign in, and prizes are paid to your verified bank account.</p>';
+      '<p class="footer-note">Whot by <a href="https://kolopoly.fun">Kolopoly</a>. Free tables are for fun. Staked tables need sign in. Winnings go to your Whot wallet, and you can withdraw them to your bank from there.</p>';
   } else {
     body = (!signedIn
       ? '<section class="hero hero-short"><div class="hero-cards" aria-hidden="true">' + heroCards + '</div><h1 class="wordmark">WHOT</h1>' +
@@ -1172,7 +1187,7 @@ function createSheetHtml() {
       '<label class="field" style="margin-bottom:2px"><span>Or type your own stake (₦100 to ₦50,000)</span>' +
       '<input type="number" id="custom-stake" min="100" max="50000" step="50" inputmode="numeric" placeholder="e.g. 750" value="' + esc(c.customStake) + '"></label>';
     if (!state.player) {
-      body += '<div class="form-ok" style="margin-top:10px">Staked tables need sign in, so your prize can reach your bank. We will ask you to sign in when you create the table.</div>';
+      body += '<div class="form-ok" style="margin-top:10px">Staked tables need sign in so winnings can land in your Whot wallet, where you can withdraw them to your bank. We will ask you to sign in when you create the table.</div>';
     }
   }
 
@@ -3499,7 +3514,7 @@ document.addEventListener('click', async (ev) => {
     return;
   }
   if (action === 'tease-open') {
-    const PRESETS = ['Market go humble you 😂','Pick two, no vex','Your cards dey fear me?','Last card! Run if you can','You don finish, just dey watch','Na so you go take lose?','Hold on, make I finish you','General Market don land','Check up! No escape','You dey play abi you dey pray?','This one don cast for you','Oya play, time no dey','I go show you pepper 🌶️','Your luck don expire','Whot! I don call am','Suspension for you, rest small','Pick three, enjoy yourself','Na me be king for this table 👑','You never see anything','Good game, but na me win'];
+    const PRESETS = ['The Market is about to humble you 😂','Pick two, no hard feelings','Are your cards scared of mine?','Last card! Catch me if you can','It is over for you, just watch','Is that really how you want to lose?','Hold on, let me finish this','General Market has arrived','Check up! No way out','Are you playing or just praying?','That move just sealed your fate','Your turn, clock is ticking','Bringing the heat now 🌶️','Your luck just ran out','Whot! Calling the next shape','Suspension for you, take a breather','Pick three and enjoy the view','I run this table 👑','You have not seen anything yet','Good game, better luck next round'];
     openSheet(sheetHead('Tease them') + '<div style="padding:0 18px 18px;display:grid;gap:10px">' +
       PRESETS.map((t, i) => '<button class="btn btn-block" style="min-height:52px;font-size:17px" data-action="tease-send" data-i="' + i + '">' + esc(t) + '</button>').join('') + '</div>');
     return;

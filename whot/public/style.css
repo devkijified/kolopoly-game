@@ -1107,6 +1107,7 @@ body[data-view='table'] .toast {
   font-size: 12.5px;
 }
 .toast {
+  pointer-events: none;
   background: rgba(16,32,28,.94); color: var(--cream);
   border: 2.5px solid var(--gold); border-radius: 999px;
   box-shadow: 0 8px 20px rgba(0,0,0,.45);
@@ -1545,7 +1546,10 @@ body { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inse
 .h2h-line{display:block;background:none;border:0;color:#8a6d00;font-size:13px;font-weight:700;padding:2px 0;margin-top:2px;min-height:0;white-space:nowrap}
 
 /* Compact home + Wallet */
-.wrap-home{padding-bottom:calc(92px + env(safe-area-inset-bottom))}
+.wrap-home{padding-bottom:calc(132px + env(safe-area-inset-bottom))}
+.music-banner{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(74px + env(safe-area-inset-bottom));z-index:55;pointer-events:none;background:rgba(16,32,28,.92);color:var(--cream);border:2px solid var(--gold);border-radius:999px;padding:6px 14px;font-size:12.5px;font-weight:600;max-width:min(360px,88vw);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 6px 16px rgba(0,0,0,.35);transition:opacity .3s ease}
+body[data-view='table'] .music-banner{bottom:auto;top:calc(52px + env(safe-area-inset-top))}
+.music-banner.out{opacity:0}
 .home-tabs{position:fixed;left:0;right:0;bottom:0;z-index:60;display:grid;grid-template-columns:repeat(4,1fr);background:#0b2a2a;border-top:3px solid #10201c;padding-bottom:env(safe-area-inset-bottom)}
 .home-tab{min-height:56px;background:transparent;border:0;color:#fff6e3;font:inherit;font-weight:700;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;cursor:pointer}
 .home-tab.on{background:#ffb800;color:#10201c}
