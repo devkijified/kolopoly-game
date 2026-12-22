@@ -930,6 +930,7 @@ function walletHistoryLabel(e) {
   if (e.kind === 'gift-sent') return 'Gift to ' + (e.otherName || 'player');
   if (e.kind === 'gift-received') return (e.otherName || 'A player') + ' sent you ' + fmtKobo(e.deltaKobo);
   if (e.kind === 'admin-credit') return 'Credit from Kolopoly';
+  if (e.kind === 'referral') return 'Referral reward';
   if (e.kind === 'refund') return 'Refund';
   return e.why || e.kind;
 }
@@ -947,6 +948,7 @@ function walletTabHtml() {
     '<div class="quick-actions"><button class="btn btn-gold btn-big" data-action="open-fund">Fund account</button>' +
     '<button class="btn btn-green btn-big" data-action="wallet-withdraw">Withdraw</button></div>' +
     '<button class="btn btn-block" data-action="open-gift">Send a gift</button>' +
+    (bal.referral ? '<div class="panel" style="margin-top:10px"><h3>Invite friends, earn ₦200</h3><p class="muted">You get ₦200 when a friend finishes their first paid game. Invited: ' + bal.referral.count + ' · Earned: ' + fmtKobo(bal.referral.rewardKobo) + '</p><button class="btn btn-gold btn-block" data-action="copy-text" data-text="' + esc(bal.referral.link) + '">Copy invite link</button></div>' : '') +
     (funded > 0 ? '<button class="btn btn-sm" data-action="fund-refund">Refund unused funded money</button>' : '') + '</div>';
   html += winningsPanelHtml(false);
   const hist = state.walletHistory || [];
@@ -1918,7 +1920,7 @@ function renderAdmin() {
     const balances = state.adminData.balances || [];
     if (['players','overview'].includes(state.adminTab || 'overview')) body += '<div class="panel"><h2>Players</h2><select id="admin-joined-filter" style="width:100%;min-height:48px;font-size:16px;margin-top:8px"><option value="all">Joined: all time</option><option value="today"' + (state.adminJoined==='today'?' selected':'') + '>Joined today</option><option value="week"' + (state.adminJoined==='week'?' selected':'') + '>Joined this week</option><option value="newest"' + (state.adminJoined==='newest'?' selected':'') + '>Newest first</option><option value="oldest"' + (state.adminJoined==='oldest'?' selected':'') + '>Oldest first</option></select><input type="search" id="admin-player-filter" placeholder="Filter players by name or email" style="width:100%;min-height:48px;font-size:16px;margin-top:8px" value="' + esc(state.adminFilter || '') + '"><div style="margin-top:8px">' +
       (balances.length ? balances.slice().sort((a,b)=> state.adminJoined==='newest' ? (b.joinedAt||0)-(a.joinedAt||0) : state.adminJoined==='oldest' ? (a.joinedAt||0)-(b.joinedAt||0) : (b.balanceKobo||0)-(a.balanceKobo||0)).filter((b)=> state.adminJoined==='today' ? b.joinedAt && new Date(b.joinedAt).toDateString()===new Date().toDateString() : state.adminJoined==='week' ? b.joinedAt && Date.now()-b.joinedAt<7*86400000 : true).filter((b) => !state.adminFilter || (b.name + ' ' + (b.email || '')).toLowerCase().includes(state.adminFilter.toLowerCase())).map((b) =>
-        '<div class="copy-row"><span class="grow"><b>' + esc(b.name || 'Player') + '</b> · ' + esc(b.email || '') + (b.joinedAt ? '<span class="muted small" style="display:block">Joined ' + esc(new Date(b.joinedAt).toLocaleDateString()) + '</span>' : '') + '</span><span class="badge paid">' + fmtKobo(b.balanceKobo) + '</span>' +
+        '<div class="copy-row"><span class="grow"><b>' + esc(b.name || 'Player') + '</b> · ' + esc(b.email || '') + (b.joinedAt ? '<span class="muted small" style="display:block">Joined ' + esc(new Date(b.joinedAt).toLocaleDateString()) + (b.referral ? ' · Invited ' + b.referral.count + ' · Referral ' + fmtKobo(b.referral.rewardKobo) : '') + '</span>' : '') + '</span><span class="badge paid">' + fmtKobo(b.balanceKobo) + '</span>' +
         '<input type="number" inputmode="numeric" placeholder="500" style="width:90px;min-height:44px;font-size:16px" id="credit-' + esc(b.accountId) + '">' +
         '<button class="btn btn-sm btn-gold" data-action="admin-credit" data-id="' + esc(b.accountId) + '" data-name="' + esc(b.name || 'Player') + '">Credit</button></div>').join('')
         : '<div class="empty-note">No balances yet.</div>') +
@@ -3022,7 +3024,7 @@ document.addEventListener('click', async (ev) => {
     state.auth.busy = true; state.auth.error = '';
     refreshAuth();
     try {
-      const data = await api('/api/auth/verify', { body: { name: state.name, email: state.auth.email, code } });
+      const data = await api('/api/auth/verify', { body: { name: state.name, email: state.auth.email, code, ref: localStorage.getItem('whot_ref') || '' } });
       state.token = data.token;
       state.player = data.player;
       if (data.player && data.player.name) { state.name = data.player.name; store.set('whot_name', state.name); }
@@ -3784,6 +3786,7 @@ async function init() {
   const roomMatch = location.pathname.match(/^\/r\/([A-Za-z0-9]+)/);
   const roomCode = roomMatch ? roomMatch[1].toUpperCase() : null;
   const reference = params.get('reference') || params.get('trxref');
+  if (params.get('ref')) localStorage.setItem('whot_ref', params.get('ref'));
 
   // Restore identity from cookies before creating any new guest.
   let restored = false;
