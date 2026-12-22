@@ -1490,6 +1490,31 @@ function settlePayment(rec, outcome, via) {
     persistRooms();
     return { ok: false, error: 'rejected' };
   }
+  if (amountOk && player && player.paid && player.coveredBy && !String(player.id).startsWith('g_')) {
+    const payerSeat = playerById(room, player.coveredBy);
+    const payerName = (namesStore.doc.names && namesStore.doc.names[player.coveredBy]) || (payerSeat && payerSeat.name) || 'another player';
+    const why = 'Seat already paid by ' + payerName + ', your payment added to your wallet';
+    const ledgerId = 'seat-dup-wallet:' + rec.reference;
+    const existed = (balanceAccount(player.id).ledger || []).some((e) => e.id === ledgerId);
+    const entry = ledgerMove(player.id, {
+      id: ledgerId,
+      kind: 'fund',
+      deltaKobo: rec.amountKobo,
+      roomCode: room.code,
+      gameKey: room.gameKey,
+      name: player.name,
+      email: player.email || rec.email || null,
+      otherName: payerName,
+      fundedPartKobo: rec.amountKobo,
+      why
+    });
+    if (entry && !existed) adjustFunded(player.id, rec.amountKobo);
+    payments.update(rec.reference, { status: 'paid', seat: 'credited-wallet' }, { kind: 'settled-to-wallet', via });
+    audit(room, 'payment-to-wallet', { reference: rec.reference, playerId: player.id, coveredBy: player.coveredBy, amountKobo: rec.amountKobo, via });
+    persistRooms();
+    broadcast(room);
+    return { ok: true, creditedToWallet: true, balanceKobo: balanceOf(player.id) };
+  }
   if (!amountOk || !player || room.status !== 'lobby' || player.paid) {
     payments.update(rec.reference, { status: 'paid', seat: 'refund-due' }, { kind: 'settled-refund', via });
     if (player && !player.paid) {
@@ -2764,11 +2789,16 @@ const server = http.createServer((req, res) => {
       const payId = String(body.payId || '');
       if (!room) { json(res, 404, { ok: false, message: 'No table with that code.' }); return; }
       if (!/^[A-Za-z0-9_-]{16,64}$/.test(payId)) { json(res, 400, { ok: false, message: 'That payment could not be sent. Try again.' }); return; }
+      const targetIdReq = String(body.playerId || '');
+      const existingPending = payments.findPending(room.code, targetIdReq);
+      if (existingPending && paystack.enabled) {
+        try { await confirmReference(existingPending.reference, 'pay-seat'); } catch (e) {}
+      }
       const out = await withBalanceLock(() => {
         const payer = playerById(room, acct.accountId);
-        const target = playerById(room, String(body.playerId || ''));
+        const target = playerById(room, targetIdReq);
         const fail = (status, message) => {
-          giftAuditPush({ kind: 'cover', refused: true, from: acct.accountId, to: target ? target.id : String(body.playerId || ''), amountKobo: stakeKobo(room), giftId: payId, reason: message });
+          giftAuditPush({ kind: 'cover', refused: true, from: acct.accountId, to: target ? target.id : targetIdReq, amountKobo: stakeKobo(room), giftId: payId, reason: message });
           audit(room, 'seat-covered-refused', { from: acct.accountId, to: target && target.id, reason: message });
           return { status, body: { ok: false, message } };
         };
@@ -2777,8 +2807,12 @@ const server = http.createServer((req, res) => {
         if (room.stakeNaira <= 0 || room.status !== 'lobby') return fail(400, 'This table is not taking seat payments.');
         if (!target || target.isBot || String(target.id).startsWith('g_') || target.id === acct.accountId) return fail(400, 'You can only pay for a signed-in player at this table.');
         if (target.paid) return fail(409, target.name + ' has already paid their seat.');
-        const pending = payments.findPending(room.code, target.id);
-        if (pending || (target.balanceStakeRef && target.balanceStakeKobo > 0)) return fail(409, target.name + ' is already paying their seat.');
+        // If target had an abandoned/unfinished checkout with a split wallet
+        // reservation, return their reserved balance part before covering the seat.
+        // Any late card settlement for that old checkout is auto-refunded by settlePayment.
+        if (target.balanceStakeRef && target.balanceStakeKobo > 0) {
+          releaseBalanceStake(room, target, 'Seat paid by another player, winnings part returned');
+        }
         if (!giftEligible(acct.accountId)) return fail(403, 'Gifts unlock after your account is a day old or after you finish one game.');
         const amountKobo = stakeKobo(room);
         const totals = giftDayTotals(acct.accountId);

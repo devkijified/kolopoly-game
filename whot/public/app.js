@@ -1607,6 +1607,8 @@ function renderTable(room) {
    vertical flicking never fight: touch-action pan-x gives sideways
    motion to the scroller, upward motion to the card. */
 let suppressCardClick = 0;
+let activeHandDrag = null;
+let handDocBound = false;
 function playCardById(el, cardId) {
   const room = state.room;
   if (!room || room.status === 'finished') return;
@@ -1619,13 +1621,18 @@ function playCardById(el, cardId) {
     const topName = g.topCard && g.topCard.shape === 'whot' && g.calledShape ? 'Whot (' + SHAPE_LABEL[g.calledShape] + ')' : cardName(g.topCard);
     const hint = document.querySelector('.hand-hint');
     if (hint) { const old = hint.textContent; hint.textContent = "That card can't go on " + topName; setTimeout(() => { if (hint.isConnected) hint.textContent = old; }, 2000); }
-    if (el && !reducedMotion()) { el.classList.add('reject'); setTimeout(() => el.classList.remove('reject'), 350); }
+    const targetEl = (el && el.isConnected) ? el : document.querySelector('.hand-card[data-card-id="' + CSS.escape(String(cardId)) + '"]');
+    if (targetEl && !reducedMotion()) { targetEl.classList.add('reject'); setTimeout(() => targetEl.classList.remove('reject'), 350); }
     sfx('error');
     return;
   }
+  if (state.lastPlayedId === card.id && Date.now() - (state.lastPlayedAt || 0) < 350) return;
   if (card.shape === 'whot') { openShapePicker(card.id); return; }
+  state.lastPlayedId = card.id;
+  state.lastPlayedAt = Date.now();
+  const targetEl = (el && el.isConnected) ? el : document.querySelector('.hand-card[data-card-id="' + CSS.escape(String(cardId)) + '"]');
   sfx('play');
-  flyCard(el, $('.discard-slot'));
+  if (targetEl) flyCard(targetEl, $('.discard-slot'));
   setTimeout(() => wsSend({ type: 'play', cardId: card.id }), 150);
 }
 function updateHandCues() {
@@ -1636,28 +1643,64 @@ function updateHandCues() {
   wrap.classList.toggle('can-left', hs.scrollLeft > 8);
   wrap.classList.toggle('can-right', max > 8 && hs.scrollLeft < max - 8);
 }
+function finishHandDrag(ev, cancelled) {
+  if (!activeHandDrag || ev.pointerId !== activeHandDrag.id) return;
+  const done = activeHandDrag;
+  activeHandDrag = null;
+  const hs = $('#hand-scroll');
+  if (hs) $$('.hand-card.thumb-focus', hs).forEach((c) => c.classList.remove('thumb-focus'));
+  const slot = $('.discard-slot');
+  if (slot) slot.classList.remove('drop-glow');
+  const dx = ev.clientX - done.x0;
+  const dy = ev.clientY - done.y0;
+  const scrolled = hs ? Math.abs(hs.scrollLeft - done.scrollLeft0) : 0;
+  if (done.mode === 'flick') {
+    const fastFlick = done.vy < -0.5 && dy < -24;
+    if (done.cardEl && done.cardEl.isConnected) {
+      done.cardEl.classList.remove('flicking');
+      done.cardEl.style.transform = '';
+    }
+    suppressCardClick = Date.now() + 400;
+    if (!cancelled && done.cardId && (dy < -50 || fastFlick) &&
+        !(state.room && state.room.status === 'finished')) {
+      playCardById(done.cardEl, done.cardId);
+    }
+  } else if (done.mode === 'swipe') {
+    suppressCardClick = Date.now() + 250;
+  } else if (!cancelled && done.cardId && Math.abs(dx) <= 22 && Math.abs(dy) <= 24 && scrolled <= 10 &&
+      !(state.room && state.room.status === 'finished')) {
+    // Direct single-tap play on pointerup: survives iOS Safari micro-drift
+    // and DOM re-renders mid-tap without waiting for a fragile click event.
+    suppressCardClick = Date.now() + 400;
+    playCardById(done.cardEl, done.cardId);
+  }
+  updateHandCues();
+}
 function bindHandGestures() {
   const hs = $('#hand-scroll');
   if (!hs) return;
   updateHandCues();
   hs.addEventListener('scroll', updateHandCues, { passive: true });
-  let drag = null;
-  const clearFocus = () => {
-    $$('.hand-card.thumb-focus', hs).forEach((c) => c.classList.remove('thumb-focus'));
-  };
+  if (!handDocBound) {
+    handDocBound = true;
+    document.addEventListener('pointerup', (ev) => finishHandDrag(ev, false));
+    document.addEventListener('pointercancel', (ev) => finishHandDrag(ev, true));
+  }
   hs.addEventListener('pointerdown', (ev) => {
+    if (ev.button != null && ev.button !== 0) return;
     const cardEl = ev.target.closest('.hand-card');
-    drag = {
+    activeHandDrag = {
       id: ev.pointerId,
       cardEl,
       cardId: cardEl ? cardEl.dataset.cardId : null,
-      
+      scrollLeft0: hs.scrollLeft,
       x0: ev.clientX, y0: ev.clientY, t0: performance.now(),
       lastY: ev.clientY, lastT: performance.now(), vy: 0,
       mode: null,
     };
   });
   hs.addEventListener('pointermove', (ev) => {
+    const drag = activeHandDrag;
     if (!drag || ev.pointerId !== drag.id) return;
     const dx = ev.clientX - drag.x0;
     const dy = ev.clientY - drag.y0;
@@ -1666,21 +1709,22 @@ function bindHandGestures() {
     drag.lastY = ev.clientY;
     drag.lastT = now;
     if (!drag.mode) {
-      if (drag.cardEl && dy < -14 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+      const canScroll = hs.scrollWidth > hs.clientWidth + 4;
+      if (drag.cardEl && dy < -24 && Math.abs(dy) > Math.abs(dx) * 1.4) {
         drag.mode = 'flick';
         drag.cardEl.classList.add('flicking');
         const slot = $('.discard-slot');
         if (slot) slot.classList.add('drop-glow');
-        clearFocus();
-      } else if (Math.abs(dx) > 8 && Math.abs(dx) >= Math.abs(dy)) {
+        $$('.hand-card.thumb-focus', hs).forEach((c) => c.classList.remove('thumb-focus'));
+      } else if (canScroll && Math.abs(dx) > 22 && Math.abs(dx) >= Math.abs(dy)) {
         drag.mode = 'swipe';
       }
     }
-    if (drag.mode === 'flick' && drag.cardEl) {
+    if (drag.mode === 'flick' && drag.cardEl && drag.cardEl.isConnected) {
       const lift = Math.max(dy, -170);
       drag.cardEl.style.transform =
         'translateY(calc(var(--arc, 0px) - 17px + ' + lift + 'px)) rotate(var(--rot, 0deg)) scale(1.07)';
-    } else if (drag.mode === 'swipe' || !drag.mode) {
+    } else if (drag.mode === 'swipe') {
       const under = document.elementFromPoint(ev.clientX, ev.clientY);
       const cardEl = under && under.closest ? under.closest('.hand-card') : null;
       $$('.hand-card.thumb-focus', hs).forEach((c) => {
@@ -1689,31 +1733,6 @@ function bindHandGestures() {
       if (cardEl) cardEl.classList.add('thumb-focus');
     }
   });
-  const endDrag = (ev, cancelled) => {
-    if (!drag || ev.pointerId !== drag.id) return;
-    const done = drag;
-    drag = null;
-    clearFocus();
-    const slot = $('.discard-slot');
-    if (slot) slot.classList.remove('drop-glow');
-    if (done.mode === 'flick' && done.cardEl) {
-      const dy = ev.clientY - done.y0;
-      const fastFlick = done.vy < -0.5 && dy < -24;
-      done.cardEl.classList.remove('flicking');
-      done.cardEl.style.transform = '';
-      suppressCardClick = Date.now() + 350;
-      if (!cancelled && (dy < -50 || fastFlick) &&
-          !(state.room && state.room.status === 'finished')) {
-        playCardById(done.cardEl, done.cardId);
-      }
-      // Released early: the CSS transition springs it back home.
-    } else if (done.mode === 'swipe') {
-      suppressCardClick = Date.now() + 250;
-    }
-    updateHandCues();
-  };
-  hs.addEventListener('pointerup', (ev) => endDrag(ev, false));
-  hs.addEventListener('pointercancel', (ev) => endDrag(ev, true));
 }
 function pauseVoteHtml(room) {
   return '<div class="table-overlay" role="alertdialog" aria-label="Pause request"><div class="overlay-card">' +
@@ -2995,27 +3014,49 @@ document.addEventListener('click', async (ev) => {
     finally { state.giftBusy = false; }
     return;
   }
+  const renderPaySeatSheet = () => {
+    const p = state.paySeatTarget;
+    if (!p || !state.room) return;
+    const bal = state.balance ? state.balance.balanceKobo : (state.room.winningsKobo || 0);
+    const stake = state.room.stakeNaira * 100;
+    const low = bal < stake;
+    openSheet(sheetHead('Pay their seat') + '<div class="sheet-body"><p class="muted">Pay ' + esc(p.name) + "'s " + fmtNaira(state.room.stakeNaira) +
+      ' seat from your wallet? Balance after: ' + fmtKobo(Math.max(0, bal - stake)) + '.</p>' +
+      (low ? '<p class="form-error">Your wallet has ' + fmtKobo(bal) + '. You need ' + fmtKobo(stake) + ' to pay this seat.</p>' : '') +
+      (state.paySeatError ? '<p class="form-error" role="alert">' + esc(state.paySeatError) + '</p>' : '') +
+      '</div><div class="sheet-foot"><button class="btn btn-gold btn-block btn-big" data-action="pay-seat-confirm" ' + (low || state.paySeatBusy ? 'disabled' : '') + '>' +
+      (state.paySeatBusy ? 'Paying...' : 'Pay ' + fmtNaira(state.room.stakeNaira)) + '</button>' +
+      '<button class="btn btn-block" data-action="close-sheet" ' + (state.paySeatBusy ? 'disabled' : '') + '>Cancel</button></div>');
+  };
   if (action === 'pay-seat') {
     const p = playerById(state.room, el.dataset.playerId);
     if (!p) return;
-    const bal = state.balance ? state.balance.balanceKobo : (state.room.winningsKobo || 0);
-    const stake = state.room.stakeNaira * 100;
     state.paySeatTarget = p;
+    state.paySeatError = '';
+    state.paySeatBusy = false;
     state.paySeatId = (crypto.randomUUID ? crypto.randomUUID() : 'pay-' + Date.now() + '-' + Math.random().toString(16).slice(2));
-    openSheet(sheetHead('Pay their seat') + '<div class="sheet-body"><p class="muted">Pay ' + esc(p.name) + "'s " + fmtNaira(state.room.stakeNaira) +
-      ' seat from your wallet? Balance after: ' + fmtKobo(Math.max(0, bal - stake)) + '.</p>' +
-      (bal < stake ? '<p class="form-error">Your wallet has ' + fmtKobo(bal) + '. You need ' + fmtKobo(stake) + ' to pay this seat.</p>' : '') +
-      '</div><div class="sheet-foot"><button class="btn btn-gold btn-block btn-big" data-action="pay-seat-confirm" ' + (bal < stake ? 'disabled' : '') + '>Pay ' + fmtNaira(state.room.stakeNaira) + '</button>' +
-      '<button class="btn btn-block" data-action="close-sheet">Cancel</button></div>');
+    renderPaySeatSheet();
     return;
   }
   if (action === 'pay-seat-confirm') {
     const p = state.paySeatTarget;
+    if (!p || !state.room || state.paySeatBusy) return;
+    state.paySeatBusy = true;
+    state.paySeatError = '';
+    renderPaySeatSheet();
     try {
       const d = await api('/api/rooms/' + state.room.code + '/pay-seat', { body: { playerId: p.id, payId: state.paySeatId } });
       closeSheet(); toast(d.message || ('You paid ' + p.name + "'s seat.")); await loadBalance();
       if (d.room) { state.room = d.room; render(); }
-    } catch (e) { toast(e.message); }
+    } catch (e) {
+      state.paySeatError = (e && e.message) || 'Could not pay this seat. Try again.';
+      sfx('error');
+      state.paySeatBusy = false;
+      renderPaySeatSheet();
+      return;
+    } finally {
+      state.paySeatBusy = false;
+    }
     return;
   }
   if (action === 'toggle-mute') {
