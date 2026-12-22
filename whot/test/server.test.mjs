@@ -1630,3 +1630,66 @@ test('referral reward wiring', () => {
   const appJs = fs.readFileSync(path.join(root, 'whot/public/app.js'), 'utf8');
   assert.match(appJs, /Copy invite link/);
 });
+
+test('admin refund choice: wallet once, card locked out, and card attempt locks wallet out', async () => {
+  async function refundRow(label) {
+    const host = await signIn(label + ' Host');
+    const guest = await signIn(label + ' Guest');
+    const created = await api('POST', '/api/rooms', { name: host.name, stakeNaira: 100, maxPlayers: 2, isPrivate: true, rules: { mode: 'standard' } }, host.token);
+    const code = created.data.room.code;
+    await api('POST', '/api/rooms/' + code + '/join', { name: guest.name }, guest.token);
+    assert.equal((await api('POST', '/api/payments/initialize', { code }, guest.token)).status, 200);
+    const c = new Client();
+    await c.connect({ code, token: guest.token, name: guest.name });
+    c.send({ type: 'leave' });
+    await c.waitFor((m) => m.type === 'left');
+    c.close();
+    return { guest, code };
+  }
+  const unlock = await api('POST', '/api/admin/unlock', { token: 'whot-test-admin' });
+  const cookie = unlock.setCookie.split(';')[0];
+
+  // Wallet road.
+  const w = await refundRow('Choice Wallet');
+  let queue = await api('GET', '/api/admin/queue', null, null, cookie);
+  const wRow = queue.data.payouts.find((p) => p.roomCode === w.code && p.kind === 'refund');
+  assert.ok(wRow && wRow.canRefundWallet && wRow.canRefundCard, 'both roads open before choice');
+  assert.equal((await api('POST', '/api/admin/payouts/refund-choice', { id: wRow.id, choice: 'wallet' })).status, 401, 'admin only');
+  assert.equal((await api('POST', '/api/admin/payouts/refund-choice', { id: wRow.id, choice: 'bank' }, null, cookie)).status, 400);
+  const toWallet = await api('POST', '/api/admin/payouts/refund-choice', { id: wRow.id, choice: 'wallet' }, null, cookie);
+  assert.equal(toWallet.status, 200, JSON.stringify(toWallet.data));
+  assert.equal(toWallet.data.status, 'refunded-manual');
+  let bal = await api('GET', '/api/balance', null, w.guest.token);
+  assert.equal(bal.data.balanceKobo, 10000, 'wallet credited once');
+  assert.equal(bal.data.fundedKobo, 10000, 'card money in wallet is for play');
+  assert.equal(bal.data.withdrawableKobo, 0);
+  const again = await api('POST', '/api/admin/payouts/refund-choice', { id: wRow.id, choice: 'wallet' }, null, cookie);
+  assert.equal(again.status, 200);
+  assert.equal(again.data.already, true);
+  bal = await api('GET', '/api/balance', null, w.guest.token);
+  assert.equal(bal.data.balanceKobo, 10000, 'repeat does not credit twice');
+  assert.equal(bal.data.ledger.filter((e) => e.id === 'admin-refund-wallet:' + wRow.id).length, 1);
+  assert.equal((await api('POST', '/api/admin/payouts/refund-choice', { id: wRow.id, choice: 'card' }, null, cookie)).status, 409, 'never both');
+  assert.equal((await api('POST', '/api/admin/payouts/send', { id: wRow.id }, null, cookie)).status, 409, 'old Send cannot bypass choice');
+  assert.equal((await api('POST', '/api/admin/payouts/manual', { id: wRow.id }, null, cookie)).status, 409, 'Mark Paid cannot bypass choice');
+  queue = await api('GET', '/api/admin/queue', null, null, cookie);
+  const wDone = queue.data.payouts.find((p) => p.id === wRow.id);
+  assert.equal(wDone.refundChoice, 'wallet');
+  assert.equal(wDone.status, 'refunded-manual');
+
+  // Card road: test mode cannot send real money, but the choice still
+  // locks the row to card so wallet can never also pay it.
+  const c2 = await refundRow('Choice Card');
+  queue = await api('GET', '/api/admin/queue', null, null, cookie);
+  const cRow = queue.data.payouts.find((p) => p.roomCode === c2.code && p.kind === 'refund');
+  const toCard = await api('POST', '/api/admin/payouts/refund-choice', { id: cRow.id, choice: 'card' }, null, cookie);
+  assert.equal(toCard.status, 400, 'test row has no real card refund');
+  assert.equal((await api('POST', '/api/admin/payouts/refund-choice', { id: cRow.id, choice: 'wallet' }, null, cookie)).status, 409, 'card attempt locks wallet out');
+  bal = await api('GET', '/api/balance', null, c2.guest.token);
+  assert.equal(bal.data.balanceKobo, 0, 'wallet never credited');
+
+  const appJs = fs.readFileSync(path.join(root, 'whot/public/app.js'), 'utf8');
+  assert.match(appJs, /Refund to card/);
+  assert.match(appJs, /Refund to wallet/);
+  assert.match(appJs, /One road only\. Once you pick, the other road closes\./);
+});

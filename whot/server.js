@@ -137,6 +137,7 @@ function balanceAccount(accountId, name, email) {
   if (!doc.withdrawals || typeof doc.withdrawals !== 'object') doc.withdrawals = {};
   if (!doc.gifts || typeof doc.gifts !== 'object') doc.gifts = {};
   if (!Array.isArray(doc.giftAudit)) doc.giftAudit = [];
+  if (!doc.refundDecisions || typeof doc.refundDecisions !== 'object') doc.refundDecisions = {};
   let acct = doc.accounts[accountId];
   if (!acct) {
     acct = { accountId, name: name || '', email: email || null, balanceKobo: 0, fundedKobo: 0, firstSeenAt: Date.now(), ledger: [] };
@@ -185,6 +186,7 @@ function validWholeNaira(v, minKobo, maxKobo) {
 function giftAuditPush(row) {
   const doc = balancesStore.doc;
   if (!Array.isArray(doc.giftAudit)) doc.giftAudit = [];
+  if (!doc.refundDecisions || typeof doc.refundDecisions !== 'object') doc.refundDecisions = {};
   doc.giftAudit.push(Object.assign({ at: Date.now() }, row));
   if (doc.giftAudit.length > 5000) doc.giftAudit = doc.giftAudit.slice(-5000);
   balancesStore.save();
@@ -240,6 +242,17 @@ function ledgerMove(accountId, entry) {
   }
   return row;
 }
+
+// House refund choice: one row, one road. The decision is saved before
+// any money moves, so card and wallet can never both pay one refund.
+// A failed card attempt stays locked to card and can be retried there:
+// Paystack may have taken it even when the answer was lost.
+function refundDecision(id) {
+  const doc = balancesStore.doc;
+  if (!doc.refundDecisions || typeof doc.refundDecisions !== 'object') doc.refundDecisions = {};
+  return doc.refundDecisions[id] || null;
+}
+const REFUND_DONE = ['refunded', 'refunded-manual', 'paid', 'paid-manual'];
 function movablePrizes(accountId) {
   const moved = balancesStore.doc.movedPayouts || {};
   return payouts.mine(accountId).payouts.filter((p) =>
@@ -2889,7 +2902,14 @@ const server = http.createServer((req, res) => {
       return {
         id: p.id, kind: p.kind, roomCode: p.roomCode, amountKobo: p.amountKobo,
         status: p.status, name: p.name, why: p.why || null, email: p.email || null, note: p.note || null,
-        testMode: !!p.testMode, bank, createdAt: p.createdAt, updatedAt: p.updatedAt
+        testMode: !!p.testMode, bank, createdAt: p.createdAt, updatedAt: p.updatedAt,
+        refundChoice: (refundDecision(p.id) || {}).choice || null,
+        canRefundCard: p.kind === 'refund' && !!p.paymentRef && !REFUND_DONE.includes(p.status) &&
+          !['sending', 'refund-pending'].includes(p.status) &&
+          (!refundDecision(p.id) || refundDecision(p.id).choice === 'card'),
+        canRefundWallet: p.kind === 'refund' && !!p.accountId && !String(p.accountId).startsWith('g_') &&
+          !REFUND_DONE.includes(p.status) && !['sending', 'refund-pending'].includes(p.status) &&
+          (!refundDecision(p.id) || refundDecision(p.id).choice === 'wallet')
       };
     });
     // Test-mode claims live on the room; surface them so the desk flow
@@ -2967,6 +2987,11 @@ const server = http.createServer((req, res) => {
       let body;
       try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body' }); return; }
       const id = String(body.id || '');
+      const manualRow = payouts.get(id);
+      if (manualRow && manualRow.kind === 'refund') {
+        json(res, 409, { ok: false, error: 'refund-choice', message: 'Use Refund to card or Refund to wallet for this row.' });
+        return;
+      }
       if ((balancesStore.doc.movedPayouts || {})[id]) {
         json(res, 409, { ok: false, error: 'moved', message: 'This prize was moved into the player winnings balance. Do not pay it again.' });
         return;
@@ -3006,6 +3031,11 @@ const server = http.createServer((req, res) => {
       let body;
       try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body' }); return; }
       const sendId = String(body.id || '');
+      const sendRow = payouts.get(sendId);
+      if (sendRow && sendRow.kind === 'refund') {
+        json(res, 409, { ok: false, error: 'refund-choice', message: 'Use Refund to card or Refund to wallet for this row.' });
+        return;
+      }
       const sendWithdrawal = Object.values(balancesStore.doc.withdrawals || {}).find((w) => w.payoutId === sendId);
       if ((balancesStore.doc.movedPayouts || {})[sendId] || (sendWithdrawal && sendWithdrawal.status === 'rejected')) {
         json(res, 409, { ok: false, error: 'state', message: 'This payout is no longer payable from the queue.' });
@@ -3062,6 +3092,111 @@ const server = http.createServer((req, res) => {
         } };
       });
       json(res, out.status, out.body);
+    });
+    return;
+  }
+
+
+  if (pathname === '/api/admin/payouts/refund-choice' && req.method === 'POST') {
+    guard(async () => {
+      if (!adminOk(req)) { json(res, 401, { ok: false, error: 'auth', message: 'Open the desk first.' }); return; }
+      let body;
+      try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body' }); return; }
+      const id = String(body.id || '');
+      const choice = String(body.choice || '');
+      if (choice !== 'card' && choice !== 'wallet') {
+        json(res, 400, { ok: false, error: 'choice', message: 'Pick card or wallet.' }); return;
+      }
+      // Decide and save first, under the balance lock, so two taps or
+      // two admins can never send one refund down both roads.
+      const decided = await withBalanceLock(() => {
+        const row = payouts.get(id);
+        if (!row) return { status: 404, body: { ok: false, error: 'missing', message: 'That payout is not in the queue.' } };
+        if (row.kind !== 'refund') return { status: 400, body: { ok: false, error: 'kind', message: 'Only a refund row can go to card or wallet.' } };
+        const existing = refundDecision(id);
+        if (existing && existing.choice !== choice) {
+          return { status: 409, body: { ok: false, error: 'already-chosen', choice: existing.choice,
+            message: 'Already chosen: refund to ' + existing.choice + '. It cannot also go to ' + choice + '.' } };
+        }
+        if (!existing) {
+          if (REFUND_DONE.includes(row.status)) {
+            return { status: 409, body: { ok: false, error: 'state', message: 'This refund is already settled.' } };
+          }
+          if (['sending', 'refund-pending'].includes(row.status)) {
+            return { status: 409, body: { ok: false, error: 'state', message: 'Paystack is already refunding this to the card.' } };
+          }
+          if (choice === 'wallet' && (!row.accountId || String(row.accountId).startsWith('g_'))) {
+            return { status: 409, body: { ok: false, error: 'wallet', message: 'No wallet behind this refund. Refund to card.' } };
+          }
+          if (choice === 'card') {
+            if (!row.paymentRef) {
+              return { status: 409, body: { ok: false, error: 'card', message: 'No card payment behind this refund. Refund to wallet.' } };
+            }
+            const rec = payments.get(row.paymentRef);
+            if (rec && Number(rec.amountKobo) !== Number(row.amountKobo)) {
+              return { status: 409, body: { ok: false, error: 'amount', message: 'Card amount does not match this row. Refund to wallet, or check Paystack first.' } };
+            }
+            if (row.status === 'review') payouts.approve(id);
+            if (!['ready', 'failed', 'test'].includes(payouts.get(id).status)) {
+              return { status: 409, body: { ok: false, error: 'state', message: 'This refund cannot go to card now (' + payouts.get(id).status + ').' } };
+            }
+          }
+          balancesStore.doc.refundDecisions[id] = {
+            choice, at: Date.now(), amountKobo: row.amountKobo, accountId: row.accountId || null
+          };
+          balancesStore.save();
+        }
+        return { status: 200, row: payouts.get(id), decision: refundDecision(id), existed: !!existing };
+      });
+      if (!decided.row) { json(res, decided.status, decided.body); return; }
+      const row = decided.row;
+      if (choice === 'wallet') {
+        const out = await withBalanceLock(() => {
+          const decision = refundDecision(id);
+          const entry = ledgerMove(row.accountId, {
+            id: 'admin-refund-wallet:' + id,
+            kind: 'refund',
+            deltaKobo: row.amountKobo,
+            roomCode: row.roomCode,
+            name: row.name,
+            email: row.email || null,
+            why: 'Refund to wallet, house choice'
+          });
+          if (!entry) return { status: 500, body: { ok: false, error: 'wallet', message: 'Wallet credit did not land. Try again.' } };
+          // Card money in the wallet is for play, like funded money.
+          if (!decision.fundedApplied) {
+            decision.fundedApplied = true;
+            adjustFunded(row.accountId, row.amountKobo);
+            balancesStore.save();
+          }
+          const fresh = payouts.get(id);
+          let status = fresh.status;
+          if (!REFUND_DONE.includes(status)) {
+            const marked = payouts.markManual(id, 'Refund to wallet by house');
+            if (!marked.ok) return { status: 409, body: { ok: false, error: 'state', message: marked.message || 'Wallet credited, row not closed. Tap again.' } };
+            status = marked.status;
+          }
+          decision.status = status;
+          balancesStore.save();
+          return { status: 200, body: { ok: true, choice, status, already: !!decided.existed,
+            balanceKobo: entry.balanceAfterKobo, message: 'Refunded to wallet.' } };
+        });
+        json(res, out.status, out.body);
+        return;
+      }
+      // Card: the existing Paystack refund path. A retry after a
+      // failed attempt goes to card again, never to wallet.
+      if (REFUND_DONE.includes(row.status) || ['sending', 'refund-pending'].includes(row.status)) {
+        json(res, 200, { ok: true, choice, status: row.status, already: true, message: 'Refund to card already started.' });
+        return;
+      }
+      const sent = await payouts.send(id, 'desk-refund-card');
+      const decision = refundDecision(id);
+      if (decision) { decision.status = sent.status || payouts.get(id).status; balancesStore.save(); }
+      json(res, sent.ok ? 200 : 400, {
+        ok: !!sent.ok, choice, status: sent.status || payouts.get(id).status,
+        message: sent.ok ? 'Refund sent to card.' : ((sent.message || 'Card refund failed.') + ' This row stays on card. Tap Refund to card to retry.')
+      });
     });
     return;
   }
