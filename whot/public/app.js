@@ -1917,7 +1917,7 @@ function renderAdmin() {
     }).join(''); }
     const balances = state.adminData.balances || [];
     if (['players','overview'].includes(state.adminTab || 'overview')) body += '<div class="panel"><h2>Players</h2><input type="search" id="admin-player-filter" placeholder="Filter players by name or email" style="width:100%;min-height:48px;font-size:16px;margin-top:8px" value="' + esc(state.adminFilter || '') + '"><div style="margin-top:8px">' +
-      (balances.length ? balances.filter((b) => !state.adminFilter || (b.name + ' ' + (b.email || '')).toLowerCase().includes(state.adminFilter.toLowerCase())).map((b) =>
+      (balances.length ? balances.slice().sort((a,b)=>(b.balanceKobo||0)-(a.balanceKobo||0)).filter((b) => !state.adminFilter || (b.name + ' ' + (b.email || '')).toLowerCase().includes(state.adminFilter.toLowerCase())).map((b) =>
         '<div class="copy-row"><span class="grow"><b>' + esc(b.name || 'Player') + '</b> · ' + esc(b.email || '') + '</span><span class="badge paid">' + fmtKobo(b.balanceKobo) + '</span>' +
         '<input type="number" inputmode="numeric" placeholder="500" style="width:90px;min-height:44px;font-size:16px" id="credit-' + esc(b.accountId) + '">' +
         '<button class="btn btn-sm btn-gold" data-action="admin-credit" data-id="' + esc(b.accountId) + '" data-name="' + esc(b.name || 'Player') + '">Credit</button></div>').join('')
