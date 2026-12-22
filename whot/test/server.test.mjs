@@ -1569,6 +1569,7 @@ test('wallet fund, gifts, pay seat, withdraw cap', async () => {
   // history labels data
   const hist = await api('GET', '/api/wallet/history', null, b.token);
   assert.ok(hist.data.history.some((e) => e.kind === 'gift-received'));
+});
 test('live feed, fairness commit, spoof blocked, human never auto-acts', async () => {
   const host = { name: '<img src=x onerror=alert(1)>', guestId: 'feed-host-1234' };
   const created = await api('POST', '/api/rooms', { stakeNaira: 0, maxPlayers: 2, isPrivate: true, rules: { mode: 'standard' }, name: host.name, guestId: host.guestId });
@@ -1606,4 +1607,18 @@ test('live feed, fairness commit, spoof blocked, human never auto-acts', async (
     assert.equal(a.room.game.topCard.id, topBefore);
   }
   a.close();
+});
+test('no playable card hints', () => {
+  const appJs = fs.readFileSync(path.join(root, 'whot/public/app.js'), 'utf8');
+  const css = fs.readFileSync(path.join(root, 'whot/public/style.css'), 'utf8');
+  assert.ok(!appJs.includes('glowing') && !appJs.includes('cards glow'));
+  assert.ok(!appJs.includes("can ? ' playable'") && !appJs.includes('aria-disabled'));
+  assert.match(appJs, /It's your turn/);
+  assert.match(appJs, /That card can't go on/);
+  assert.match(appJs, /classList\.add\('reject'\)/);
+  assert.ok(!appJs.includes('drag.playable'));
+  assert.match(appJs, /function flyCard[\s\S]{0,80}reducedMotion\(\)/);
+  assert.ok(!css.includes('.hand-card.playable') && !css.includes('.hand-card.dim'));
+  const srv = fs.readFileSync(path.join(root, 'whot/server.js'), 'utf8');
+  assert.match(srv, /misses a turn\. ' \+ who \+ ' plays again/);
 });

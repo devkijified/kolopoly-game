@@ -1050,7 +1050,11 @@ function eventText(room, ev) {
     case 'hold-on': return 'Hold On! ' + who + ' plays again';
     case 'pick-two': return ev.pendingPick > 2 ? 'Blocked! ' + who + ' played ' + cardLabel(ev.card) + '. Pick ' + ev.pendingPick + ' moves on' : 'Pick Two! ' + who + ' played ' + cardLabel(ev.card);
     case 'pick-three': return 'Pick Three! ' + who + ' played ' + cardLabel(ev.card);
-    case 'suspension': return 'Suspension! ' + who + ' skipped the next player';
+    case 'suspension': {
+      const alive = room.players.filter((x) => !x.finished);
+      if (alive.length === 2) { const opp = alive.find((x) => x.id !== ev.playerId); return 'Suspension! ' + ((opp || {}).name || 'Opponent') + ' misses a turn. ' + who + ' plays again'; }
+      return 'Suspension! ' + who + ' skipped the next player';
+    }
     case 'general-market': return 'General Market! ' + who + ' played ' + cardLabel(ev.card) + '. Everyone else draws 1';
     case 'whot-called': return 'Whot! ' + who + ' asks for ' + shapeLabel(ev.calledShape || room.game.calledShape);
     case 'draw': return who + ' drew ' + (ev.count || 1) + ' from the Market';

@@ -1482,19 +1482,18 @@ function renderTable(room) {
     const isNew = !state.knownHandIds.has(card.id);
     const rot = ((i - mid) * (fits ? 3.4 : 2)).toFixed(1);
     const arc = Math.round(Math.abs(i - mid) * Math.abs(i - mid) * 1.6);
-    return '<button type="button" class="hand-card' + (can ? ' playable' : myTurn ? ' dim' : '') + (isNew ? ' deal-in' : '') + '"' +
-      ' style="margin-left:' + (i === 0 ? 0 : overlap) + 'px;--rot:' + rot + 'deg;--arc:' + arc + 'px;z-index:' + (can ? 20 + i : i + 1) +
+    return '<button type="button" class="hand-card' + (isNew ? ' deal-in' : '') + '"' +
+      ' style="margin-left:' + (i === 0 ? 0 : overlap) + 'px;--rot:' + rot + 'deg;--arc:' + arc + 'px;z-index:' + (i + 1) +
       ';animation-delay:' + (isNew ? Math.min(i * 60, 420) : 0) + 'ms"' +
       ' data-action="play-card" data-card-id="' + esc(card.id) + '"' +
-      ' aria-label="Play ' + esc(cardName(card)) + (can ? '' : ' (not playable now)') + '"' +
-      (can ? '' : ' aria-disabled="true"') + '>' + cardHtml(card) + '</button>';
+      ' aria-label="Play ' + esc(cardName(card)) + '">' + cardHtml(card) + '</button>';
   }).join('');
 
   const turnWho = playerById(room, g.currentPlayerId);
   let banner = '';
   if (room.status === 'finished') banner = 'Game finished';
   else if (room.paused) banner = 'Game paused';
-  else if (myTurn) banner = 'Your turn. Play a glowing card or pick from Market.';
+  else if (myTurn) banner = "It's your turn";
   else if (turnWho) banner = esc(turnWho.name) + ' is playing...';
 
   const called = g.calledShape
@@ -1550,8 +1549,8 @@ function renderTable(room) {
     '<div class="hand-wrap" id="hand-wrap"><div class="hand-scroll' + (fits ? ' fits' : ' scrolls') + '" id="hand-scroll">' + (handHtml || '<div class="hand-hint">No cards in hand.</div>') + '</div></div>' +
     (room.status === 'finished' ? '' :
       '<div class="hand-hint">' + (myTurn
-        ? (g.pendingPick ? 'Block with a 2, or tap Market to pick.' : 'Tap a glowing card to play it.')
-        : 'Your cards glow when it is your turn.') + '</div>') +
+        ? (g.pendingPick ? 'Block with a 2, or tap Market to pick.' : 'Tap a card to play it, or pick from Market.')
+        : 'Waiting for your turn.') + '</div>') +
     '</div></div>' +
     (room.pauseVote && room.pauseVote.awaitingYou ? pauseVoteHtml(room) : '') +
     (room.pauseVote && room.pauseVote.mine
@@ -1582,7 +1581,10 @@ function playCardById(el, cardId) {
   const playable = new Set((g.playableIds || []).map(String));
   if (g.currentPlayerId !== room.youId) { toast('Wait for your turn.'); return; }
   if (!playable.has(String(cardId))) {
-    toast(g.pendingPick ? 'That card cannot block. Play a 2 or tap Market.' : 'That card does not match. Match the shape or number, or pick from Market.');
+    const topName = g.topCard && g.topCard.shape === 'whot' && g.calledShape ? 'Whot (' + SHAPE_LABEL[g.calledShape] + ')' : cardName(g.topCard);
+    const hint = document.querySelector('.hand-hint');
+    if (hint) { const old = hint.textContent; hint.textContent = "That card can't go on " + topName; setTimeout(() => { if (hint.isConnected) hint.textContent = old; }, 2000); }
+    if (el && !reducedMotion()) { el.classList.add('reject'); setTimeout(() => el.classList.remove('reject'), 350); }
     sfx('error');
     return;
   }
@@ -1614,7 +1616,7 @@ function bindHandGestures() {
       id: ev.pointerId,
       cardEl,
       cardId: cardEl ? cardEl.dataset.cardId : null,
-      playable: !!(cardEl && cardEl.classList.contains('playable')),
+      
       x0: ev.clientX, y0: ev.clientY, t0: performance.now(),
       lastY: ev.clientY, lastT: performance.now(), vy: 0,
       mode: null,
@@ -1629,7 +1631,7 @@ function bindHandGestures() {
     drag.lastY = ev.clientY;
     drag.lastT = now;
     if (!drag.mode) {
-      if (drag.playable && dy < -14 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+      if (drag.cardEl && dy < -14 && Math.abs(dy) > Math.abs(dx) * 1.2) {
         drag.mode = 'flick';
         drag.cardEl.classList.add('flicking');
         const slot = $('.discard-slot');
@@ -3361,7 +3363,7 @@ document.addEventListener('click', async (ev) => {
     const f = state.room && state.room.fairness;
     if (!f) return;
     openSheet(sheetHead('Check the shuffle') + '<div style="padding:0 18px 18px" class="fairness-sheet">' +
-      '<p class="muted">The deck was shuffled on the server before the first card was dealt. The code above was published at the start. Check that SHA-256 of the seed plus the dealt order matches it.</p>' +
+      '<p class="muted">The deck was shuffled on the server before the first card was dealt. The code below was published at the start. Check that SHA-256 of the seed plus the dealt order matches it.</p>' +
       '<p><b>Code</b><br><span class="fair-mono">' + esc(f.commit) + '</span></p>' +
       '<p><b>Seed</b><br><span class="fair-mono">' + esc(f.seed || '') + '</span></p>' +
       '<p><b>Dealt order</b><br>' + esc((f.deckOrder || []).join(', ')) + '</p>' +
@@ -3474,7 +3476,7 @@ function flyClone(fromRect, toRect, html, opts) {
   if (reducedMotion() || !fromRect || !toRect) return;
   if (document.querySelectorAll('.fly-clone').length >= 8) return;
   const clone = document.createElement('div');
-  clone.className = 'fly-clone';
+  clone.className = 'fly-clone' + (opts.deal ? ' deal-clone' : '');
   clone.innerHTML = html;
   clone.style.left = fromRect.left + 'px';
   clone.style.top = fromRect.top + 'px';
@@ -3530,12 +3532,13 @@ function dealAnimation() {
   const market = rectOf('.market-btn');
   const hand = rectOf('#hand-wrap');
   const back = cardBackHtml();
-  for (let i = 0; i < 5; i++) flyClone(market, hand, back, { delay: i * 70, duration: 340 });
+  for (let i = 0; i < 5; i++) flyClone(market, hand, back, { delay: i * 70, duration: 340, deal: true });
   document.querySelectorAll('.opp-fan').forEach((fan, j) => {
-    for (let i = 0; i < 3; i++) flyClone(market, fan.getBoundingClientRect(), back, { delay: (j * 3 + i) * 70, duration: 340 });
+    for (let i = 0; i < 3; i++) flyClone(market, fan.getBoundingClientRect(), back, { delay: (j * 3 + i) * 70, duration: 340, deal: true });
   });
 }
 function flyCard(fromEl, toEl, shrink) {
+  if (reducedMotion()) return;
   if (!fromEl || !toEl || !fromEl.animate) return;
   try {
     const a = fromEl.getBoundingClientRect();
