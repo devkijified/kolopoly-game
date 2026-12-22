@@ -2918,7 +2918,7 @@ const server = http.createServer((req, res) => {
       .sort((a, b) => (b.balanceKobo || 0) - (a.balanceKobo || 0))
       .map((a) => ({
         accountId: a.accountId, name: a.name || namesStore.doc.names[a.accountId] || '', email: a.email || null,
-        balanceKobo: Math.max(0, a.balanceKobo || 0),
+        balanceKobo: Math.max(0, a.balanceKobo || 0), joinedAt: a.firstSeenAt || null,
         ledger: (a.ledger || []).slice(-20).reverse()
       }));
     json(res, 200, {
