@@ -4401,7 +4401,7 @@ function startDemo() {
 
 /* ---------------- Init ---------------- */
 async function init() {
-  if (state.demo) { startDemo(); return; }
+  if (state.demo) { startDemo(); if (window.__whotSplashReady) window.__whotSplashReady(); return; }
 
   if (location.pathname === '/admin') { renderAdmin(); return; }
 
@@ -4468,6 +4468,8 @@ async function init() {
       store.set('whot_token', null);
     }
   }
+
+  if (window.__whotSplashReady) { renderHome(); window.__whotSplashReady(); }
 
   if (reference && (reference.startsWith('whotfund') || params.get('fund') === '1')) {
     state.homeTab = 'wallet';

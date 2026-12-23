@@ -29,17 +29,356 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Whot">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<link rel="stylesheet" href="/style.css?v=20261223b">
-<link rel="stylesheet" href="/gaps.css?v=20261223b">
-<link rel="stylesheet" href="/voice.css?v=20261223b">
+<link rel="apple-touch-startup-image" href="/splash/splash-1206x2622.png" media="(device-width: 402px) and (device-height: 874px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
+<link rel="apple-touch-startup-image" href="/splash/splash-1179x2556.png" media="(device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
+<link rel="apple-touch-startup-image" href="/splash/splash-1290x2796.png" media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
+<link rel="apple-touch-startup-image" href="/splash/splash-1170x2532.png" media="(device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
+<link rel="apple-touch-startup-image" href="/splash/splash-1284x2778.png" media="(device-width: 428px) and (device-height: 926px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
+<link rel="apple-touch-startup-image" href="/splash/splash-828x1792.png" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)">
+<link rel="apple-touch-startup-image" href="/splash/splash-750x1334.png" media="(device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)">
+<style id="whot-splash-css">
+html, body {
+  margin: 0;
+  padding: 0;
+  background-color: #0B2A2A;
+  background-image: radial-gradient(125% 88% at 50% 36%, #1e6b4f 0%, #14493a 38%, #123F36 62%, #0B2A2A 84%, #061b1b 100%);
+  background-attachment: fixed;
+}
+#whot-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 99999;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: calc(20px + env(safe-area-inset-top, 0px)) 20px calc(28px + env(safe-area-inset-bottom, 0px));
+  background: radial-gradient(125% 88% at 50% 36%, #1e6b4f 0%, #14493a 38%, #123F36 62%, #0B2A2A 84%, #061b1b 100%);
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  will-change: opacity, transform;
+  opacity: 1;
+  transform: scale(1);
+  transition: opacity 320ms cubic-bezier(0.22, 1, 0.36, 1), transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+#whot-splash::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(90% 62% at 50% 42%, transparent 55%, rgba(0, 0, 0, 0.4) 100%),
+    radial-gradient(rgba(255, 246, 227, 0.05) 1px, transparent 1.15px);
+  background-size: 100% 100%, 13px 13px;
+}
+#whot-splash.ws-out {
+  opacity: 0;
+  transform: scale(1.035);
+  pointer-events: none;
+}
+.ws-stage {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  max-width: 340px;
+}
+.ws-glow {
+  position: absolute;
+  top: 42%;
+  left: 50%;
+  width: 280px;
+  height: 280px;
+  margin: -140px 0 0 -140px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 184, 0, 0.22) 0%, rgba(30, 107, 79, 0.14) 48%, transparent 72%);
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: ws-pulse 2.2s ease-in-out infinite;
+}
+.ws-cards {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+  height: 126px;
+  margin-bottom: 18px;
+}
+.ws-card {
+  position: relative;
+  width: 78px;
+  height: 112px;
+  margin: 0 -5px;
+  border-radius: 13px;
+  border: 2.5px solid #10201c;
+  background: linear-gradient(155deg, #fffef9 0%, #FFFDF7 46%, #f6ecd4 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    inset 0 -8px 14px rgba(180, 140, 60, 0.14),
+    0 2px 0 rgba(16, 32, 28, 0.9),
+    0 10px 18px rgba(0, 0, 0, 0.38);
+  overflow: hidden;
+  flex: 0 0 auto;
+  will-change: transform, opacity;
+  font-family: 'Fredoka', ui-rounded, 'SF Pro Rounded', system-ui, -apple-system, sans-serif;
+}
+.ws-card .ws-frame {
+  position: absolute;
+  inset: 5px;
+  border: 1.5px solid currentColor;
+  border-radius: 8px;
+  opacity: 0.38;
+  pointer-events: none;
+}
+.ws-card .ws-corner {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1;
+  font-weight: 700;
+  font-size: 16px;
+  z-index: 2;
+}
+.ws-card .ws-corner.tl { top: 6px; left: 6px; }
+.ws-card .ws-corner.br { bottom: 6px; right: 6px; transform: rotate(180deg); }
+.ws-card .ws-corner svg { width: 12px; height: 12px; margin-top: 1px; }
+.ws-card .ws-centre {
+  position: absolute;
+  inset: 18% 15%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.ws-card .ws-centre svg { width: 38px; height: 38px; }
+.ws-c1 { color: #d92b2b; z-index: 1; transform: translate3d(0, 8px, 0) rotate(-11deg); animation: ws-fan-1 620ms cubic-bezier(0.22, 1.28, 0.36, 1) 40ms both; }
+.ws-c2 { color: #ea7b0c; z-index: 2; transform: translate3d(0, 0, 0) rotate(-4deg); animation: ws-fan-2 620ms cubic-bezier(0.22, 1.28, 0.36, 1) 100ms both; }
+.ws-c3 {
+  color: #FFB800;
+  z-index: 3;
+  border-color: #050b09;
+  background:
+    radial-gradient(120% 90% at 50% 18%, rgba(255, 184, 0, 0.22), transparent 55%),
+    linear-gradient(160deg, #122a22 0%, #08120f 52%, #0d2019 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 215, 120, 0.5),
+    inset 0 -10px 18px rgba(0, 0, 0, 0.55),
+    0 2px 0 rgba(0, 0, 0, 0.95),
+    0 12px 22px rgba(0, 0, 0, 0.5);
+  transform: translate3d(0, -4px, 0) rotate(3deg);
+  animation: ws-fan-3 620ms cubic-bezier(0.22, 1.28, 0.36, 1) 160ms both;
+}
+.ws-c3 .ws-frame { border: 2px solid rgba(255, 184, 0, 0.88); opacity: 1; }
+.ws-c3 .ws-corner { color: #ffd76a; font-size: 15px; }
+.ws-c3 .ws-whot-word {
+  font-weight: 800;
+  font-size: 16px;
+  letter-spacing: 0.05em;
+  color: #FFB800;
+  text-shadow: 0 1.5px 0 rgba(0, 0, 0, 0.8);
+}
+.ws-c4 { color: #2563eb; z-index: 2; transform: translate3d(0, 7px, 0) rotate(10deg); animation: ws-fan-4 620ms cubic-bezier(0.22, 1.28, 0.36, 1) 220ms both; }
+.ws-brand-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  will-change: transform, opacity;
+  animation: ws-word-in 480ms cubic-bezier(0.22, 1, 0.36, 1) 120ms both;
+}
+.ws-mark {
+  width: 38px;
+  height: 46px;
+  border: 3px solid #10201c;
+  border-radius: 9px;
+  background: #fffdf6;
+  box-shadow: 3px 3px 0 #10201c;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+}
+.ws-word-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  line-height: 1;
+}
+.ws-wordmark {
+  font-family: 'Fredoka', ui-rounded, 'SF Pro Rounded', system-ui, -apple-system, sans-serif;
+  font-weight: 800;
+  font-size: 52px;
+  line-height: 0.92;
+  letter-spacing: 0.02em;
+  color: #FFB800;
+  text-shadow: 3px 3px 0 #10201c, -2px -2px 0 #10201c, 2px -2px 0 #10201c, -2px 2px 0 #10201c;
+}
+.ws-by {
+  margin-top: 4px;
+  font-family: 'Poppins', system-ui, -apple-system, sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: #fff6e3;
+  opacity: 0.88;
+}
+.ws-loader {
+  position: relative;
+  width: 116px;
+  height: 5px;
+  margin-top: 26px;
+  border-radius: 999px;
+  background: rgba(255, 246, 227, 0.14);
+  overflow: hidden;
+  will-change: opacity;
+  animation: ws-word-in 420ms ease 260ms both;
+}
+.ws-loader::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 52%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent 0%, #FFB800 50%, transparent 100%);
+  will-change: transform;
+  animation: ws-shimmer 1.15s ease-in-out infinite;
+}
+@keyframes ws-fan-1 {
+  0% { opacity: 0; transform: translate3d(52px, 38px, 0) scale(0.76) rotate(0deg); }
+  100% { opacity: 1; transform: translate3d(0, 8px, 0) scale(1) rotate(-11deg); }
+}
+@keyframes ws-fan-2 {
+  0% { opacity: 0; transform: translate3d(18px, 38px, 0) scale(0.76) rotate(0deg); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1) rotate(-4deg); }
+}
+@keyframes ws-fan-3 {
+  0% { opacity: 0; transform: translate3d(-18px, 38px, 0) scale(0.76) rotate(0deg); }
+  100% { opacity: 1; transform: translate3d(0, -4px, 0) scale(1) rotate(3deg); }
+}
+@keyframes ws-fan-4 {
+  0% { opacity: 0; transform: translate3d(-52px, 38px, 0) scale(0.76) rotate(0deg); }
+  100% { opacity: 1; transform: translate3d(0, 7px, 0) scale(1) rotate(10deg); }
+}
+@keyframes ws-word-in {
+  0% { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.96); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes ws-pulse {
+  0%, 100% { opacity: 0.7; transform: scale(0.94); }
+  50% { opacity: 1; transform: scale(1.08); }
+}
+@keyframes ws-shimmer {
+  0% { transform: translate3d(-110%, 0, 0); }
+  100% { transform: translate3d(210%, 0, 0); }
+}
+@media (max-height: 700px), (max-width: 375px) {
+  .ws-cards { height: 112px; margin-bottom: 14px; }
+  .ws-card { width: 68px; height: 98px; margin: 0 -4px; }
+  .ws-card .ws-centre svg { width: 32px; height: 32px; }
+  .ws-wordmark { font-size: 46px; }
+  .ws-loader { margin-top: 20px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ws-card, .ws-brand-row, .ws-glow, .ws-loader, .ws-loader::after { animation: none !important; opacity: 1 !important; }
+  #whot-splash.ws-out { transform: none; transition: opacity 240ms ease; }
+}
+html.ws-static .ws-card,
+html.ws-static .ws-brand-row,
+html.ws-static .ws-glow { animation: none !important; opacity: 1 !important; }
+html.ws-static .ws-loader { display: none !important; }
+</style>
+<link rel="stylesheet" href="/style.css?v=20261223c">
+<link rel="stylesheet" href="/gaps.css?v=20261223c">
+<link rel="stylesheet" href="/voice.css?v=20261223c">
 </head>
 <body>
+<div id="whot-splash" role="status" aria-label="Loading Whot by Kolopoly">
+  <div class="ws-glow" aria-hidden="true"></div>
+  <div class="ws-stage">
+    <div class="ws-cards" aria-hidden="true">
+      <div class="ws-card ws-c1">
+        <div class="ws-frame"></div>
+        <span class="ws-corner tl">7<svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="16" fill="none" stroke="#d92b2b" stroke-width="7"/></svg></span>
+        <span class="ws-centre"><svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="16" fill="none" stroke="#d92b2b" stroke-width="7"/></svg></span>
+        <span class="ws-corner br">7<svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="16" fill="none" stroke="#d92b2b" stroke-width="7"/></svg></span>
+      </div>
+      <div class="ws-card ws-c2">
+        <div class="ws-frame"></div>
+        <span class="ws-corner tl">5<svg viewBox="0 0 48 48"><path d="M24 4 L30 18 L45 19 L33.5 29 L37.5 44 L24 35.5 L10.5 44 L14.5 29 L3 19 L18 18 Z" fill="#ea7b0c" stroke="#10201c" stroke-width="2.5" stroke-linejoin="round"/></svg></span>
+        <span class="ws-centre"><svg viewBox="0 0 48 48"><path d="M24 4 L30 18 L45 19 L33.5 29 L37.5 44 L24 35.5 L10.5 44 L14.5 29 L3 19 L18 18 Z" fill="#ea7b0c" stroke="#10201c" stroke-width="2.5" stroke-linejoin="round"/></svg></span>
+        <span class="ws-corner br">5<svg viewBox="0 0 48 48"><path d="M24 4 L30 18 L45 19 L33.5 29 L37.5 44 L24 35.5 L10.5 44 L14.5 29 L3 19 L18 18 Z" fill="#ea7b0c" stroke="#10201c" stroke-width="2.5" stroke-linejoin="round"/></svg></span>
+      </div>
+      <div class="ws-card ws-c3">
+        <div class="ws-frame"></div>
+        <span class="ws-corner tl">20</span>
+        <span class="ws-centre"><span class="ws-whot-word">WHOT</span></span>
+        <span class="ws-corner br">20</span>
+      </div>
+      <div class="ws-card ws-c4">
+        <div class="ws-frame"></div>
+        <span class="ws-corner tl">14<svg viewBox="0 0 48 48"><path d="M24 7 L43 40 L5 40 Z" fill="#2563eb" stroke="#10201c" stroke-width="2.5" stroke-linejoin="round"/></svg></span>
+        <span class="ws-centre"><svg viewBox="0 0 48 48"><path d="M24 7 L43 40 L5 40 Z" fill="#2563eb" stroke="#10201c" stroke-width="2.5" stroke-linejoin="round"/></svg></span>
+        <span class="ws-corner br">14<svg viewBox="0 0 48 48"><path d="M24 7 L43 40 L5 40 Z" fill="#2563eb" stroke="#10201c" stroke-width="2.5" stroke-linejoin="round"/></svg></span>
+      </div>
+    </div>
+    <div class="ws-brand-row">
+      <span class="ws-mark" aria-hidden="true"><svg viewBox="0 0 48 48" width="22" height="22"><circle cx="24" cy="24" r="16" fill="none" stroke="#d92b2b" stroke-width="7"/></svg></span>
+      <span class="ws-word-col">
+        <span class="ws-wordmark">WHOT</span>
+        <span class="ws-by">by Kolopoly</span>
+      </span>
+    </div>
+    <div class="ws-loader" aria-hidden="true"></div>
+  </div>
+</div>
+<script>
+(function () {
+  var el = document.getElementById('whot-splash');
+  if (!el) return;
+  if (location.search.indexOf('splash-static=1') !== -1) {
+    document.documentElement.classList.add('ws-static');
+    window.__whotSplashReady = function () {};
+    return;
+  }
+  if (location.pathname === '/admin') {
+    el.remove();
+    window.__whotSplashReady = function () {};
+    return;
+  }
+  var started = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  var MIN_MS = 700;
+  var MAX_MS = 8000;
+  var done = false;
+  function dismiss() {
+    if (done) return;
+    done = true;
+    clearTimeout(maxTimer);
+    el.classList.add('ws-out');
+    setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 360);
+  }
+  var maxTimer = setTimeout(dismiss, MAX_MS);
+  window.__whotSplashReady = function () {
+    if (done) return;
+    var now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    var left = MIN_MS - (now - started);
+    if (left <= 0) dismiss();
+    else setTimeout(dismiss, left);
+  };
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function () {});
+    });
+  }
+})();
+</script>
 <div id="app" aria-live="polite"></div>
 <div id="modal-root"></div>
 <div id="callout-root" aria-hidden="true"></div>
 <div id="toast-root" aria-live="assertive"></div>
-<script src="/gaps.js?v=20261223b"></script>
-<script src="/app.js?v=20261223b"></script>
-<script src="/voice.js?v=20261223b"></script>
+<script src="/gaps.js?v=20261223c"></script>
+<script src="/app.js?v=20261223c"></script>
+<script src="/voice.js?v=20261223c"></script>
 </body>
 </html>

@@ -23,6 +23,32 @@ const voice = require('./voice');
 const { buildMobileconfigXml, readSignedProfile } = require('./mobileconfig');
 
 const PUBLIC = path.join(__dirname, 'public');
+function computeSwVersion() {
+  const hash = crypto.createHash('sha256');
+  const files = [
+    'index.html', 'style.css', 'gaps.css', 'voice.css',
+    'app.js', 'gaps.js', 'voice.js', 'manifest.webmanifest', 'sw.js'
+  ];
+  for (const f of files) {
+    try {
+      const p = path.join(PUBLIC, f);
+      const st = fs.statSync(p);
+      hash.update(f + ':' + st.size + ':' + Math.floor(st.mtimeMs) + '|');
+      hash.update(fs.readFileSync(p));
+    } catch (e) { /* optional */ }
+  }
+  for (const dir of ['icons', 'splash', 'vendor']) {
+    try {
+      const names = fs.readdirSync(path.join(PUBLIC, dir)).sort();
+      for (const n of names) {
+        const st = fs.statSync(path.join(PUBLIC, dir, n));
+        hash.update(dir + '/' + n + ':' + st.size + '|');
+      }
+    } catch (e) { /* optional */ }
+  }
+  return hash.digest('hex').slice(0, 12);
+}
+const SW_VERSION = computeSwVersion();
 const FONT_DIR = path.join(__dirname, '..', 'public', 'fonts');
 const DATA_DIR = process.env.WHOT_DATA_DIR || path.join(__dirname, '..', 'data', 'whot');
 const PORT = Number(process.env.PORT) || 4380;
@@ -3593,6 +3619,29 @@ const server = http.createServer((req, res) => {
     const base = path.basename(pathname);
     if (!/^[\w.-]+$/.test(base)) { res.writeHead(404); res.end(); return; }
     sendFile(res, path.join(PUBLIC, 'icons', base), 'public, max-age=604800');
+    return;
+  }
+  if (pathname.startsWith('/splash/')) {
+    const base = path.basename(pathname);
+    if (!/^[\w.-]+$/.test(base)) { res.writeHead(404); res.end(); return; }
+    sendFile(res, path.join(PUBLIC, 'splash', base), 'public, max-age=604800');
+    return;
+  }
+  if (pathname === '/sw.js') {
+    try {
+      const raw = fs.readFileSync(path.join(PUBLIC, 'sw.js'), 'utf8');
+      const body = raw.replace(/__WHOT_SW_VERSION__/g, SW_VERSION);
+      res.writeHead(200, {
+        'Content-Type': 'text/javascript; charset=utf-8',
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        'Service-Worker-Allowed': '/',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.end(body);
+    } catch (e) {
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('Not found');
+    }
     return;
   }
   if (pathname === '/style.css' || pathname === '/app.js' || pathname === '/gaps.css' || pathname === '/gaps.js' || pathname === '/voice.js' || pathname === '/voice.css') {
