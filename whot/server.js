@@ -282,6 +282,36 @@ function balanceView(accountId) {
     withdrawals: Object.values(balancesStore.doc.withdrawals || {})
       .filter((w) => w.accountId === accountId)
       .sort((a, b) => b.at - a.at).slice(0, 10)
+      .map((w) => {
+        const p = w.payoutId ? payouts.get(w.payoutId) : null;
+        const pStatus = p ? p.status : null;
+        let uiStatus = 'requested';
+        let statusLabel = 'Requested';
+        if (w.status === 'rejected') {
+          uiStatus = 'rejected';
+          statusLabel = 'Returned to wallet';
+        } else if (w.status === 'paid' || pStatus === 'paid' || pStatus === 'paid-manual') {
+          uiStatus = 'paid';
+          statusLabel = 'Paid';
+        } else if (w.status === 'sent' || ['sending', 'ongoing', 'processing'].includes(pStatus)) {
+          uiStatus = 'processing';
+          statusLabel = 'Processing';
+        }
+        const updatedAt = w.updatedAt || (p && p.updatedAt) || w.at;
+        const paidAt = uiStatus === 'paid' ? (w.paidAt || updatedAt) : null;
+        return {
+          id: w.id,
+          amountKobo: w.amountKobo,
+          payoutId: w.payoutId || null,
+          status: uiStatus,
+          statusLabel,
+          rawStatus: w.status,
+          at: w.at,
+          requestedAt: w.at,
+          updatedAt,
+          paidAt
+        };
+      })
   };
 }
 
@@ -635,7 +665,8 @@ const BADGE_DEFS = [
   { id: 'streak-14', name: '14 day streak', icon: '🔥' },
   { id: 'streak-30', name: '30 day streak', icon: '🔥' },
   { id: 'streak-100', name: '100 day streak', icon: '🔥' },
-  { id: 'challenge', name: 'Daily challenge', icon: '🎯' }
+  { id: 'challenge', name: 'Daily challenge', icon: '🎯' },
+  { id: 'weekly-cup', name: 'Weekly Cup winner', icon: '🏆' }
 ];
 const CHALLENGES = [
   { id: 'win-1', text: 'Win a game', target: 1 },
@@ -718,11 +749,48 @@ function publicProfile(p) {
     lastMilestone: p.lastMilestone || null
   };
 }
+function finalizeWeeklyCup(currentWeekKey) {
+  const wkNow = currentWeekKey || lagosWeekKey();
+  const doc = streaksStore.doc;
+  if (!doc.accounts || typeof doc.accounts !== 'object') return null;
+  if (!doc.weeklyCupWinners || typeof doc.weeklyCupWinners !== 'object') doc.weeklyCupWinners = {};
+  const byWeek = {};
+  for (const p of Object.values(doc.accounts)) {
+    if (!p || !p.accountId || String(p.accountId).startsWith('g_')) continue;
+    if (!p.weekly || !p.weekly.weekKey || p.weekly.weekKey >= wkNow || !(p.weekly.wins > 0)) continue;
+    if (doc.weeklyCupWinners[p.weekly.weekKey]) continue;
+    if (!byWeek[p.weekly.weekKey]) byWeek[p.weekly.weekKey] = [];
+    byWeek[p.weekly.weekKey].push(p);
+  }
+  let changed = false;
+  for (const [wk, list] of Object.entries(byWeek)) {
+    list.sort((a, b) => (b.weekly.wins - a.weekly.wins) || (a.weekly.games - b.weekly.games) || ((a.updatedAt || 0) - (b.updatedAt || 0)));
+    const champ = list[0];
+    if (champ) {
+      awardBadge(champ, 'weekly-cup');
+      doc.weeklyCupWinners[wk] = {
+        weekKey: wk,
+        accountId: champ.accountId,
+        name: champ.name || (namesStore.doc.names && namesStore.doc.names[champ.accountId]) || 'Player',
+        wins: champ.weekly.wins,
+        games: champ.weekly.games,
+        awardedAt: Date.now()
+      };
+      changed = true;
+    }
+  }
+  if (changed) streaksStore.save();
+  const keys = Object.keys(doc.weeklyCupWinners).filter((k) => k < wkNow).sort();
+  return keys.length ? doc.weeklyCupWinners[keys[keys.length - 1]] : null;
+}
+
 function recordProfileFinish(room) {
   if (room.profileRecorded) return;
   room.profileRecorded = true;
   const today = lagosDay();
   const weekKey = lagosWeekKey();
+  finalizeWeeklyCup(weekKey);
+  const isFreeGame = !(room.stakeNaira > 0);
   const ch = challengeForDay(today);
   for (const player of room.players) {
     if (player.isBot || String(player.id).startsWith('g_')) continue;
@@ -744,11 +812,13 @@ function recordProfileFinish(room) {
       if (p.dayStreak > 0 && p.dayStreak % 7 === 0) p.shield = true;
     }
     p.games += 1;
-    if (!p.weekly || p.weekly.weekKey !== weekKey) p.weekly = { weekKey, wins: 0, games: 0 };
-    p.weekly.games += 1;
+    if (isFreeGame) {
+      if (!p.weekly || p.weekly.weekKey !== weekKey) p.weekly = { weekKey, wins: 0, games: 0 };
+      p.weekly.games += 1;
+    }
     if (won) {
       p.wins += 1;
-      p.weekly.wins += 1;
+      if (isFreeGame) p.weekly.wins += 1;
       p.winStreak += 1;
       p.bestWinStreak = Math.max(p.bestWinStreak, p.winStreak);
       awardBadge(p, 'first-win');
@@ -800,6 +870,7 @@ function roomView(room, viewerId) {
     hostId: room.hostId,
     youId: viewerId || null,
     isPrivate: !!room.isPrivate,
+    quickMatch: !!room.quickMatch,
     maxPlayers: room.maxPlayers,
     stakeNaira: room.stakeNaira,
     potKobo: money.potKobo,
@@ -1773,6 +1844,7 @@ function createRoom(who, body) {
     hostId: who.id,
     status: 'lobby',
     isPrivate: !!body.isPrivate,
+    quickMatch: !!body.quickMatch,
     maxPlayers,
     stakeNaira,
     rules: engine.normalizeRules(body.rules || {}),
@@ -2289,9 +2361,112 @@ const server = http.createServer((req, res) => {
         players: r.players.length,
         maxPlayers: r.maxPlayers,
         rules: r.rules,
+        housePercent: HOUSE,
+        quickMatch: !!r.quickMatch,
         status: r.status
       }));
     json(res, 200, { ok: true, rooms: open });
+    return;
+  }
+  const previewRoute = pathname.match(/^\/api\/rooms\/([A-Za-z0-9]+)\/preview$/);
+  if (previewRoute && req.method === 'GET') {
+    const room = rooms.get(previewRoute[1].toUpperCase());
+    if (!room) { json(res, 404, { ok: false, error: 'unknown', message: 'No table with that code.' }); return; }
+    const potNaira = room.stakeNaira * room.maxPlayers;
+    const winnerGetsNaira = Math.round(potNaira * (1 - HOUSE / 100));
+    json(res, 200, {
+      ok: true,
+      room: {
+        code: room.code,
+        hostName: (playerById(room, room.hostId) || {}).name || 'Host',
+        stakeNaira: room.stakeNaira,
+        players: room.players.length,
+        maxPlayers: room.maxPlayers,
+        status: room.status,
+        rules: room.rules,
+        housePercent: HOUSE,
+        potNaira,
+        winnerGetsNaira
+      }
+    });
+    return;
+  }
+  if (pathname === '/api/quick-match' && req.method === 'POST') {
+    guard(async () => {
+      let body;
+      try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body', message: 'That request was not valid.' }); return; }
+      const who = identity(req, body);
+      if (!who) { json(res, 401, { ok: false, error: 'auth', message: 'Enter your name, or sign in with your email.' }); return; }
+      const stakeNaira = Math.round(Number(body.stakeNaira) || 0);
+      const ALLOWED_QM_STAKES = [0, 100, 200, 500, 1000, 2000, 5000];
+      if (!ALLOWED_QM_STAKES.includes(stakeNaira)) {
+        json(res, 400, { ok: false, error: 'stake', message: 'Pick Free or one of the allowed stakes.' });
+        return;
+      }
+      if (stakeNaira > 0 && !who.account) {
+        json(res, 401, { ok: false, error: 'auth', message: 'Sign in with your email to quick match for stakes.' });
+        return;
+      }
+      const maxPlayers = Number(body.maxPlayers) === 4 ? 4 : 2;
+      const out = await withBalanceLock(() => {
+        const existingMine = [...rooms.values()].find((r) =>
+          r.status === 'lobby' && !r.isPrivate && r.stakeNaira === stakeNaira &&
+          r.maxPlayers === maxPlayers && (!r.rules || r.rules.mode !== 'custom') &&
+          r.players.some((p) => p.id === who.id)
+        );
+        if (existingMine) {
+          return {
+            status: 200,
+            body: {
+              ok: true,
+              matched: existingMine.players.length > 1,
+              waiting: existingMine.players.length < existingMine.maxPlayers,
+              room: roomView(existingMine, who.id)
+            }
+          };
+        }
+        const candidates = [...rooms.values()]
+          .filter((r) =>
+            r.status === 'lobby' && !r.isPrivate &&
+            r.stakeNaira === stakeNaira &&
+            r.maxPlayers === maxPlayers &&
+            (!r.rules || r.rules.mode !== 'custom') &&
+            r.players.length < r.maxPlayers &&
+            !r.players.some((p) => p.id === who.id) &&
+            (stakeNaira === 0 || !r.players.some((p) => p.isBot))
+          )
+          .sort((a, b) => a.createdAt - b.createdAt);
+        if (candidates.length) {
+          const target = candidates[0];
+          const joined = joinRoom(target, who);
+          if (joined.status === 200) {
+            return {
+              status: 200,
+              body: Object.assign({}, joined.body, {
+                matched: true,
+                waiting: target.players.length < target.maxPlayers
+              })
+            };
+          }
+          return joined;
+        }
+        const made = createRoom(who, {
+          stakeNaira,
+          maxPlayers,
+          isPrivate: false,
+          quickMatch: true,
+          rules: { mode: 'standard' }
+        });
+        if (made.status === 200) {
+          return {
+            status: 200,
+            body: Object.assign({}, made.body, { matched: false, waiting: true })
+          };
+        }
+        return made;
+      });
+      json(res, out.status, out.body);
+    });
     return;
   }
   if (pathname === '/api/rooms' && req.method === 'POST') {
@@ -2309,6 +2484,7 @@ const server = http.createServer((req, res) => {
   if (pathname === '/api/profile' && req.method === 'GET') {
     const acct = accountOf(req);
     if (!acct) { json(res, 401, { ok: false, error: 'auth', message: 'Sign in first.' }); return; }
+    finalizeWeeklyCup(lagosWeekKey());
     const p = profileRecord(acct.accountId, namesStore.doc.names[acct.accountId] || '');
     json(res, 200, { ok: true, profile: publicProfile(p) });
     return;
@@ -2356,12 +2532,30 @@ const server = http.createServer((req, res) => {
   if (pathname === '/api/leaderboard' && req.method === 'GET') {
     if (url.searchParams.get('tab') === 'week') {
       const weekKey = lagosWeekKey();
+      const lastWinner = finalizeWeeklyCup(weekKey);
       const weekly = Object.values(streaksStore.doc.accounts || {})
-        .filter((p) => p.weekly && p.weekly.weekKey === weekKey && p.weekly.games > 0)
-        .sort((a, b) => (b.weekly.wins - a.weekly.wins) || (a.weekly.games - b.weekly.games))
-        .slice(0, 20)
-        .map((p) => ({ id: p.accountId, name: p.name, games: p.weekly.games, wins: p.weekly.wins, streak: p.winStreak, bestStreak: p.bestWinStreak, wonKobo: 0 }));
-      json(res, 200, { ok: true, tab: 'week', weekKey, players: weekly });
+        .filter((p) => p && p.accountId && !String(p.accountId).startsWith('g_') && p.weekly && p.weekly.weekKey === weekKey && p.weekly.games > 0)
+        .sort((a, b) => (b.weekly.wins - a.weekly.wins) || (a.weekly.games - b.weekly.games) || ((a.updatedAt || 0) - (b.updatedAt || 0)))
+        .slice(0, 10)
+        .map((p) => ({
+          id: p.accountId,
+          name: p.name || (namesStore.doc.names && namesStore.doc.names[p.accountId]) || 'Player',
+          games: p.weekly.games,
+          wins: p.weekly.wins,
+          streak: p.winStreak,
+          bestStreak: p.bestWinStreak,
+          wonKobo: 0,
+          hasCupBadge: Array.isArray(p.badges) && p.badges.some((b) => b.id === 'weekly-cup')
+        }));
+      json(res, 200, {
+        ok: true,
+        tab: 'week',
+        weekKey,
+        freeOnly: true,
+        prizeNote: 'Free games only. Top 10 by wins (Mon–Sun WAT). No cash prizes — winner gets the Weekly Cup badge.',
+        lastWinner,
+        players: weekly
+      });
       return;
     }
     const players = Object.values(leaderboardStore.doc.players || {})
@@ -2917,7 +3111,7 @@ const server = http.createServer((req, res) => {
         try {
           const sent = await payouts.send(out.payoutId, 'auto-withdraw');
           const w = balancesStore.doc.withdrawals[out.withdrawalId];
-          if (w && ['paid','paid-manual','sent','ongoing','pending'].includes(sent.status)) { w.status = sent.status === 'pending' || sent.status === 'ongoing' ? 'sent' : 'paid'; balancesStore.save(); }
+          if (w && ['paid','paid-manual','sent','ongoing','pending'].includes(sent.status)) { w.status = sent.status === 'pending' || sent.status === 'ongoing' ? 'sent' : 'paid'; w.updatedAt = Date.now(); if (w.status === 'paid') w.paidAt = w.updatedAt; balancesStore.save(); }
           if (sent.ok) out.body.message = 'Withdrawal sent to your bank. Balance left: ' + naira(out.body.balanceKobo) + '.';
         } catch (e) { /* stays queued, house mail already sent */ }
       }
@@ -3156,6 +3350,8 @@ const server = http.createServer((req, res) => {
       }
       if (withdrawal && payMode === 'test') {
         withdrawal.status = 'paid';
+        withdrawal.paidAt = Date.now();
+        withdrawal.updatedAt = withdrawal.paidAt;
         balancesStore.save();
         json(res, 200, { ok: true, status: 'paid-manual', testMode: true });
         return;
@@ -3172,6 +3368,8 @@ const server = http.createServer((req, res) => {
       const out = payouts.markManual(id, body.note || 'paid by hand');
       if (out.ok && withdrawal) {
         withdrawal.status = 'paid';
+        withdrawal.paidAt = Date.now();
+        withdrawal.updatedAt = withdrawal.paidAt;
         balancesStore.save();
       }
       json(res, out.ok ? 200 : 400, out.ok ? { ok: true, status: out.status } : { ok: false, error: out.error, message: out.message });
@@ -3197,6 +3395,12 @@ const server = http.createServer((req, res) => {
       const out = await payouts.send(sendId, 'desk');
       if (sendWithdrawal && ['paid', 'paid-manual'].includes(out.status)) {
         sendWithdrawal.status = 'paid';
+        sendWithdrawal.paidAt = Date.now();
+        sendWithdrawal.updatedAt = sendWithdrawal.paidAt;
+        balancesStore.save();
+      } else if (sendWithdrawal && ['sending', 'ongoing', 'pending', 'sent'].includes(out.status)) {
+        sendWithdrawal.status = 'sent';
+        sendWithdrawal.updatedAt = Date.now();
         balancesStore.save();
       }
       json(res, out.ok ? 200 : 400, out.ok ? { ok: true, status: out.status } : { ok: false, error: out.error, message: out.message });
@@ -3370,7 +3574,7 @@ const server = http.createServer((req, res) => {
     sendFile(res, path.join(PUBLIC, 'icons', base), 'public, max-age=604800');
     return;
   }
-  if (pathname === '/style.css' || pathname === '/app.js') {
+  if (pathname === '/style.css' || pathname === '/app.js' || pathname === '/gaps.css' || pathname === '/gaps.js') {
     sendFile(res, path.join(PUBLIC, pathname.slice(1)), 'no-cache');
     return;
   }
@@ -3582,6 +3786,34 @@ wss.on('connection', (ws) => {
         audit(room, 'bot-added', { name });
         persistRooms();
         broadcast(room);
+        break;
+      }
+      case 'call_last_card': {
+        if (room.status !== 'playing' || !room.game || room.game.finished) { fail('The match is not running.'); break; }
+        const out = engine.callLastCard(room.game, playerId);
+        if (!out.ok) { fail(out.message); break; }
+        const who = playerById(room, playerId);
+        audit(room, 'call-last-card', { playerId });
+        announce(room, 'last-card', (who ? who.name : 'Player') + ' called Last Card!', playerId);
+        persistRooms();
+        broadcast(room);
+        break;
+      }
+      case 'catch_last_card': {
+        if (room.status !== 'playing' || !room.game || room.game.finished) { fail('The match is not running.'); break; }
+        const targetId = String(msg.targetId || '');
+        const out = engine.catchLastCard(room.game, playerId, targetId);
+        if (!out.ok) { fail(out.message); break; }
+        const catcher = playerById(room, playerId);
+        const target = playerById(room, targetId);
+        audit(room, 'catch-last-card', { catcherId: playerId, targetId, drawn: out.drawn });
+        announce(room, 'last-card-caught', (catcher ? catcher.name : 'Opponent') + ' caught ' + (target ? target.name : 'a player') + '! Pick ' + out.drawn + '.', playerId);
+        if (room.game.finished) {
+          finishRoom(room);
+        } else {
+          persistRooms();
+          broadcast(room);
+        }
         break;
       }
       case 'set_rules': {

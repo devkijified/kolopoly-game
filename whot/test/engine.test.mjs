@@ -17,6 +17,8 @@ const {
   playableCards,
   playCard,
   drawCards,
+  callLastCard,
+  catchLastCard,
   forfeit,
   publicState
 } = engine;
@@ -90,14 +92,14 @@ test('deck is the standard 54 with per-shape counts and 5 whots', () => {
 });
 
 test('normalizeRules: standard forces toggles off, custom keeps them', () => {
-  assert.deepEqual(normalizeRules(null), { mode: 'standard', noPick3: false, noBlockPick2: false, eightHoldOn: false, noWhot20: false, noReshuffle: false });
+  assert.deepEqual(normalizeRules(null), { mode: 'standard', noPick3: false, noBlockPick2: false, eightHoldOn: false, noWhot20: false, noReshuffle: false, callLastCard: false });
   assert.deepEqual(
     normalizeRules({ mode: 'standard', noPick3: true, noBlockPick2: true, eightHoldOn: true, noWhot20: true }),
-    { mode: 'standard', noPick3: false, noBlockPick2: false, eightHoldOn: false, noWhot20: false, noReshuffle: false }
+    { mode: 'standard', noPick3: false, noBlockPick2: false, eightHoldOn: false, noWhot20: false, noReshuffle: false, callLastCard: false }
   );
   assert.deepEqual(
     normalizeRules({ mode: 'custom', noPick3: true, eightHoldOn: true }),
-    { mode: 'custom', noPick3: true, noBlockPick2: false, eightHoldOn: true, noWhot20: false, noReshuffle: false }
+    { mode: 'custom', noPick3: true, noBlockPick2: false, eightHoldOn: true, noWhot20: false, noReshuffle: false, callLastCard: false }
   );
   assert.equal(normalizeRules({ noPick3: true }).mode, 'custom');
   assert.equal(normalizeRules({ noWhot20: true }).mode, 'custom');
@@ -1187,4 +1189,62 @@ test('Standard mode still reshuffles and forces noReshuffle off', () => {
   assert.equal(second.drawn, 1);
   assert.equal(state.finished, false, 'reshuffle supplied the draw');
   assert.ok(second.events.some((e) => e.kind === 'reshuffle'));
+});
+
+test('optional Call Last card rule: call prevents catch, uncalled allows catch (+2), clears on next turn', () => {
+  const deck = [
+    // deal 5 each to a, b (10 cards), then start card, then market
+    { id: 'c1', shape: 'circle', value: 3 }, { id: 'b1', shape: 'circle', value: 4 },
+    { id: 'c2', shape: 'circle', value: 7 }, { id: 'b2', shape: 'circle', value: 10 },
+    { id: 'c3', shape: 'circle', value: 11 }, { id: 'b3', shape: 'circle', value: 12 },
+    { id: 'c4', shape: 'circle', value: 13 }, { id: 'b4', shape: 'triangle', value: 3 },
+    { id: 'c5', shape: 'triangle', value: 4 }, { id: 'b5', shape: 'triangle', value: 7 },
+    { id: 's0', shape: 'circle', value: 9 },
+    { id: 'm1', shape: 'square', value: 3 }, { id: 'm2', shape: 'square', value: 7 },
+    { id: 'm3', shape: 'star', value: 3 }, { id: 'm4', shape: 'star', value: 4 }
+  ];
+  // 1) Catch succeeds when player drops to 1 card without calling
+  const g1 = createGame({ playerIds: ['a', 'b'], rules: { mode: 'custom', callLastCard: true }, deck });
+  assert.equal(g1.rules.callLastCard, true);
+  // Trim a's hand to 2 cards so next play drops to 1
+  g1.hands.a = [{ id: 'c1', shape: 'circle', value: 3 }, { id: 'c5', shape: 'triangle', value: 4 }];
+  const p1 = playCard(g1, 'a', 'c1');
+  assert.equal(p1.ok, true);
+  assert.deepEqual(publicState(g1, 'a').lastCardUncalledIds, ['a']);
+  assert.ok(!p1.events.some((e) => e.kind === 'last-card'), 'no auto Last Card event when callLastCard is on');
+  const caught = catchLastCard(g1, 'b', 'a');
+  assert.equal(caught.ok, true);
+  assert.equal(caught.drawn, 2);
+  assert.equal(g1.hands.a.length, 3);
+  assert.deepEqual(publicState(g1, 'a').lastCardUncalledIds, []);
+
+  // 2) Calling Last card prevents being caught
+  const g2 = createGame({ playerIds: ['a', 'b'], rules: { mode: 'custom', callLastCard: true }, deck });
+  g2.hands.a = [{ id: 'c1', shape: 'circle', value: 3 }, { id: 'c5', shape: 'triangle', value: 4 }];
+  playCard(g2, 'a', 'c1');
+  const called = callLastCard(g2, 'a');
+  assert.equal(called.ok, true);
+  assert.deepEqual(publicState(g2, 'a').lastCardUncalledIds, []);
+  const lateCatch = catchLastCard(g2, 'b', 'a');
+  assert.equal(lateCatch.ok, false);
+
+  // 3) Reaching next turn clears catchability
+  const g3 = createGame({ playerIds: ['a', 'b'], rules: { mode: 'custom', callLastCard: true }, deck });
+  g3.hands.a = [{ id: 'c1', shape: 'circle', value: 3 }, { id: 'c5', shape: 'triangle', value: 4 }];
+  playCard(g3, 'a', 'c1');
+  assert.deepEqual(publicState(g3, 'b').lastCardUncalledIds, ['a']);
+  // b plays a card -> turn advances back to a -> a is no longer catchable
+  const pb = playCard(g3, 'b', 'b1');
+  assert.equal(pb.ok, true);
+  assert.deepEqual(publicState(g3, 'b').lastCardUncalledIds, []);
+  assert.equal(catchLastCard(g3, 'b', 'a').ok, false);
+
+  // 4) Standard rules are unaffected (callLastCard off by default)
+  const gStd = createGame({ playerIds: ['a', 'b'], rules: { mode: 'standard' }, deck });
+  assert.equal(gStd.rules.callLastCard, false);
+  gStd.hands.a = [{ id: 'c1', shape: 'circle', value: 3 }, { id: 'c5', shape: 'triangle', value: 4 }];
+  const pStd = playCard(gStd, 'a', 'c1');
+  assert.ok(pStd.events.some((e) => e.kind === 'last-card'), 'standard rules still auto-shout Last Card');
+  assert.deepEqual(publicState(gStd, 'a').lastCardUncalledIds, []);
+  assert.equal(catchLastCard(gStd, 'b', 'a').ok, false);
 });
