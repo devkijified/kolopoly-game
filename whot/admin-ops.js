@@ -93,7 +93,7 @@ function createAdminOps(deps) {
     voidStakedRoom, queueRefund, releaseBalanceStake, closeIdleFreeRoom,
     roomLastActivityAt, persistRooms, broadcast, auditRoom, announceRoom,
     adminToken, adminOk, clientIp, allow, readJson, json,
-    moneyView, playerById, adminPayouts
+    moneyView, playerById, adminPayouts, dva
   } = deps;
 
   const settingsFile = path.join(DATA_DIR, 'admin-settings.json');
@@ -481,7 +481,8 @@ function createAdminOps(deps) {
       banned: !!ban,
       banReason: ban ? ban.reason : null,
       bannedAt: ban ? ban.bannedAt : null,
-      hasCupBadge: !!(prof && Array.isArray(prof.badges) && prof.badges.some((b) => b.id === 'weekly-cup'))
+      hasCupBadge: !!(prof && Array.isArray(prof.badges) && prof.badges.some((b) => b.id === 'weekly-cup')),
+      dva: dva ? dva.getForAccount(id) : null
     };
   }
 
@@ -622,6 +623,7 @@ function createAdminOps(deps) {
       housePercentReadOnly: true,
       payMode,
       payoutMode: process.env.KP_PAYOUT_MODE === 'auto' ? 'auto' : 'manual',
+      dvaTopups: dva ? dva.recentSummary(15) : { credits: [], unmatched: [], totalAccounts: 0, lastSweepAt: 0 },
       cup: {
         enabled: settings.weeklyCup.enabled,
         name: settings.weeklyCup.name,
@@ -635,6 +637,16 @@ function createAdminOps(deps) {
   // Returns true if handled, false otherwise.
   function handleRequest(req, res, pathname, url, guard) {
     if (!pathname.startsWith('/api/admin/')) return false;
+
+    if (pathname === '/api/admin/dva/reconcile' && req.method === 'POST') {
+      if (!requireAdminWrite(req, res)) return true;
+      if (!dva) { json(res, 503, { ok: false, error: 'not-set-up', message: 'DVA is not set up.' }); return true; }
+      guard(async () => {
+        const out = await dva.reconcile();
+        json(res, 200, Object.assign({ ok: true }, out));
+      });
+      return true;
+    }
 
     // 1. Dashboard
     if (pathname === '/api/admin/dashboard' && req.method === 'GET') {

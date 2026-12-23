@@ -13,7 +13,13 @@ export function startFakePaystack(port) {
     otp: '123456',
     savedRecipients: [
       { recipient_code: 'RCP_existing_opay', type: 'nuban', active: true, is_deleted: false, currency: 'NGN', details: { account_number: '0999888777', bank_code: '999001', bank_name: 'OPay Digital Services Limited (OPay)' } }
-    ]
+    ],
+    customers: new Map(), // email -> { customer_code, email, first_name, last_name, dedicated_account? }
+    dvaById: new Map(),   // id -> dva object
+    dvaFailBanks: new Set(), // e.g. 'wema-bank'
+    dvaForceError: null,  // string message if set
+    dvaSeq: 0,
+    transactions: new Map() // reference -> { reference, status, amount, currency, channel, customer }
   };
   const banks = [
     { code: '058', name: 'Guaranty Trust Bank', active: true },
@@ -72,6 +78,68 @@ export function startFakePaystack(port) {
         return send(200, { status: true, data: t });
       }
       if (url.pathname === '/transfer/resend_otp') return send(200, { status: true, message: 'OTP has been resent' });
+      // --- DVA & Transaction routes ---
+      if (url.pathname.startsWith('/customer/') && req.method === 'GET') {
+        const key = decodeURIComponent(url.pathname.slice('/customer/'.length)).toLowerCase();
+        const found = state.customers.get(key) || [...state.customers.values()].find((c) => c.customer_code === key);
+        if (!found) return send(404, { status: false, message: 'Customer not found' });
+        return send(200, { status: true, data: found });
+      }
+      if (url.pathname === '/customer' && req.method === 'POST') {
+        const em = String(body.email || '').toLowerCase();
+        if (!em) return send(400, { status: false, message: 'Email is required' });
+        const existing = state.customers.get(em);
+        if (existing) return send(200, { status: true, data: existing });
+        const c = {
+          customer_code: 'CUS_fake_' + (state.customers.size + 1),
+          email: em,
+          first_name: body.first_name || '',
+          last_name: body.last_name || ''
+        };
+        state.customers.set(em, c);
+        return send(200, { status: true, data: c });
+      }
+      if (url.pathname.startsWith('/dedicated_account/') && req.method === 'GET') {
+        const id = Number(url.pathname.slice('/dedicated_account/'.length));
+        const d = state.dvaById.get(id);
+        if (!d) return send(404, { status: false, message: 'Dedicated account not found' });
+        return send(200, { status: true, data: d });
+      }
+      if (url.pathname === '/dedicated_account' && req.method === 'GET') {
+        const cust = url.searchParams.get('customer');
+        const list = [...state.dvaById.values()].filter((d) => !cust || (d.customer && d.customer.customer_code === cust));
+        return send(200, { status: true, data: list });
+      }
+      if (url.pathname === '/dedicated_account' && req.method === 'POST') {
+        if (state.dvaForceError) return send(400, { status: false, message: state.dvaForceError });
+        const pref = String(body.preferred_bank || 'wema-bank');
+        if (state.dvaFailBanks.has(pref)) return send(400, { status: false, message: 'Bank provider ' + pref + ' unavailable' });
+        state.dvaSeq += 1;
+        const cust = [...state.customers.values()].find((c) => c.customer_code === body.customer) || { customer_code: body.customer, email: '' };
+        const bankName = pref === 'titan-paystack' ? 'Paystack-Titan' : 'Wema Bank';
+        const acctNum = String(9790000000 + state.dvaSeq);
+        const dva = {
+          id: 52000000 + state.dvaSeq,
+          bank: { name: bankName, slug: pref },
+          account_name: 'KIJITECH/' + ((cust.first_name + ' ' + cust.last_name).trim().toUpperCase() || 'PLAYER'),
+          account_number: acctNum,
+          customer: { customer_code: cust.customer_code, email: cust.email }
+        };
+        state.dvaById.set(dva.id, dva);
+        return send(200, { status: true, data: dva });
+      }
+      if (url.pathname.startsWith('/transaction/verify/') && req.method === 'GET') {
+        const ref = decodeURIComponent(url.pathname.slice('/transaction/verify/'.length));
+        const tx = state.transactions.get(ref);
+        if (!tx) return send(404, { status: false, message: 'Transaction not found' });
+        return send(200, { status: true, data: tx });
+      }
+      if (url.pathname === '/transaction' && req.method === 'GET') {
+        const st = url.searchParams.get('status');
+        let list = [...state.transactions.values()];
+        if (st) list = list.filter((t) => String(t.status || '').toLowerCase() === st.toLowerCase());
+        return send(200, { status: true, data: list });
+      }
       return send(404, { status: false, message: 'no route ' + url.pathname });
     });
   });
