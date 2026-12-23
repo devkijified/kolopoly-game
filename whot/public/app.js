@@ -263,25 +263,7 @@ function openPasteJoinSheet(room) {
   );
 }
 function openIosInstallSheet() {
-  openSheet(
-    sheetHead('Install on iPhone') +
-    '<div class="sheet-body">' +
-    '<div class="ios-install-box">' +
-      '<h3>Option 1: Add to Home Screen</h3>' +
-      '<p class="muted">In Safari, tap the <b>Share</b> button at the bottom of the screen, then tap <b>Add to Home Screen</b>.</p>' +
-    '</div>' +
-    '<div class="ios-install-box" style="margin-top:12px">' +
-      '<h3>Option 2: Install Home Screen profile</h3>' +
-      '<p class="muted">Adds the Whot icon directly so it opens full screen.</p>' +
-      '<ol class="ios-install-steps">' +
-        '<li>Tap <b>Download Whot profile</b> below, then tap <b>Allow</b>.</li>' +
-        '<li>Open <b>Settings</b> on your iPhone and tap <b>Profile Downloaded</b> near the top.</li>' +
-        '<li>Tap <b>Install</b> to add Whot to your Home Screen.</li>' +
-      '</ol>' +
-      '<a class="btn btn-gold btn-block" style="min-height:48px;margin-top:10px;display:flex;align-items:center;justify-content:center;text-decoration:none" href="/install/ios.mobileconfig">Download Whot profile</a>' +
-    '</div>' +
-    '</div>'
-  );
+  if (window.WhotInstall) { window.WhotInstall.openGuide(); return; }
 }
 async function openTableJoinSheetByCode(code, opts) {
   const clean = parseJoinCode(code);
@@ -334,7 +316,7 @@ async function checkClipboardForTable(opts) {
   await openTableJoinSheetByCode(code);
 }
 let deferredInstall = null;
-window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredInstall = e; });
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredInstall = e; if (!state.room && state.homeTab === 'play') renderHome(); });
 
 const isLocal = ['localhost', '127.0.0.1'].includes(location.hostname);
 const demoParam = new URLSearchParams(location.search).get('demo');
@@ -1424,7 +1406,8 @@ function renderHome() {
       (window.WhotGaps ? window.WhotGaps.fairPlayLinkHtml('Fair play, shuffle check & payouts') : '') +
       '<p class="footer-note">Whot by <a href="https://kolopoly.fun">Kolopoly</a>. Free tables are for fun. Staked tables need sign in. Winnings go to your Whot wallet, and you can withdraw them to your bank from there.</p>';
   } else {
-    body = (!signedIn
+    const installBanner = window.WhotInstall ? window.WhotInstall.homeBannerHtml(deferredInstall) : '';
+    body = installBanner + (!signedIn
       ? '<section class="hero hero-short"><div class="hero-cards" aria-hidden="true">' + heroCards + '</div><h1 class="wordmark">WHOT</h1>' +
         '<p class="hero-tag">Nigerian Whot with your people.</p></section>' +
         '<div class="signin-row"><span class="grow">Play free as a guest, or <b>sign in</b> to play for stakes and collect prizes.</span>' +
@@ -1442,7 +1425,6 @@ function renderHome() {
       '<div id="open-rooms">' + roomsHtml + '</div>' +
       (open.length > 3 ? '<button class="btn btn-block" data-action="open-tables-all">See all (' + open.length + ')</button>' : '') + '</div>' +
       '<button class="btn btn-block" data-action="online-all">' + onlineCount + ' players online</button>' +
-      (isIosDevice && !isStandalone ? '<button class="btn btn-block ios-install-btn" style="margin-top:8px" data-action="open-ios-install">Install on iPhone</button>' : '') +
       (window.WhotGaps ? window.WhotGaps.fairPlayLinkHtml('Fair play: real players, verifiable shuffle & payouts') : '');
   }
   $('#app').innerHTML = '<div class="wrap wrap-home">' + topbarHtml() + body + '</div>' + homeTabsHtml();
@@ -2300,7 +2282,8 @@ function winOverlayHtml(room) {
   const rivalLines = (room.players || []).filter((p) => p.id !== room.youId && !p.isBot && p.h2h && p.h2h.games > 0)
     .map((p) => '<div class="h2h-finish-line">' + h2hLineHtml(p) + '</div>').join('');
   if (rivalLines) html += '<div style="margin-top:14px">' + rivalLines + '</div>';
-  html += '<div class="btn-stack" style="margin-top:16px">';
+  if (window.WhotInstall) html += window.WhotInstall.postGamePromptHtml();
+  html += '<div class="btn-stack" style="margin-top:14px">';
   if (iWon) {
     html += '<button class="btn btn-green btn-big btn-block" data-action="share-win">Share win card</button>';
     if (window.WhotGaps) html += window.WhotGaps.winWhatsAppBtnHtml(room);
@@ -3218,6 +3201,7 @@ function onRoomUpdate(room) {
     if (toastRoot) toastRoot.innerHTML = '';
   }
   if (room.status === 'finished' && prev && prev.status !== 'finished') {
+    if (window.WhotInstall) window.WhotInstall.recordGameFinished(room.code + ':' + ((room.game && room.game.finishReason) || 'end'));
     celebrateFinish(room);
     loadBalance();
     loadRivals();
@@ -4076,6 +4060,7 @@ document.addEventListener('click', async (ev) => {
     closeSheet();
     return;
   }
+  if (window.WhotInstall && window.WhotInstall.handleAction(action, el, ev)) return;
   if (action === 'open-ios-install') { openIosInstallSheet(); return; }
   if (action === 'install-app') { if (deferredInstall) { deferredInstall.prompt(); } return; }
   if (action === 'copy-handoff') {
@@ -4563,6 +4548,7 @@ function startDemo() {
 
 /* ---------------- Init ---------------- */
 async function init() {
+  if (window.WhotInstall) window.WhotInstall.init({ renderHome, toast, getDeferredInstall: () => deferredInstall });
   if (state.demo) { startDemo(); if (window.__whotSplashReady) window.__whotSplashReady(); return; }
 
   if (location.pathname === '/admin') { renderAdmin(); return; }
@@ -4594,7 +4580,8 @@ async function init() {
   if (!state.guestId) { state.guestId = newGuestId(); store.set('whot_guest', state.guestId); }
   api('/api/session/guest', { body: { guestId: state.guestId, name: state.name } }).catch(() => {});
   if (restored && isStandalone && state.name) setTimeout(() => showInBanner(state.name), 600);
-  if (isStandalone && !restored && !state.token && !hadLocalGuest && !state.name) {
+  const showedProfileWelcome = window.WhotInstall ? window.WhotInstall.handleProfileLaunch() : false;
+  if (isStandalone && !restored && !state.token && !hadLocalGuest && !state.name && !showedProfileWelcome) {
     state.needsContinue = true;
     setTimeout(() => {
       openSheet(sheetHead('Continue from Safari') + '<div style="padding:0 18px 18px">' +

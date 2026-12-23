@@ -1556,7 +1556,10 @@ body[data-view='lobby'] .music-banner{margin:-2px 0 8px}
 .home-tab.on{background:#ffb800;color:#10201c}
 .quick-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}
 .compact-panel{padding:14px}
-.hero-short{max-height:150px;overflow:hidden;padding:8px}
+.hero-short{padding:8px 8px 4px;margin-bottom:12px}
+/* Guest home hero: show the full WHOT wordmark, never clip it into the sign-in box (the tagline stays hidden to keep Home compact). */
+.hero-short .hero-tag{display:none}
+.hero-short .wordmark{font-size:clamp(46px,14vw,64px);margin-top:2px}
 .wallet-hero{text-align:center}
 .fund-presets{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:12px 0}
 .fund-preset{min-height:48px}
