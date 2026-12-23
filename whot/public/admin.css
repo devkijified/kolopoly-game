@@ -420,3 +420,216 @@
   .adm-ps-dl { grid-template-columns: minmax(0, 1fr); gap: 2px 0; }
   .adm-ps-dl dd { margin-bottom: 6px; }
 }
+
+/* ---- iPhone & narrow-viewport overflow hardening + Weekly Cup plain-English UI ---- */
+html, body {
+  max-width: 100%;
+  overflow-x: hidden;
+}
+.adm-wrap, .adm-wrap *, .adm-modal-backdrop, .adm-modal-backdrop * {
+  box-sizing: border-box;
+}
+.adm-wrap {
+  width: 100%;
+  max-width: 760px;
+  padding: 12px max(12px, env(safe-area-inset-right, 0px)) calc(32px + env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
+  overflow-x: hidden;
+}
+.adm-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  overflow-x: visible;
+  gap: 6px;
+  padding: 4px 0 10px;
+  margin-bottom: 8px;
+  max-width: 100%;
+}
+.adm-tab {
+  flex: 0 1 auto;
+  min-height: 36px;
+  padding: 6px 11px;
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.2;
+}
+.adm-card, .adm-row-card {
+  max-width: 100%;
+  overflow: hidden;
+}
+.adm-card h2 {
+  flex-wrap: wrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.adm-row-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.adm-row-top > div,
+.adm-row-top > .adm-row-title {
+  flex: 1 1 150px;
+  min-width: 0;
+}
+.adm-row-top > .adm-pill,
+.adm-row-top > .adm-btn-sm {
+  flex: 0 0 auto;
+  max-width: 100%;
+}
+.adm-row-title,
+.adm-row-meta,
+.adm-note,
+.adm-ps-line,
+.adm-helper,
+.adm-summary-box {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.adm-btn-sm {
+  white-space: normal;
+  text-align: center;
+  line-height: 1.25;
+  max-width: 100%;
+}
+.adm-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 100%;
+}
+.adm-row-actions > .adm-btn-sm,
+.adm-row-actions > label.adm-btn-sm {
+  min-width: 0;
+  max-width: 100%;
+}
+.adm-grid-2 > *,
+.adm-grid-3 > * {
+  min-width: 0;
+}
+@media (max-width: 400px) {
+  .adm-grid-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .adm-grid-3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+/* >=16px prevents iOS Safari auto-zoom on focus */
+.adm-input,
+.adm-select,
+.adm-wrap input.adm-input,
+.adm-wrap select.adm-select,
+.adm-sheet input.adm-input,
+.adm-sheet select.adm-select {
+  font-size: 16px !important;
+  max-width: 100%;
+  min-width: 0;
+}
+.adm-toggle {
+  flex-wrap: nowrap;
+  max-width: 100%;
+}
+.adm-toggle span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.adm-toggle input[type="checkbox"] {
+  flex: 0 0 auto;
+}
+.adm-toggle-group {
+  margin-bottom: 12px;
+}
+.adm-toggle-group .adm-toggle {
+  margin-bottom: 4px;
+}
+.adm-helper {
+  font-size: 12px;
+  color: var(--muted, #a7bbb6);
+  line-height: 1.35;
+  margin-top: 4px;
+}
+.adm-summary-box {
+  background: rgba(255, 184, 0, 0.11);
+  border: 1px solid rgba(255, 184, 0, 0.38);
+  border-radius: 12px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: #fff6e3;
+}
+.adm-summary-label {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--gold, #FFB800);
+  margin-bottom: 3px;
+}
+.adm-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0;
+}
+@media (min-width: 600px) {
+  .adm-modal-backdrop { padding: 16px; }
+}
+.adm-sheet {
+  width: 100%;
+  max-width: min(520px, 100%);
+  max-height: 86dvh;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 16px max(14px, env(safe-area-inset-right, 0px)) calc(18px + env(safe-area-inset-bottom, 0px)) max(14px, env(safe-area-inset-left, 0px));
+}
+.adm-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.adm-sheet-head h3 {
+  flex: 1 1 160px;
+  min-width: 0;
+  margin: 0;
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+.adm-sheet-head .adm-btn-sm {
+  flex: 0 0 auto;
+}
+.adm-ps-balance {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.adm-tease-row {
+  max-width: 100%;
+  min-width: 0;
+}
+.adm-toast {
+  left: max(12px, env(safe-area-inset-left, 0px));
+  right: max(12px, env(safe-area-inset-right, 0px));
+  max-width: calc(100% - 24px);
+}
+.adm-warn-box {
+  background: rgba(255, 159, 67, 0.14);
+  border: 1px solid rgba(255, 159, 67, 0.45);
+  border-radius: 10px;
+  padding: 9px 11px;
+  margin: 8px 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #ffd8ad;
+  overflow-wrap: anywhere;
+}
