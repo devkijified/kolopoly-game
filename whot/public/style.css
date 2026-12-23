@@ -1594,3 +1594,13 @@ input,select{font-size:16px}
 .result-overlay{padding-top:calc(96px + env(safe-area-inset-top))}
 .result-overlay .overlay-card{max-height:calc(100dvh - 112px - env(safe-area-inset-top) - env(safe-area-inset-bottom))}
 .tease-fab{bottom:calc(210px + env(safe-area-inset-bottom))}
+
+/* Narrow phones: keep every table header control on one line inside the screen */
+@media (max-width:430px){
+.table-topbar{gap:6px}
+.table-topbar .brand>span:not(.brand-mark){display:none}
+.table-topbar .brand{min-width:40px;min-height:40px;justify-content:center}
+.table-topbar .top-actions{gap:5px;flex-wrap:nowrap}
+.table-topbar .top-actions .btn-sm{min-height:40px;min-width:40px;padding:6px 9px}
+.table-topbar .top-actions .icon-btn{width:40px;height:40px}
+}
