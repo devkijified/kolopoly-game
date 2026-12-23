@@ -1641,15 +1641,17 @@ body{padding-top:0;padding-left:var(--sal);padding-right:var(--sar)}
   padding: 8px 16px;
   min-height: 38px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 184, 0, 0.42);
-  background: rgba(255, 184, 0, 0.12);
-  color: #FFE49E;
-  font-size: 13px;
-  font-weight: 700;
+  border: 2.5px solid var(--ink);
+  background: var(--cream);
+  color: var(--ink);
+  box-shadow: var(--shadow-sm);
+  font-family: 'Fredoka', sans-serif;
+  font-size: 15px;
+  font-weight: 600;
   cursor: pointer;
   width: 100%;
 }
-.paste-chip:active { transform: scale(0.98); background: rgba(255, 184, 0, 0.2); }
+.paste-chip:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--ink); }
 .paste-join-card {
   background: rgba(11, 42, 42, 0.04);
   border: 1.5px solid rgba(11, 42, 42, 0.15);
