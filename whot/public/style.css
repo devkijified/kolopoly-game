@@ -1698,3 +1698,68 @@ body{padding-top:0;padding-left:var(--sal);padding-right:var(--sar)}
 .sheet > .sheet-body:last-child{padding-bottom:calc(16px + var(--sab))}
 .modal-backdrop{padding-left:var(--sal);padding-right:var(--sar)}
 .paste-chip{min-height:44px}
+
+/* Short phones (iPhone SE / 8 height): keep 'Now playing' clear of the header buttons, and keep custom-rule chips clear of the Market count */
+@media (max-height: 700px) {
+body[data-view='table'] .music-banner{margin-top:2px;margin-bottom:2px}
+.table-centre{justify-content:flex-start}
+.table-centre .piles{margin-top:auto;margin-bottom:auto;padding-top:12px}
+.table-rules{gap:5px}
+.table-rules .chip{font-size:10.5px;padding:2px 7px}
+}
+@container (max-height: 190px) {
+.pile .card{width:60px;height:86px}
+.pile-label{margin-top:4px}
+}
+
+/* Table fits one screen: no page scroll, even with the Home Screen bottom inset (body used to add safe-area padding below the 100dvh table) */
+body[data-view='table']{padding-bottom:0;overflow:hidden;height:100vh;height:100dvh}
+body[data-view='table'] #app{height:100%}
+body[data-view='table'] .table-wrap{height:100vh;height:100dvh;max-height:100dvh}
+
+/* Tease strip: compact row just above your hand, never over the piles or hand */
+.tease-strip{flex:0 0 auto;display:flex;flex-direction:column;gap:4px;margin:4px 0 2px;min-width:0}
+.tease-strip-row{display:flex;align-items:center;gap:6px;min-width:0}
+.tease-strip-top{justify-content:flex-start}
+.tease-strip-top .tease-mute{margin-left:auto}
+.tease-strip-scroll{min-width:0;display:flex;gap:6px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-webkit-overflow-scrolling:touch;padding:3px 2px}
+.tease-strip-scroll::-webkit-scrollbar{display:none}
+.tease-pill{flex:0 0 auto;min-height:34px;padding:4px 11px;border:2.5px solid #10201c;border-radius:999px;background:#fff6e3;color:#10201c;font:inherit;font-size:13px;font-weight:700;white-space:nowrap;box-shadow:0 2px 0 #10201c;cursor:pointer}
+.tease-pill:active{transform:translateY(2px);box-shadow:0 0 0 #10201c}
+.tease-emoji{font-size:19px;padding:3px 9px;line-height:1}
+.tease-mute{background:#10201c;color:#fff6e3;font-size:12px;padding:4px 10px;white-space:nowrap}
+.tease-mute.on{background:#ffb800;color:#10201c}
+.tease-pop{position:fixed;z-index:85;max-width:62vw;background:#fff;color:#10201c;border:2.5px solid #10201c;border-radius:14px;padding:5px 10px;font-size:13px;font-weight:700;line-height:1.25;box-shadow:0 3px 0 #10201c;pointer-events:none;animation:feed-in .18s ease;transition:opacity .3s ease}
+.tease-pop.emoji{font-size:24px;padding:2px 8px;line-height:1.2}
+.tease-pop.out{opacity:0}
+/* Tease strip open: tighten the feed and opponents so the piles and their labels stay above the turn row */
+.table-wrap.tease-open .table-feed{margin-top:2px;margin-bottom:0;min-height:0}
+.table-wrap.tease-open .table-feed .feed-line:not(.newest){display:none}
+.table-wrap.tease-open .table-feed .feed-line{-webkit-line-clamp:1}
+.table-wrap.tease-open .opponents{padding-top:0;padding-bottom:0}
+.table-wrap.tease-open .opp{padding-top:2px;padding-bottom:1px}
+.table-wrap.tease-open .opp-fan{height:36px}
+.table-wrap.tease-open .opp-fan .card{width:24px;height:34px}
+.table-wrap.tease-open .opp-name{font-size:13px;margin-top:1px}
+.table-wrap.tease-open .opp-badges{min-height:0;margin-top:1px}
+.table-wrap.tease-open .table-centre .piles{padding-top:10px}
+@container (max-height: 170px) {
+.pile .card{width:52px;height:74px}
+.pile-label{margin-top:3px;font-size:10px}
+.table-centre{gap:3px}
+}
+.table-wrap.tease-open .opp-fan{height:42px}
+.table-wrap.tease-open .opp-fan .card{width:28px;height:40px}
+@media (max-width: 370px) {
+.table-wrap.tease-open .table-rules{gap:4px}
+.table-wrap.tease-open .table-rules .chip{font-size:10.5px;padding:2px 7px}
+}
+/* Tease strip open on a short centre (SE height with Now playing): shrink piles so their labels stay above the turn row */
+@container (max-height: 160px) {
+.table-wrap.tease-open .table-centre .piles{padding-top:4px}
+.table-wrap.tease-open .pile .card{width:44px;height:63px}
+.table-wrap.tease-open .pile-label{margin-top:3px;font-size:10px}
+}
+
+/* Custom-rule chips: keep a clear gap above the Market count badge at every size */
+.table-centre > .table-rules{margin-bottom:6px}

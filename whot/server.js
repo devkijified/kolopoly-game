@@ -3820,11 +3820,13 @@ wss.on('connection', (ws) => {
     switch (msg.type) {
       case 'tease': {
         const PRESETS = ['The Market is about to humble you 😂','Pick two, no hard feelings','Are your cards scared of mine?','Last card! Catch me if you can','It is over for you, just watch','Is that really how you want to lose?','Hold on, let me finish this','General Market has arrived','Check up! No way out','Are you playing or just praying?','That move just sealed your fate','Your turn, clock is ticking','Bringing the heat now 🌶️','Your luck just ran out','Whot! Calling the next shape','Suspension for you, take a breather','Pick three and enjoy the view','I run this table 👑','You have not seen anything yet','Good game, better luck next round'];
-        const text = PRESETS[msg.i | 0];
+        const EMOJIS = ['😂', '🔥', '👀', '😤', '👏'];
+        const emoji = msg.e != null && Number.isInteger(msg.e) && msg.e >= 0 && msg.e < EMOJIS.length;
+        const text = emoji ? EMOJIS[msg.e] : (Number.isInteger(msg.i) && msg.i >= 0 ? PRESETS[msg.i] : '');
         if (!text) break;
         if (!allow('tease:' + playerId, 6, 30000)) break;
         const who = playerById(room, playerId);
-        const out = JSON.stringify({ type: 'tease', from: who ? who.name : 'Player', text });
+        const out = JSON.stringify({ type: 'tease', from: who ? who.name : 'Player', fromId: playerId, text, emoji });
         for (const peer of (sockets.get(room.code) || [])) { try { peer.ws.send(out); } catch (e) {} }
         break;
       }
