@@ -71,6 +71,7 @@
     micDenied: false,
     micError: '',
     needsAudioUnlock: false,
+    backgrounded: false,
     muteAll: loadBool(MUTE_ALL_KEY),
     mutedPeers: loadMutedPeers(),
     localStream: null,
@@ -114,7 +115,8 @@
   }
 
   function isPeerMuted(peerId) {
-    return v.muteAll || v.mutedPeers.has(String(peerId));
+    // While the app is in the background, every remote voice is silent.
+    return v.backgrounded || v.muteAll || v.mutedPeers.has(String(peerId));
   }
 
   function updateMusicDuck() {
@@ -448,6 +450,7 @@
       // if the user already lifted their finger while answering the browser dialog.
       if (!v._pointerStillDown) return;
     }
+    if (v.backgrounded || document.visibilityState === 'hidden') return;
     setLocalTalking(true);
   }
 
@@ -624,9 +627,30 @@
   window.addEventListener('pointerup', stopPtt);
   window.addEventListener('pointercancel', stopPtt);
   window.addEventListener('blur', stopPtt);
+  function setBackgrounded(hidden) {
+    hidden = !!hidden;
+    if (hidden) stopPtt();
+    if (v.backgrounded === hidden) return;
+    v.backgrounded = hidden;
+    for (const [peerId, rec] of v.peers.entries()) {
+      if (!rec.audioEl) continue;
+      try {
+        if (hidden) { rec.audioEl.muted = true; rec.audioEl.pause(); }
+        else {
+          rec.audioEl.muted = isPeerMuted(peerId);
+          const p = rec.audioEl.play();
+          if (p && p.catch) p.catch(() => { v.needsAudioUnlock = true; });
+        }
+      } catch (e) {}
+    }
+    updateControlsAppearance();
+  }
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) stopPtt();
+    setBackgrounded(document.visibilityState === 'hidden');
   });
+  window.addEventListener('pagehide', () => setBackgrounded(true));
+  window.addEventListener('pageshow', () => setBackgrounded(document.visibilityState === 'hidden'));
+  document.addEventListener('freeze', () => setBackgrounded(true));
   document.addEventListener('click', (ev) => {
     const t = ev.target && ev.target.closest ? ev.target.closest('[data-action="close-sheet"], [data-action="backdrop"]') : null;
     if (t) v.sheetOpen = false;
@@ -841,6 +865,7 @@
     },
 
     openSheet: openVoiceSheet,
+    setBackgrounded,
     _state: v,
   };
 })();
