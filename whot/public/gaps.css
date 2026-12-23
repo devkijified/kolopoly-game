@@ -26,10 +26,73 @@
 }
 .open-row-payout {
   display: block;
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 12.5px;
+  font-weight: 700;
   color: var(--green);
-  margin-top: 3px;
+  margin-top: 6px;
+  white-space: nowrap;
+}
+
+/* ---- Compact open-table card ---- */
+.room-row.open-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 10px 9px 11px;
+}
+.open-card-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.open-card .open-card-avatar {
+  width: 36px;
+  height: 36px;
+  color: #fff;
+  font-size: 15px;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  text-shadow: 0 1px 0 rgba(16, 32, 28, 0.35);
+}
+.room-row .open-card-host {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.open-card .stake-pill {
+  margin-left: auto;
+}
+.open-card .open-card-meta {
+  display: block;
+  margin-top: 5px;
+}
+.open-card .open-row-rules {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-top: 7px;
+}
+.open-card .open-row-rules .chip {
+  font-size: 11px;
+  padding: 2px 5px;
+  border-width: 2px;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.open-card .open-row-rules .chip.more {
+  background: #fff1c2;
+  border-style: dashed;
+}
+.qm-hero-btn .qm-bolt {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  display: block;
 }
 
 .preview-card {
@@ -289,4 +352,16 @@
   font-size: 12.5px;
   font-weight: 600;
   color: var(--ink);
+}
+
+/* Narrow phones: keep 2 rule chips + "+N rules" on one line */
+@media (max-width: 430px) {
+  .open-card .open-row-rules .chip {
+    font-size: 10px;
+    padding: 2px 4px;
+  }
+}
+@media (max-width: 366px) {
+  .open-card .open-row-rules { gap: 2px; }
+  .open-card .open-row-rules .chip { padding: 2px 3px; }
 }

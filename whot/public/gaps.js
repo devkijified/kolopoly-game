@@ -51,6 +51,28 @@
     return '<div class="open-row-rules">' +
       list.map((t) => '<span class="chip">' + esc(t) + '</span>').join('') + '</div>';
   }
+  /* Open-table card: at most 3 chips. More than 3 rules -> first 2 + "+N rules". */
+  function ruleChipsCard(rules) {
+    const list = rulesList(rules);
+    if (list.length === 1 && list[0] === 'Standard rules') {
+      return '<span class="open-row-rules"><span class="chip green">Standard rules</span></span>';
+    }
+    let chips;
+    if (list.length > 3) {
+      chips = list.slice(0, 2).map((t) => '<span class="chip">' + esc(t) + '</span>').join('') +
+        '<span class="chip more">+' + (list.length - 2) + ' rules</span>';
+    } else {
+      chips = list.map((t) => '<span class="chip">' + esc(t) + '</span>').join('');
+    }
+    return '<span class="open-row-rules">' + chips + '</span>';
+  }
+  const AVATAR_COLORS = ['#128a4b', '#2563eb', '#d92b2b', '#7c3aed', '#ea7b0c', '#0f766e'];
+  function avatarColor(name) {
+    const s = String(name || '');
+    let h = 0;
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+    return AVATAR_COLORS[h % AVATAR_COLORS.length];
+  }
   function payoutBreakdown(stakeNaira, maxPlayers, housePercent) {
     const s = Math.max(0, Math.round(Number(stakeNaira) || 0));
     const n = Math.max(2, Math.round(Number(maxPlayers) || 2));
@@ -66,14 +88,17 @@
     const house = Number(r.housePercent) || (helpers && helpers.housePercent) || 10;
     const money = payoutBreakdown(stake, r.maxPlayers, house);
     const initials = (helpers && helpers.initials) ? helpers.initials(r.hostName) : String(r.hostName || 'W').slice(0, 2).toUpperCase();
-    return '<button class="room-row" data-action="gaps-open-preview" data-code="' + esc(r.code) + '" aria-label="View ' + esc(r.hostName) + ' table, ' + (stake ? fmtNaira(stake) + ' stake' : 'free') + '">' +
-      '<span class="avatar-dot">' + esc(initials) + '</span>' +
-      '<span class="grow"><span class="host">' + esc(r.hostName) + '</span>' +
-      '<span class="meta" style="display:block">' + esc(r.players) + ' of ' + esc(r.maxPlayers) + ' players · Code ' + esc(r.code) + '</span>' +
-      ruleChipsCompact(r.rules) +
-      (stake > 0 ? '<span class="open-row-payout">Winner gets ' + fmtNaira(money.winnerGets) + ' (' + esc(money.housePercent) + '% house fee)</span>' : '') +
+    const color = avatarColor(r.hostName);
+    return '<button class="room-row open-card" data-action="gaps-open-preview" data-code="' + esc(r.code) + '" aria-label="View ' + esc(r.hostName) + ' table, ' + (stake ? fmtNaira(stake) + ' stake' : 'free') + '">' +
+      '<span class="open-card-top">' +
+        '<span class="avatar-dot open-card-avatar" style="background:' + color + '">' + esc(initials) + '</span>' +
+        '<span class="host open-card-host">' + esc(r.hostName) + '</span>' +
+        '<span class="stake-pill' + (stake ? ' money' : '') + '">' + (stake ? fmtNaira(stake) : 'Free') + '</span>' +
       '</span>' +
-      '<span class="stake-pill' + (stake ? ' money' : '') + '">' + (stake ? fmtNaira(stake) : 'Free') + '</span></button>';
+      '<span class="meta open-card-meta">' + esc(r.players) + ' of ' + esc(r.maxPlayers) + ' players · Code ' + esc(r.code) + '</span>' +
+      ruleChipsCard(r.rules) +
+      (stake > 0 ? '<span class="open-row-payout">Winner gets ' + fmtNaira(money.winnerGets) + '</span>' : '') +
+      '</button>';
   }
 
   function previewCardHtml(r, defaultHouse) {

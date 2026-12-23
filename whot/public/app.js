@@ -1280,7 +1280,7 @@ function renderHome() {
       : '') +
       (mine.length ? '<div class="panel compact-panel"><h2>Your tables</h2>' + myRow(mine[0]) +
         (mine.length > 1 ? '<button class="btn btn-block" data-action="my-tables-all">See all (' + mine.length + ')</button>' : '') + '</div>' : '') +
-      '<button class="btn btn-gold btn-big qm-hero-btn" data-action="gaps-open-qm">⚡ Quick match</button>' +
+      '<button class="btn btn-gold btn-big qm-hero-btn" data-action="gaps-open-qm"><svg class="qm-bolt" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M13.5 1.5 4 13.2h6.1L9.2 22.5 20 10.2h-6.4l-.1-8.7z" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/></svg>Quick match</button>' +
       '<div class="quick-actions"><button class="btn btn-big" data-action="open-create">Create table</button>' +
       '<button class="btn btn-green btn-big" data-action="open-join">Join by code</button></div>' +
       (!state.clipboardGranted && !state.demo ? '<button id="paste-join-chip" class="paste-chip" data-action="paste-join-chip">Paste game code</button>' : '') +
