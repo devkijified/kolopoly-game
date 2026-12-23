@@ -2310,3 +2310,73 @@ test('voice WS signaling relays between room members and blocks bots and 3+ stak
   assert.equal(stakedErr.code, 'staked_multiplayer');
   c3.close();
 });
+
+
+test('service worker injects build version, never intercepts /api or auth/admin/install/payment routes, and splash PNGs serve', async () => {
+  const swRes = await fetch(BASE + '/sw.js');
+  assert.equal(swRes.status, 200);
+  assert.match(swRes.headers.get('content-type') || '', /javascript/);
+  assert.match(swRes.headers.get('cache-control') || '', /no-cache/);
+  const swBody = await swRes.text();
+  assert.ok(!swBody.includes('__WHOT_SW_VERSION__'), 'SW version placeholder must be replaced');
+  assert.match(swBody, /const SW_VERSION = '[a-f0-9]{12}'/, 'SW version must be a 12-hex build hash');
+
+  // Execute sw.js in a minimal mock ServiceWorkerGlobalScope to verify fetch routing directly.
+  const listeners = {};
+  const mockSelf = {
+    location: new URL(BASE + '/sw.js'),
+    addEventListener(type, fn) { listeners[type] = fn; },
+    skipWaiting: async () => {},
+    clients: { claim: async () => {} },
+  };
+  const fn = new Function('self', 'caches', 'Request', 'fetch', swBody);
+  fn(mockSelf, { open: async () => ({ match: async () => null, put: async () => {} }) }, Request, async () => new Response('ok'));
+  assert.equal(typeof listeners.fetch, 'function', 'sw.js must register a fetch listener');
+
+  function intercepted(urlPath, opts = {}) {
+    let called = false;
+    const req = {
+      url: BASE + urlPath,
+      method: opts.method || 'GET',
+      mode: opts.mode || 'cors',
+      headers: new Headers(opts.headers || {}),
+    };
+    listeners.fetch({
+      request: req,
+      respondWith() { called = true; },
+      waitUntil() {},
+    });
+    return called;
+  }
+
+  // Must NEVER intercept /api/*, /ws, /admin, /install/*, payment callbacks, auth headers, or non-GET
+  for (const bypassPath of [
+    '/api/health',
+    '/api/me',
+    '/api/rooms',
+    '/api/payments/status?reference=abc',
+    '/ws',
+    '/admin',
+    '/admin/stats',
+    '/install/ios.mobileconfig',
+    '/sw.js',
+    '/?reference=pay_123',
+    '/?trxref=pay_456',
+    '/?fund=1',
+    '/r/ABC123?reference=pay_789',
+  ]) {
+    assert.equal(intercepted(bypassPath, { mode: 'navigate' }), false, 'sw.js must NOT intercept ' + bypassPath);
+  }
+  assert.equal(intercepted('/style.css', { method: 'POST' }), false, 'sw.js must NOT intercept POST');
+  assert.equal(intercepted('/style.css', { headers: { Authorization: 'Bearer secret' } }), false, 'sw.js must NOT intercept Authorization requests');
+
+  // Must intercept app shell navigations and static assets
+  assert.equal(intercepted('/', { mode: 'navigate' }), true, 'sw.js should handle navigation /');
+  assert.equal(intercepted('/style.css?v=20261223a'), true, 'sw.js should handle static /style.css');
+  assert.equal(intercepted('/splash/splash-1170x2532.png'), true, 'sw.js should handle /splash/*');
+
+  // Verify splash PNG route serves 200 image/png
+  const splashRes = await fetch(BASE + '/splash/splash-1170x2532.png');
+  assert.equal(splashRes.status, 200);
+  assert.equal(splashRes.headers.get('content-type'), 'image/png');
+});
