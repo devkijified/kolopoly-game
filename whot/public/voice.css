@@ -1,0 +1,243 @@
+/* Whot Push-to-Talk Voice Chat */
+.voice-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.voice-ptt-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 50%;
+  border: 3px solid #10201c;
+  background: #173f39;
+  color: #fff6e3;
+  box-shadow: 0 4px 0 #10201c;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  padding: 0;
+  transition: transform 0.1s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.voice-ptt-btn.ready {
+  background: #1f5c4a;
+  border-color: #10201c;
+}
+
+.voice-ptt-btn.talking {
+  background: #22c55e;
+  color: #072214;
+  transform: translateY(2px);
+  box-shadow: 0 2px 0 #10201c, 0 0 0 5px rgba(34, 197, 94, 0.35);
+}
+
+.voice-ptt-btn.disabled {
+  background: rgba(16, 32, 28, 0.55);
+  color: rgba(255, 246, 227, 0.45);
+  border-color: rgba(255, 246, 227, 0.2);
+  box-shadow: none;
+}
+
+.voice-ptt-btn.denied {
+  background: #5c2222;
+  color: #ffd5d5;
+}
+
+.voice-menu-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  min-height: 40px;
+  border-radius: 12px;
+  border: 2px solid rgba(255, 246, 227, 0.25);
+  background: rgba(11, 42, 42, 0.85);
+  color: #fff6e3;
+  cursor: pointer;
+  padding: 0;
+}
+
+.voice-menu-btn.all-muted {
+  background: rgba(185, 28, 28, 0.28);
+  border-color: rgba(248, 113, 113, 0.65);
+  color: #fecaca;
+}
+
+.voice-menu-btn .voice-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 0 2px #0b2a2a;
+}
+
+.voice-disabled-note {
+  margin-top: 6px;
+  padding: 5px 10px;
+  border-radius: 10px;
+  background: rgba(16, 32, 28, 0.62);
+  border: 1px solid rgba(255, 184, 0, 0.28);
+  color: rgba(255, 246, 227, 0.85);
+  font-size: 12px;
+  line-height: 1.3;
+  text-align: center;
+}
+
+.voice-unlock-pill {
+  margin-top: 6px;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 2px solid #ffb800;
+  background: rgba(255, 184, 0, 0.18);
+  color: #ffe8a3;
+  font-weight: 700;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+/* Speaking indicator ring on opponent cards and local avatar */
+.opp.voice-speaking {
+  border-radius: 14px;
+  box-shadow: 0 0 0 3px #22c55e, 0 0 14px rgba(34, 197, 94, 0.55);
+  background: rgba(34, 197, 94, 0.12);
+}
+
+.opp.voice-speaking .opp-name::after {
+  content: ' · Speaking';
+  color: #86efac;
+  font-weight: 700;
+  font-size: 11px;
+}
+
+.you-row .avatar-dot.voice-speaking {
+  box-shadow: 0 0 0 3px #22c55e, 0 0 12px rgba(34, 197, 94, 0.6);
+  animation: voice-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes voice-pulse {
+  0%, 100% { box-shadow: 0 0 0 3px #22c55e, 0 0 10px rgba(34, 197, 94, 0.5); }
+  50% { box-shadow: 0 0 0 5px #4ade80, 0 0 16px rgba(74, 222, 128, 0.75); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .you-row .avatar-dot.voice-speaking { animation: none; }
+}
+
+/* Keep bottom sheets above table controls */
+#modal-root .modal-backdrop {
+  z-index: 120;
+}
+
+/* Voice & Mute sheet (matches Whot's light cream sheet surface) */
+.voice-sheet-status {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #f3ecda;
+  border: 1.5px solid #dfd3b5;
+  color: #10201c;
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+
+.voice-sheet-status.warn {
+  background: #fef2f2;
+  border: 1.5px solid #fca5a5;
+  color: #991b1b;
+}
+
+.voice-peer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.voice-peer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #f7f1e1;
+  border: 1.5px solid #e2d8be;
+  min-height: 52px;
+}
+
+.voice-peer-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.voice-peer-name {
+  font-weight: 700;
+  font-size: 14.5px;
+  color: #10201c;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.voice-peer-meta {
+  font-size: 12.5px;
+  color: #4a5d56;
+}
+
+.voice-peer-meta.speaking {
+  color: #15803d;
+  font-weight: 700;
+}
+
+.voice-mute-toggle {
+  min-width: 82px;
+  min-height: 40px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  border: 2px solid #10201c;
+  background: #10201c;
+  color: #fff6e3;
+  font-weight: 700;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.voice-mute-toggle.muted {
+  background: #dc2626;
+  border-color: #991b1b;
+  color: #ffffff;
+}
+
+#voice-audio-root {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+@media (max-width: 390px) {
+  .voice-controls { gap: 5px; }
+  .voice-ptt-btn { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
+  .voice-menu-btn { width: 40px; height: 40px; min-width: 40px; min-height: 40px; }
+}

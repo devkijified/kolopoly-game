@@ -455,6 +455,27 @@ function stopMusic() {
   MUSIC.timer = null;
   stopCustomMusic(0.8);
 }
+let musicDucked = false;
+function setMusicDuck(ducked) {
+  musicDucked = !!ducked;
+  const ctx = audioCtx;
+  if (musicGain && ctx) {
+    const t = ctx.currentTime;
+    musicGain.gain.cancelScheduledValues(t);
+    musicGain.gain.setValueAtTime(musicGain.gain.value, t);
+    musicGain.gain.linearRampToValueAtTime(musicDucked ? 0.06 : 0.32, t + (musicDucked ? 0.15 : 0.4));
+  }
+  if (customGain && ctx) {
+    const baseTarget = Math.min(1, customTarget() * 2.5);
+    const t = ctx.currentTime;
+    customGain.gain.cancelScheduledValues(t);
+    customGain.gain.setValueAtTime(customGain.gain.value, t);
+    customGain.gain.linearRampToValueAtTime(musicDucked ? baseTarget * 0.2 : baseTarget, t + (musicDucked ? 0.15 : 0.4));
+  } else if (customSrc) {
+    const baseTarget = Math.min(1, customTarget() * 2.5);
+    customSrc.volume = musicDucked ? baseTarget * 0.2 : baseTarget;
+  }
+}
 function applySoundMode() {
   store.set('whot_sound', state.soundMode);
   store.set('whot_mute', state.soundMode === 'off' ? '1' : '0');
@@ -1767,6 +1788,7 @@ function renderTable(room) {
   if (hs && prevScroll !== null) hs.scrollLeft = prevScroll;
   bindHandGestures();
   updateTimer();
+  if (window.WhotVoice) window.WhotVoice.syncTable(room);
 }
 
 /* Real-life hand: swipe sideways through the fan with momentum, the
@@ -2760,12 +2782,14 @@ function connectWs(code) {
     }));
     const queued = state.wsQueue.splice(0);
     queued.forEach((obj) => ws.send(JSON.stringify(obj)));
+    if (window.WhotVoice) window.WhotVoice.onWsReconnect();
   });
   ws.addEventListener('message', (ev) => {
     let msg;
     try { msg = JSON.parse(ev.data); } catch (e) { return; }
     if (msg.type === 'music-changed') applyMusicInfo(msg);
     if (msg.type === 'tease') { showTeaseBubble(msg.from, msg.text); return; }
+    if (msg.type && msg.type.startsWith('voice_')) { if (window.WhotVoice) window.WhotVoice.onSignal(msg); return; }
     else if (msg.type === 'room' && msg.room) onRoomUpdate(msg.room);
     else if (msg.type === 'error') {
       const text = msg.message || 'Something went wrong.';
@@ -3060,6 +3084,7 @@ async function loadBanks() {
   finally { state.banksLoading = false; }
 }
 function leaveRoom() {
+  if (window.WhotVoice) window.WhotVoice.onLeave();
   try { localStorage.removeItem('whot_last_room'); } catch (e) {}
   const calloutRoot = $('#callout-root');
   if (calloutRoot) calloutRoot.innerHTML = '';
@@ -4329,5 +4354,16 @@ window.addEventListener('popstate', () => {
   if (m && (!state.room || state.room.code !== m[1].toUpperCase())) joinRoom(m[1].toUpperCase());
   else if (!m && state.room) { disconnectWs(); state.room = null; renderHome(); loadOpenRooms(); }
 });
+
+window.__whotVoiceHost = {
+  getState: () => state,
+  wsSend,
+  api,
+  toast,
+  openSheet,
+  closeSheet,
+  unlockAudio,
+  setMusicDuck,
+};
 
 init();

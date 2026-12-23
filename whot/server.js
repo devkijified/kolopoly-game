@@ -19,6 +19,7 @@ const { createPayouts } = require('../payouts');
 const engine = require('./engine');
 const bot = require('./bot');
 const { createMusicStore } = require('../music-store');
+const voice = require('./voice');
 
 const PUBLIC = path.join(__dirname, 'public');
 const FONT_DIR = path.join(__dirname, '..', 'public', 'fonts');
@@ -1297,6 +1298,7 @@ function recordLeaderboard(room) {
 }
 function finishRoom(room) {
   room.status = 'finished';
+  voice.onVoiceRoomEnd(room, { sockets, sendTo });
   room.winnerId = room.game.winnerId;
   room.turnDeadline = null;
   room.pauseVote = null;
@@ -3161,6 +3163,10 @@ const server = http.createServer((req, res) => {
   }
 
   if (pathname === '/api/music' && req.method === 'GET') { json(res, 200, musicStore.publicInfo()); return; }
+  if (pathname === '/api/voice/ice' && (req.method === 'GET' || req.method === 'POST')) {
+    guard(() => voice.handleVoiceHttp(req, res, url, { rooms, identity, allow, readBody: readJson, json, env: process.env }));
+    return;
+  }
   if (pathname.startsWith('/music/') && req.method === 'GET') {
     if (musicStore.serve(req, res, pathname)) return;
     json(res, 404, { ok: false, error: 'not-found' }); return;
@@ -3574,7 +3580,7 @@ const server = http.createServer((req, res) => {
     sendFile(res, path.join(PUBLIC, 'icons', base), 'public, max-age=604800');
     return;
   }
-  if (pathname === '/style.css' || pathname === '/app.js' || pathname === '/gaps.css' || pathname === '/gaps.js') {
+  if (pathname === '/style.css' || pathname === '/app.js' || pathname === '/gaps.css' || pathname === '/gaps.js' || pathname === '/voice.js' || pathname === '/voice.css') {
     sendFile(res, path.join(PUBLIC, pathname.slice(1)), 'no-cache');
     return;
   }
@@ -3743,6 +3749,10 @@ wss.on('connection', (ws) => {
     const room = rec.room;
     const playerId = rec.playerId;
     const fail = (message) => sendTo(rec, { type: 'error', message });
+    if (voice.isVoiceMessage(msg.type)) {
+      voice.handleVoiceSignal(rec, msg, { sockets, sendTo, allow });
+      return;
+    }
     switch (msg.type) {
       case 'tease': {
         const PRESETS = ['The Market is about to humble you 😂','Pick two, no hard feelings','Are your cards scared of mine?','Last card! Catch me if you can','It is over for you, just watch','Is that really how you want to lose?','Hold on, let me finish this','General Market has arrived','Check up! No way out','Are you playing or just praying?','That move just sealed your fate','Your turn, clock is ticking','Bringing the heat now 🌶️','Your luck just ran out','Whot! Calling the next shape','Suspension for you, take a breather','Pick three and enjoy the view','I run this table 👑','You have not seen anything yet','Good game, better luck next round'];
@@ -3934,6 +3944,7 @@ wss.on('connection', (ws) => {
         break;
       }
       case 'leave': {
+        voice.onVoiceLeave(room, playerId, { sockets, sendTo });
         const out = leaveRoom(room, playerId, true);
         if (!out.ok) fail(out.message);
         else sendTo(rec, { type: 'left' });
@@ -3961,6 +3972,7 @@ wss.on('connection', (ws) => {
     if (set) set.delete(rec);
     const stillHere = set && [...set].some((r) => r.playerId === rec.playerId);
     if (stillHere) return;
+    voice.onVoiceLeave(room, rec.playerId, { sockets, sendTo });
     const player = playerById(room, rec.playerId);
     if (!player || player.isBot) return;
     player.connected = false;
