@@ -69,6 +69,7 @@ body::before {
   background-size: 100% 100%, 13px 13px;
 }
 button, input, select, textarea { font: inherit; color: inherit; }
+html, body, * { touch-action: manipulation; }
 button { touch-action: manipulation; cursor: pointer; }
 button:disabled { cursor: not-allowed; opacity: 0.55; }
 :focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
