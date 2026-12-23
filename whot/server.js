@@ -20,6 +20,7 @@ const engine = require('./engine');
 const bot = require('./bot');
 const { createMusicStore } = require('../music-store');
 const voice = require('./voice');
+const { buildMobileconfigXml, readSignedProfile } = require('./mobileconfig');
 
 const PUBLIC = path.join(__dirname, 'public');
 const FONT_DIR = path.join(__dirname, '..', 'public', 'fonts');
@@ -3572,6 +3573,20 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === '/manifest.webmanifest') {
     sendFile(res, path.join(PUBLIC, 'manifest.webmanifest'), 'public, max-age=86400');
+    return;
+  }
+  if (pathname === '/install/ios.mobileconfig' && (req.method === 'GET' || req.method === 'HEAD')) {
+    const signedPath = process.env.WHOT_MOBILECONFIG_SIGNED_PATH || path.join(DATA_DIR, 'ios.mobileconfig.signed');
+    const signed = readSignedProfile(signedPath);
+    const body = signed || Buffer.from(buildMobileconfigXml({ publicUrl: PUBLIC_URL }), 'utf8');
+    res.writeHead(200, {
+      'Content-Type': 'application/x-apple-aspen-config',
+      'Content-Disposition': 'attachment; filename="Whot-Kolopoly.mobileconfig"',
+      'Content-Length': body.length,
+      'Cache-Control': 'no-cache',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.end(req.method === 'HEAD' ? undefined : body);
     return;
   }
   if (pathname.startsWith('/icons/')) {

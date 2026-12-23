@@ -206,6 +206,133 @@ const state = {
 };
 const hadLocalGuest = !!state.guestId;
 const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+const isIosDevice = /iPhone|iPad|iPod/i.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const TABLE_CODE_RE = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{6}$/;
+const ROOM_LINK_RE = /(?:https?:\/\/)?whot\.kolopoly\.fun\/r\/([A-Za-z0-9]{6})(?=$|[\/?#\s.,!;)\]])/i;
+function parseJoinCode(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 500) return null;
+  const m = trimmed.match(ROOM_LINK_RE);
+  if (m) {
+    const c = m[1].toUpperCase();
+    return TABLE_CODE_RE.test(c) ? c : null;
+  }
+  const direct = trimmed.toUpperCase();
+  return TABLE_CODE_RE.test(direct) ? direct : null;
+}
+function getDismissedPasteCodes() {
+  try { return new Set(JSON.parse(sessionStorage.getItem('whot_dismissed_paste_codes') || '[]')); } catch (e) { return new Set(); }
+}
+function dismissPasteCode(code) {
+  if (!code) return;
+  const set = getDismissedPasteCodes();
+  set.add(String(code).toUpperCase());
+  try { sessionStorage.setItem('whot_dismissed_paste_codes', JSON.stringify([...set])); } catch (e) {}
+}
+function rulesSummaryText(rules) {
+  const r = rules || {};
+  if (r.mode !== 'custom') return 'Standard rules';
+  const bits = ['Custom'];
+  if (r.noPick3) bits.push('No Pick 3');
+  if (r.noBlockPick2) bits.push('No blocking Pick 2');
+  if (r.eightHoldOn) bits.push('8 Hold On');
+  if (r.noReshuffle) bits.push('End at 0 Market');
+  return bits.join(' · ');
+}
+function openPasteJoinSheet(room) {
+  if (!room || !room.code) return;
+  state.pasteJoinRoom = room;
+  const players = room.players || [];
+  const host = players.find((p) => p.isHost) || players[0] || { name: 'Host' };
+  const stake = Number(room.stakeNaira) || 0;
+  const needName = !state.name;
+  openSheet(
+    sheetHead('Join table ' + room.code + '?') +
+    '<div class="sheet-body">' +
+    '<div class="paste-join-card">' +
+      '<div class="paste-join-row"><span class="muted">Host</span><b>' + esc(host.name || 'Host') + '</b></div>' +
+      '<div class="paste-join-row"><span class="muted">Table</span><b>' + (stake ? fmtNaira(stake) + ' stake' : 'Free') + '</b></div>' +
+      '<div class="paste-join-row"><span class="muted">Rules</span><b>' + esc(rulesSummaryText(room.rules)) + '</b></div>' +
+      '<div class="paste-join-row"><span class="muted">Players</span><b>' + esc(players.length) + ' of ' + esc(room.maxPlayers) + '</b></div>' +
+    '</div>' +
+    (needName ? '<label class="field" style="margin-top:12px"><span>Your name</span><input type="text" id="paste-join-name" maxlength="24" autocomplete="name" placeholder="e.g. Tunde"></label>' : '') +
+    '<button class="btn btn-gold btn-block btn-big" style="margin-top:14px" data-action="paste-join-confirm" data-code="' + esc(room.code) + '">Join</button>' +
+    '<button class="btn btn-block" style="margin-top:8px" data-action="paste-join-dismiss" data-code="' + esc(room.code) + '">Not now</button>' +
+    '</div>'
+  );
+}
+function openIosInstallSheet() {
+  openSheet(
+    sheetHead('Install on iPhone') +
+    '<div class="sheet-body">' +
+    '<div class="ios-install-box">' +
+      '<h3>Option 1: Add to Home Screen</h3>' +
+      '<p class="muted">In Safari, tap the <b>Share</b> button at the bottom of the screen, then tap <b>Add to Home Screen</b>.</p>' +
+    '</div>' +
+    '<div class="ios-install-box" style="margin-top:12px">' +
+      '<h3>Option 2: Install Home Screen profile</h3>' +
+      '<p class="muted">Adds the Whot icon directly so it opens full screen.</p>' +
+      '<ol class="ios-install-steps">' +
+        '<li>Tap <b>Download Whot profile</b> below, then tap <b>Allow</b>.</li>' +
+        '<li>Open <b>Settings</b> on your iPhone and tap <b>Profile Downloaded</b> near the top.</li>' +
+        '<li>Tap <b>Install</b> to add Whot to your Home Screen.</li>' +
+      '</ol>' +
+      '<a class="btn btn-gold btn-block" style="min-height:48px;margin-top:10px;display:flex;align-items:center;justify-content:center;text-decoration:none" href="/install/ios.mobileconfig">Download Whot profile</a>' +
+    '</div>' +
+    '</div>'
+  );
+}
+async function openTableJoinSheetByCode(code, opts) {
+  const clean = parseJoinCode(code);
+  if (!clean) return false;
+  if (state.room && state.room.code === clean) return false;
+  try {
+    const data = await api('/api/rooms/' + encodeURIComponent(clean));
+    const room = data && data.room;
+    if (!room) return false;
+    const players = room.players || [];
+    const alreadyIn = state.player && players.some((p) => p.id === state.player.id) || (state.guestId && players.some((p) => p.id === state.guestId));
+    if (opts && opts.fromLaunch && alreadyIn) {
+      await joinRoom(clean);
+      return true;
+    }
+    if (room.status !== 'lobby' || players.length >= room.maxPlayers) return false;
+    openPasteJoinSheet(room);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+async function checkClipboardForTable(opts) {
+  const interactive = !!(opts && opts.interactive);
+  if (state.room || state.demo) return;
+  if (!interactive && $('#modal-root') && $('#modal-root').innerHTML) return;
+  if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') return;
+  if (!interactive) {
+    let granted = false;
+    try {
+      if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+        const perm = await navigator.permissions.query({ name: 'clipboard-read' });
+        granted = perm && perm.state === 'granted';
+      }
+    } catch (e) { granted = false; }
+    if (state.clipboardGranted !== granted) {
+      state.clipboardGranted = granted;
+      const chip = $('#paste-join-chip');
+      if (chip) chip.style.display = granted ? 'none' : '';
+    }
+    if (!granted) return;
+  }
+  let text = '';
+  try {
+    text = await navigator.clipboard.readText();
+  } catch (e) { return; }
+  const code = parseJoinCode(text);
+  if (!code) return;
+  if (!interactive && getDismissedPasteCodes().has(code)) return;
+  await openTableJoinSheetByCode(code);
+}
 let deferredInstall = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredInstall = e; });
 
@@ -752,7 +879,12 @@ function joinSheetHtml() {
     (state.joinError ? '<div class="form-error" role="alert" id="join-error">' + esc(state.joinError) + '</div>' : '') +
     '<button class="btn btn-green btn-block btn-big" data-action="join-code">Join</button></div>';
 }
-function closeSheet() { state.challengeSheet = false; $('#modal-root').innerHTML = ''; state.pendingWhotCardId = null; }
+function closeSheet() {
+  state.challengeSheet = false;
+  if (state.pasteJoinRoom) { dismissPasteCode(state.pasteJoinRoom.code); state.pasteJoinRoom = null; }
+  $('#modal-root').innerHTML = '';
+  state.pendingWhotCardId = null;
+}
 function sheetHead(title) {
   return '<div class="sheet-head"><h2>' + esc(title) + '</h2>' +
     '<button class="x-btn" data-action="close-sheet" aria-label="Close">✕</button></div>';
@@ -945,7 +1077,8 @@ function howtoPanelHtml() {
     '</div>' +
     '<p class="muted" style="margin-top:10px">Down to 1 card? We shout <b>Last Card!</b> for you. Play it and it is <b>Check Up!</b> On staked tables the winner collects the pot after the house fee into their Whot wallet, and can withdraw to their bank from there.</p>' +
     '</div></div>' +
-    (isStandalone ? '' : '<button class="btn btn-block" style="margin-top:10px;min-height:48px" data-action="get-app">Get the app</button>') +
+    (isStandalone ? '' : '<button class="btn btn-block" style="margin-top:10px;min-height:48px" data-action="get-app">Get the app</button>' +
+      (isIosDevice ? '<button class="btn btn-block ios-install-btn" style="margin-top:8px;min-height:44px" data-action="open-ios-install">Install on iPhone</button>' : '')) +
     '</div>';
 }
 function winningsPanelHtml(inOverlay) {
@@ -1150,11 +1283,13 @@ function renderHome() {
       '<button class="btn btn-gold btn-big qm-hero-btn" data-action="gaps-open-qm">⚡ Quick match</button>' +
       '<div class="quick-actions"><button class="btn btn-big" data-action="open-create">Create table</button>' +
       '<button class="btn btn-green btn-big" data-action="open-join">Join by code</button></div>' +
+      (!state.clipboardGranted && !state.demo ? '<button id="paste-join-chip" class="paste-chip" data-action="paste-join-chip">Paste game code</button>' : '') +
       '<div class="panel compact-panel"><div class="row-flex"><h2 class="grow">Open tables</h2>' +
       '<button class="btn btn-sm" data-action="refresh-rooms" aria-label="Refresh open tables">↻ Refresh</button></div>' +
       '<div id="open-rooms">' + roomsHtml + '</div>' +
       (open.length > 3 ? '<button class="btn btn-block" data-action="open-tables-all">See all (' + open.length + ')</button>' : '') + '</div>' +
       '<button class="btn btn-block" data-action="online-all">' + onlineCount + ' players online</button>' +
+      (isIosDevice && !isStandalone ? '<button class="btn btn-block ios-install-btn" style="margin-top:8px" data-action="open-ios-install">Install on iPhone</button>' : '') +
       (window.WhotGaps ? window.WhotGaps.fairPlayLinkHtml('Fair play: real players, verifiable shuffle & payouts') : '');
   }
   $('#app').innerHTML = '<div class="wrap wrap-home">' + topbarHtml() + body + '</div>' + homeTabsHtml();
@@ -2830,7 +2965,10 @@ function wsSend(obj) {
 
 const DEFAULT_TITLE = document.title || 'Whot · Kolopoly';
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && document.title !== DEFAULT_TITLE) document.title = DEFAULT_TITLE;
+  if (!document.hidden) {
+    if (document.title !== DEFAULT_TITLE) document.title = DEFAULT_TITLE;
+    if (!state.room && !state.demo) checkClipboardForTable({ interactive: false });
+  }
 });
 function notifyBrowser(title, body) {
   try { if (navigator.vibrate) navigator.vibrate([120, 80, 120]); } catch (e) {}
@@ -3100,6 +3238,18 @@ function leaveRoom() {
   loadBalance();
   loadProfile();
   connectPresence();
+  checkClipboardForTable({ interactive: false });
+}
+
+if ('launchQueue' in window && window.launchQueue && typeof window.launchQueue.setConsumer === 'function') {
+  window.launchQueue.setConsumer((launchParams) => {
+    if (!launchParams || !launchParams.targetURL) return;
+    try {
+      const u = new URL(launchParams.targetURL);
+      const m = u.pathname.match(/^\/r\/([A-Za-z0-9]+)/);
+      if (m) openTableJoinSheetByCode(m[1].toUpperCase(), { fromLaunch: true });
+    } catch (e) {}
+  });
 }
 async function copyText(text, doneMsg) {
   try {
@@ -3748,6 +3898,31 @@ document.addEventListener('click', async (ev) => {
         '<button class="btn btn-block" style="min-height:48px" data-action="copy-handoff" data-code="' + esc(code) + '">Copy code</button>' : '') + '</div>');
     return;
   }
+  if (action === 'paste-join-chip') { checkClipboardForTable({ interactive: true }); return; }
+  if (action === 'paste-join-confirm') {
+    const code = el.dataset.code;
+    const nameInput = $('#paste-join-name');
+    if (nameInput && nameInput.value.trim()) {
+      state.name = nameInput.value.trim();
+      store.set('whot_name', state.name);
+    }
+    if (!state.name) {
+      toast('Please enter your name first.');
+      if (nameInput) nameInput.focus();
+      return;
+    }
+    state.pasteJoinRoom = null;
+    closeSheet();
+    joinRoom(code);
+    return;
+  }
+  if (action === 'paste-join-dismiss') {
+    dismissPasteCode(el.dataset.code);
+    state.pasteJoinRoom = null;
+    closeSheet();
+    return;
+  }
+  if (action === 'open-ios-install') { openIosInstallSheet(); return; }
   if (action === 'install-app') { if (deferredInstall) { deferredInstall.prompt(); } return; }
   if (action === 'copy-handoff') {
     try { await navigator.clipboard.writeText(el.dataset.code || ''); toast('Code copied.'); } catch (e) { toast(el.dataset.code || ''); }
@@ -4319,6 +4494,13 @@ async function init() {
     history.replaceState({}, '', roomCode ? '/r/' + roomCode : '/');
   }
 
+  if (roomCode && isStandalone && !reference) {
+    renderHome();
+    loadOpenRooms();
+    loadBalance();
+    const shown = await openTableJoinSheetByCode(roomCode, { fromLaunch: true });
+    if (shown) return;
+  }
   if (roomCode) {
     if (!state.name) {
       sessionStorage.setItem('whot_pending_room', roomCode);

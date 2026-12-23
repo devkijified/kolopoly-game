@@ -1630,3 +1630,63 @@ body{padding-top:0;padding-left:var(--sal);padding-right:var(--sar)}
 .pile-label{margin-top:6px}
 .table-centre{gap:4px;padding:2px 0}
 }
+
+/* ---- Paste-to-join & iOS install profile ---- */
+.paste-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 0 auto 12px;
+  padding: 8px 16px;
+  min-height: 38px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 184, 0, 0.42);
+  background: rgba(255, 184, 0, 0.12);
+  color: #FFE49E;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  width: 100%;
+}
+.paste-chip:active { transform: scale(0.98); background: rgba(255, 184, 0, 0.2); }
+.paste-join-card {
+  background: rgba(11, 42, 42, 0.04);
+  border: 1.5px solid rgba(11, 42, 42, 0.15);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.paste-join-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 14px;
+}
+.ios-install-box {
+  background: rgba(11, 42, 42, 0.04);
+  border: 1.5px solid rgba(11, 42, 42, 0.15);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+.ios-install-box h3 {
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 800;
+  color: #0B2A2A;
+}
+.ios-install-steps {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.ios-install-btn {
+  border-color: rgba(255, 184, 0, 0.35);
+}
