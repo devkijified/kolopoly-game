@@ -1077,7 +1077,36 @@ function cookies(req) {
   return out;
 }
 function accountOf(req, token) {
-  return auth.verifyToken(token || bearerOf(req) || cookies(req).whot_session || '');
+  // Try every credential the request carries. A stale Bearer token left in
+  // localStorage must not hide a still-valid HttpOnly session cookie.
+  const seen = [];
+  for (const c of [token, bearerOf(req), cookies(req).whot_session]) {
+    if (c && !seen.includes(c)) seen.push(c);
+  }
+  for (const c of seen) {
+    const acct = auth.verifyToken(c);
+    if (acct) return acct;
+  }
+  return null;
+}
+// The valid session token on this request (for refreshing the cookie), preferring the caller's own.
+function validSessionToken(req, token) {
+  for (const c of [token, bearerOf(req), cookies(req).whot_session]) {
+    if (c && auth.verifyToken(c)) return c;
+  }
+  return '';
+}
+// Sliding session: hand back a fresh 180-day token, so an active player is never
+// signed out by the token's own expiry. Falls back to the current token.
+function renewToken(acct, current) {
+  try {
+    if (acct && typeof auth.issueToken === 'function') return auth.issueToken(acct.email) || current;
+  } catch (e) {}
+  return current;
+}
+function clearSessionCookie() {
+  const secure = PUBLIC_URL.startsWith('https://') ? '; Secure' : '';
+  return 'whot_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0' + secure;
 }
 function identity(req, body) {
   const acct = accountOf(req, body && body.token);
@@ -2321,7 +2350,7 @@ const server = http.createServer((req, res) => {
   if (pathname === '/api/me' && req.method === 'GET') {
     const acct = accountOf(req);
     if (!acct) { json(res, 401, { ok: false, error: 'auth', message: 'Sign in with your email first.' }); return; }
-    const token = bearerOf(req) || cookies(req).whot_session || '';
+    const token = renewToken(acct, validSessionToken(req));
     json(res, 200, { ok: true, token, player: { id: acct.accountId, email: acct.email, name: namesStore.doc.names[acct.accountId] || '' } }, { 'Set-Cookie': sessionCookie(token) });
     return;
   }
@@ -2329,7 +2358,7 @@ const server = http.createServer((req, res) => {
     const acct = accountOf(req);
     const c = cookies(req);
     if (acct) {
-      const token = cookies(req).whot_session || '';
+      const token = renewToken(acct, validSessionToken(req));
       json(res, 200, { ok: true, token, player: { id: acct.accountId, email: acct.email, name: namesStore.doc.names[acct.accountId] || '' } }, { 'Set-Cookie': sessionCookie(token) });
       return;
     }
@@ -2338,6 +2367,12 @@ const server = http.createServer((req, res) => {
       return;
     }
     json(res, 200, { ok: true });
+    return;
+  }
+  if (pathname === '/api/session/signout' && req.method === 'POST') {
+    // Sign out must also drop the HttpOnly cookie, otherwise the next launch
+    // would restore the account from it.
+    json(res, 200, { ok: true }, { 'Set-Cookie': clearSessionCookie() });
     return;
   }
   if (pathname === '/api/session/guest' && req.method === 'POST') {

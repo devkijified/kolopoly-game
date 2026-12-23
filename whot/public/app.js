@@ -3724,6 +3724,9 @@ document.addEventListener('click', async (ev) => {
   if (action === 'sign-out') {
     state.token = ''; state.player = null;
     store.set('whot_token', null);
+    // Remember the choice and drop the 180-day cookie, so the next launch does not sign back in.
+    store.set('whot_signed_out', '1');
+    fetch('/api/session/signout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
     renderHome();
     toast('Signed out. You can still play free tables.');
     return;
@@ -3764,6 +3767,7 @@ document.addEventListener('click', async (ev) => {
       state.player = data.player;
       if (data.player && data.player.name) { state.name = data.player.name; store.set('whot_name', state.name); }
       store.set('whot_token', state.token);
+      store.set('whot_signed_out', null);
       closeSheet();
       mergeGuestProfile();
       loadBalance();
@@ -4180,7 +4184,7 @@ document.addEventListener('click', async (ev) => {
     const input = $('#handoff-code');
     try {
       const data = await api('/api/handoff/claim', { body: { code: input ? input.value : '' } });
-      if (data.token) { state.token = data.token; store.set('whot_token', data.token); state.player = data.player; }
+      if (data.token) { state.token = data.token; store.set('whot_token', data.token); state.player = data.player; store.set('whot_signed_out', null); }
       if (data.guestId) { state.guestId = data.guestId; store.set('whot_guest', data.guestId); }
       if (data.name || (data.player && data.player.name)) { state.name = data.name || data.player.name; store.set('whot_name', state.name); }
       state.needsContinue = false;
@@ -4668,18 +4672,23 @@ async function init() {
   const reference = params.get('reference') || params.get('trxref');
   if (params.get('ref')) localStorage.setItem('whot_ref', params.get('ref'));
 
-  // Restore identity from cookies before creating any new guest.
+  // Restore identity from the 180-day HttpOnly cookie whenever this device has no
+  // saved sign-in. A saved guest id must not block it: iOS can drop localStorage
+  // (or one key) while the server-set cookie survives. Only an explicit Sign out
+  // (whot_signed_out) stops the restore.
   let restored = false;
+  const signedOutHere = store.get('whot_signed_out') === '1';
   const hadLocalIdentity = !!(state.token || state.guestId);
-  if (!hadLocalIdentity) {
+  if (!state.token && !signedOutHere) {
     try {
       const data = await api('/api/session/restore');
       if (data.token && data.player) {
         state.token = data.token; store.set('whot_token', data.token);
         state.player = data.player;
+        store.set('whot_signed_out', null);
         if (data.player.name) { state.name = data.player.name; store.set('whot_name', state.name); }
         restored = true;
-      } else if (data.guestId) {
+      } else if (data.guestId && !state.guestId) {
         state.guestId = data.guestId; store.set('whot_guest', data.guestId);
         if (data.name && !state.name) { state.name = data.name; store.set('whot_name', data.name); }
         restored = true;
@@ -4723,10 +4732,26 @@ async function init() {
     try {
       const data = await api('/api/me');
       state.player = data.player;
+      // Sliding session: the server returns a fresh 180-day token.
+      if (data.token && data.token !== state.token) { state.token = data.token; store.set('whot_token', data.token); }
       if (data.player && data.player.name && !state.name) state.name = data.player.name;
     } catch (e) {
-      state.token = '';
-      store.set('whot_token', null);
+      // Only a real "not signed in" answer signs the player out. A network drop,
+      // timeout or server restart keeps the saved sign-in for the next try.
+      if (e && e.status === 401) {
+        state.token = '';
+        store.set('whot_token', null);
+        if (!signedOutHere) {
+          try {
+            const back = await api('/api/session/restore');
+            if (back.token && back.player) {
+              state.token = back.token; store.set('whot_token', back.token);
+              state.player = back.player;
+              if (back.player.name && !state.name) { state.name = back.player.name; store.set('whot_name', state.name); }
+            }
+          } catch (e2) { /* offline: stay as is */ }
+        }
+      }
     }
   }
 
