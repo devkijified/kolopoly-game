@@ -2173,3 +2173,140 @@ test('research gaps: Free Weekly Cup (free only, top 10, badge awarded for past 
   const prof = await api('GET', '/api/profile', null, champ.token);
   assert.ok(prof.data.profile.badges.some((b) => b.id === 'weekly-cup'), 'winner earned weekly-cup badge');
 });
+
+/* ---- Push-to-talk voice chat (auth, TURN credentials, anti-collusion, signaling) ---- */
+test('voice TURN credentials use HMAC-SHA1 time-limited scheme without leaking secret', async () => {
+  const { createRequire } = await import('module');
+  const req = createRequire(import.meta.url);
+  const crypto = req('crypto');
+  const voice = req('../voice.js');
+
+  const secret = 'test-turn-shared-secret-value';
+  const out = voice.createTurnCredentials('acct_12345', {
+    WHOT_TURN_SECRET: secret,
+    WHOT_TURN_HOST: 'turn.kolopoly.fun',
+    WHOT_TURN_TTL: '1800',
+  });
+  assert.equal(out.hasTurn, true);
+  assert.equal(out.ttl, 1800);
+  const turnEntry = out.iceServers.find((s) => s.username && s.credential);
+  assert.ok(turnEntry, 'TURN entry present');
+  assert.ok(turnEntry.urls.some((u) => u.startsWith('turn:turn.kolopoly.fun:3478')));
+  assert.ok(turnEntry.urls.some((u) => u.startsWith('turns:turn.kolopoly.fun:5349')));
+  const [expStr, uid] = turnEntry.username.split(':');
+  assert.equal(uid, 'acct_12345');
+  assert.ok(Number(expStr) > Math.floor(Date.now() / 1000) + 1700);
+  const expectedCred = crypto.createHmac('sha1', secret).update(turnEntry.username).digest('base64');
+  assert.equal(turnEntry.credential, expectedCred);
+  assert.ok(!JSON.stringify(out).includes(secret), 'shared secret never returned');
+});
+
+test('voice ICE endpoint enforces auth, membership, guest free play, and 2-player staked rule', async () => {
+  const host = await signIn('Voice Host');
+  const outsider = await signIn('Voice Outsider');
+  const guestId = 'guest_voice_' + Math.random().toString(36).slice(2, 12);
+
+  const freeRoom = await api('POST', '/api/rooms', {
+    name: host.name, stakeNaira: 0, maxPlayers: 4, isPrivate: true, rules: { mode: 'standard' }
+  }, host.token);
+  assert.equal(freeRoom.status, 200);
+  const freeCode = freeRoom.data.room.code;
+  const gJoin = await api('POST', '/api/rooms/' + freeCode + '/join', { name: 'Guest Voice', guestId });
+  assert.equal(gJoin.status, 200);
+
+  const unauth = await api('POST', '/api/voice/ice', { code: freeCode });
+  assert.equal(unauth.status, 401);
+
+  const notMember = await api('POST', '/api/voice/ice', { code: freeCode }, outsider.token);
+  assert.equal(notMember.status, 403);
+
+  const hostIce = await api('POST', '/api/voice/ice', { code: freeCode }, host.token);
+  assert.equal(hostIce.status, 200);
+  assert.equal(hostIce.data.allowed, true);
+  assert.ok(Array.isArray(hostIce.data.iceServers) && hostIce.data.iceServers.length >= 1);
+
+  const guestIce = await api('POST', '/api/voice/ice', { code: freeCode, guestId, name: 'Guest Voice' });
+  assert.equal(guestIce.status, 200);
+  assert.equal(guestIce.data.allowed, true);
+
+  const staked2 = await api('POST', '/api/rooms', {
+    name: host.name, stakeNaira: 500, maxPlayers: 2, isPrivate: true, rules: { mode: 'standard' }
+  }, host.token);
+  assert.equal(staked2.status, 200);
+  const staked2Ice = await api('POST', '/api/voice/ice', { code: staked2.data.room.code }, host.token);
+  assert.equal(staked2Ice.status, 200);
+  assert.equal(staked2Ice.data.allowed, true);
+
+  const staked3 = await api('POST', '/api/rooms', {
+    name: host.name, stakeNaira: 500, maxPlayers: 3, isPrivate: true, rules: { mode: 'standard' }
+  }, host.token);
+  assert.equal(staked3.status, 200);
+  const staked3Ice = await api('POST', '/api/voice/ice', { code: staked3.data.room.code }, host.token);
+  assert.equal(staked3Ice.status, 403);
+  assert.equal(staked3Ice.data.allowed, false);
+  assert.equal(staked3Ice.data.code, 'staked_multiplayer');
+});
+
+test('voice WS signaling relays between room members and blocks bots and 3+ staked games', async () => {
+  const p1 = await signIn('Voice P1');
+  const p2 = await signIn('Voice P2');
+
+  const created = await api('POST', '/api/rooms', {
+    name: p1.name, stakeNaira: 0, maxPlayers: 4, isPrivate: true, rules: { mode: 'standard' }
+  }, p1.token);
+  const code = created.data.room.code;
+  await api('POST', '/api/rooms/' + code + '/join', { name: p2.name }, p2.token);
+
+  const c1 = new Client();
+  const c2 = new Client();
+  await c1.connect({ code, token: p1.token, name: p1.name });
+  await c2.connect({ code, token: p2.token, name: p2.name });
+
+  c1.send({ type: 'add_bot' });
+  await c1.waitRoom((r) => r.players.some((p) => p.isBot));
+  const botPlayer = c1.room.players.find((p) => p.isBot);
+
+  c1.send({ type: 'voice_join' });
+  await c1.waitFor((m) => m.type === 'voice_peers');
+  c2.send({ type: 'voice_join' });
+  const peersMsg = await c2.waitFor((m) => m.type === 'voice_peers');
+  assert.ok(peersMsg.peers.includes(p1.id), 'p2 discovers p1 in voice_peers');
+
+  c1.send({ type: 'voice_offer', to: p2.id, sdp: { type: 'offer', sdp: 'v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n' } });
+  const offer = await c2.waitFor((m) => m.type === 'voice_offer');
+  assert.equal(offer.from, p1.id);
+  assert.equal(offer.sdp.type, 'offer');
+
+  c2.send({ type: 'voice_answer', to: p1.id, sdp: { type: 'answer', sdp: 'v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\n' } });
+  const answer = await c1.waitFor((m) => m.type === 'voice_answer');
+  assert.equal(answer.from, p2.id);
+
+  c1.send({ type: 'voice_ice', to: p2.id, candidate: { candidate: 'candidate:1 1 UDP 2122252543 127.0.0.1 50000 typ host', sdpMid: '0', sdpMLineIndex: 0 } });
+  const ice = await c2.waitFor((m) => m.type === 'voice_ice');
+  assert.equal(ice.from, p1.id);
+  assert.ok(ice.candidate.candidate.includes('typ host'));
+
+  c1.send({ type: 'voice_speaking', speaking: true });
+  const sp = await c2.waitFor((m) => m.type === 'voice_speaking');
+  assert.equal(sp.from, p1.id);
+  assert.equal(sp.speaking, true);
+
+  c1.send({ type: 'voice_offer', to: botPlayer.id, sdp: { type: 'offer', sdp: 'v=0\r\n' } });
+  const botErr = await c1.waitFor((m) => m.type === 'voice_error' && m.code === 'bot');
+  assert.equal(botErr.code, 'bot');
+
+  c1.close();
+  const left = await c2.waitFor((m) => m.type === 'voice_peer_left' && m.from === p1.id);
+  assert.equal(left.from, p1.id);
+  c2.close();
+
+  const staked3 = await api('POST', '/api/rooms', {
+    name: p1.name, stakeNaira: 500, maxPlayers: 3, isPrivate: true, rules: { mode: 'standard' }
+  }, p1.token);
+  const c3 = new Client();
+  await c3.connect({ code: staked3.data.room.code, token: p1.token, name: p1.name });
+  c3.send({ type: 'voice_join' });
+  const stakedErr = await c3.waitFor((m) => m.type === 'voice_error' && m.code === 'staked_multiplayer');
+  assert.equal(stakedErr.code, 'staked_multiplayer');
+  c3.close();
+});
