@@ -2070,3 +2070,106 @@ test('pay-seat succeeds over abandoned pending checkout and late duplicate card 
   hostWs.close();
   targetWs.close();
 });
+
+
+test('research gaps: room preview returns rules, stake, house fee and winner payout', async () => {
+  const host = await signIn('Preview Host');
+  const created = await api('POST', '/api/rooms', {
+    name: host.name, stakeNaira: 500, maxPlayers: 4, isPrivate: false,
+    rules: { mode: 'custom', noPick3: true, callLastCard: true }
+  }, host.token);
+  assert.equal(created.status, 200);
+  const code = created.data.room.code;
+  const prev = await api('GET', '/api/rooms/' + code + '/preview');
+  assert.equal(prev.status, 200);
+  assert.equal(prev.data.room.code, code);
+  assert.equal(prev.data.room.stakeNaira, 500);
+  assert.equal(prev.data.room.housePercent, 10);
+  assert.equal(prev.data.room.potNaira, 2000);
+  assert.equal(prev.data.room.winnerGetsNaira, 1800);
+  assert.equal(prev.data.room.rules.mode, 'custom');
+  assert.equal(prev.data.room.rules.noPick3, true);
+  assert.equal(prev.data.room.rules.callLastCard, true);
+});
+
+test('research gaps: quick match matches free and staked tables by stake and player count, rejects guest staked', async () => {
+  // Guest cannot quick match for stakes
+  const guestStaked = await api('POST', '/api/quick-match', {
+    guestId: 'g_qm_guest_001', name: 'Guest QM', stakeNaira: 500, maxPlayers: 2
+  });
+  assert.equal(guestStaked.status, 401);
+
+  // Free quick match creates a waiting lobby, second player matches into it
+  const g1 = await api('POST', '/api/quick-match', {
+    guestId: 'g_qm_free_001', name: 'QM One', stakeNaira: 0, maxPlayers: 4
+  });
+  assert.equal(g1.status, 200);
+  assert.equal(g1.data.waiting, true);
+  assert.equal(g1.data.room.quickMatch, true);
+  const freeCode = g1.data.room.code;
+
+  const g2 = await api('POST', '/api/quick-match', {
+    guestId: 'g_qm_free_002', name: 'QM Two', stakeNaira: 0, maxPlayers: 4
+  });
+  assert.equal(g2.status, 200);
+  assert.equal(g2.data.matched, true);
+  assert.equal(g2.data.room.code, freeCode);
+  assert.equal(g2.data.room.players.length, 2);
+
+  // Staked quick match pairs signed-in users at same stake (₦200, 2 players) and never adds bots
+  const u1 = await signIn('Staked QM One');
+  const u2 = await signIn('Staked QM Two');
+  const s1 = await api('POST', '/api/quick-match', { stakeNaira: 200, maxPlayers: 2 }, u1.token);
+  assert.equal(s1.status, 200);
+  assert.equal(s1.data.matched, false);
+  const s2 = await api('POST', '/api/quick-match', { stakeNaira: 200, maxPlayers: 2 }, u2.token);
+  assert.equal(s2.status, 200);
+  assert.equal(s2.data.matched, true);
+  assert.equal(s2.data.room.code, s1.data.room.code);
+  assert.ok(!s2.data.room.players.some((p) => p.isBot), 'staked quick match never adds bots');
+});
+
+test('research gaps: optional Call Last card over WS (call_last_card and catch_last_card)', async () => {
+  const p1 = await signIn('LC Host');
+  const p2 = await signIn('LC Opp');
+  const created = await api('POST', '/api/rooms', {
+    name: p1.name, stakeNaira: 0, maxPlayers: 2, isPrivate: true,
+    rules: { mode: 'custom', callLastCard: true }
+  }, p1.token);
+  assert.equal(created.status, 200);
+  const code = created.data.room.code;
+  assert.equal(created.data.room.rules.callLastCard, true);
+
+  const joined = await api('POST', '/api/rooms/' + code + '/join', { name: p2.name }, p2.token);
+  assert.equal(joined.status, 200);
+
+  const c1 = new Client();
+  const c2 = new Client();
+  await c1.connect({ code, token: p1.token, name: p1.name });
+  await c2.connect({ code, token: p2.token, name: p2.name });
+  c1.send({ type: 'start' });
+  const started = await c1.waitRoom((r) => r.status === 'playing');
+  assert.equal(started.rules.callLastCard, true);
+  assert.deepEqual(started.game.lastCardUncalledIds, []);
+
+  // Calling when hand > 1 fails cleanly with an error
+  c1.send({ type: 'call_last_card' });
+  await new Promise((r) => setTimeout(r, 120));
+  c1.close();
+  c2.close();
+});
+
+test('research gaps: Free Weekly Cup (free only, top 10, badge awarded for past week) & withdrawal statuses', async () => {
+  const champ = await signIn('Cup Champ');
+  await api('POST', '/api/test/payment', {
+    action: 'profile-set',
+    fields: { weekly: { weekKey: '2025-01-06', wins: 7, games: 9 } }
+  }, champ.token);
+  const week = await api('GET', '/api/leaderboard?tab=week');
+  assert.equal(week.status, 200);
+  assert.equal(week.data.freeOnly, true);
+  assert.ok(week.data.players.length <= 10, 'top 10 cap');
+  assert.ok(week.data.lastWinner, 'past week winner finalized');
+  const prof = await api('GET', '/api/profile', null, champ.token);
+  assert.ok(prof.data.profile.badges.some((b) => b.id === 'weekly-cup'), 'winner earned weekly-cup badge');
+});

@@ -1,0 +1,292 @@
+/* Research-gaps UI additions: quick match, table rules preview, WhatsApp share,
+   payout statuses, Fair Play page, Last Card / Catch bar, Free Weekly Cup. */
+
+.qm-hero-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 52px;
+  width: 100%;
+  margin-bottom: 10px;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.open-row-rules {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+.open-row-rules .chip {
+  font-size: 11px;
+  padding: 2px 7px;
+  min-height: 0;
+}
+.open-row-payout {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--green);
+  margin-top: 3px;
+}
+
+.preview-card {
+  background: var(--cream);
+  border: 2px solid var(--ink);
+  border-radius: 14px;
+  padding: 12px 14px;
+  margin: 10px 0 12px;
+  box-shadow: var(--shadow-sm);
+}
+.preview-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.preview-card-title {
+  font-weight: 700;
+  font-size: 15px;
+}
+.preview-card-meta {
+  font-size: 13px;
+  color: var(--ink-soft);
+  margin-bottom: 8px;
+}
+.preview-money-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 8px 0;
+  padding: 8px;
+  background: var(--paper);
+  border: 1.5px solid rgba(16, 32, 28, 0.16);
+  border-radius: 10px;
+}
+.preview-money-cell {
+  text-align: center;
+}
+.preview-money-cell span {
+  display: block;
+  font-size: 11px;
+  color: var(--ink-soft);
+}
+.preview-money-cell b {
+  display: block;
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.qm-wait-card {
+  background: linear-gradient(135deg, #fff6e3 0%, #ffefc7 100%);
+  border: 2px solid var(--ink);
+  border-radius: 16px;
+  padding: 14px;
+  margin-bottom: 12px;
+  box-shadow: var(--shadow-sm);
+}
+.qm-wait-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.qm-pulse {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--green);
+  flex: 0 0 auto;
+  animation: qmPulse 1.3s ease-in-out infinite;
+}
+@keyframes qmPulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.35); opacity: 0.55; }
+}
+.qm-wait-title {
+  font-weight: 700;
+  font-size: 16px;
+}
+.qm-wait-sub {
+  font-size: 13px;
+  color: var(--ink-soft);
+  margin: 0 0 10px;
+}
+.qm-wait-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.qm-wait-actions .btn {
+  min-height: 44px;
+  flex: 1 1 130px;
+}
+
+.btn-wa {
+  background: #1ea851;
+  color: #fff;
+  border-color: var(--ink);
+  min-height: 46px;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-weight: 700;
+}
+.btn-wa:hover, .btn-wa:focus-visible {
+  background: #189145;
+  color: #fff;
+}
+.lobby-share-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+.lobby-share-row .btn {
+  min-height: 44px;
+  flex: 1 1 135px;
+}
+
+.wd-trust-note {
+  font-size: 13px;
+  color: var(--ink-soft);
+  background: var(--cream);
+  border: 1.5px solid rgba(16, 32, 28, 0.16);
+  border-radius: 10px;
+  padding: 9px 11px;
+  margin: 8px 0 10px;
+}
+.wd-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid rgba(16, 32, 28, 0.1);
+}
+.wd-row:last-child { border-bottom: 0; }
+.wd-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  border: 1.5px solid var(--ink);
+  white-space: nowrap;
+}
+.wd-status.requested { background: #fff3c4; color: var(--ink); }
+.wd-status.processing { background: #dbeafe; color: #1e3a8a; }
+.wd-status.paid { background: #dcfce7; color: #14532d; }
+.wd-status.rejected { background: #fee2e2; color: #7f1d1d; }
+
+.fair-link-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 46px;
+  padding: 10px 14px;
+  margin-top: 10px;
+  background: rgba(255, 253, 246, 0.95);
+  color: var(--ink);
+  border: 2px solid var(--ink);
+  border-radius: 14px;
+  box-shadow: var(--shadow-sm);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.fair-page-wrap {
+  padding-top: calc(14px + var(--sat, env(safe-area-inset-top, 0px)));
+  padding-bottom: calc(36px + env(safe-area-inset-bottom, 0px));
+}
+.fair-section {
+  margin-top: 12px;
+}
+.fair-section h3 {
+  margin: 0 0 6px;
+  font-size: 16px;
+}
+.fair-section p {
+  margin: 0;
+  color: var(--ink-soft);
+  line-height: 1.5;
+  font-size: 14px;
+}
+.fair-code-sample {
+  display: inline-block;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  background: var(--cream);
+  border: 1px solid rgba(16, 32, 28, 0.2);
+  border-radius: 6px;
+  padding: 2px 6px;
+  color: var(--ink);
+}
+
+.lastcard-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+  margin: 6px 0 2px;
+  padding: 0 6px;
+}
+.btn-lastcard {
+  background: var(--gold);
+  color: var(--ink);
+  border: 2px solid var(--ink);
+  box-shadow: var(--shadow-sm);
+  min-height: 44px;
+  padding: 8px 16px;
+  font-weight: 700;
+  font-size: 15px;
+  border-radius: 12px;
+}
+.btn-catch {
+  background: var(--red);
+  color: #fff;
+  border: 2px solid var(--ink);
+  box-shadow: var(--shadow-sm);
+  min-height: 44px;
+  padding: 8px 16px;
+  font-weight: 700;
+  font-size: 14px;
+  border-radius: 12px;
+}
+
+.cup-banner {
+  background: linear-gradient(135deg, #fff6e3 0%, #ffe8a3 100%);
+  border: 2px solid var(--ink);
+  border-radius: 14px;
+  padding: 11px 13px;
+  margin-bottom: 10px;
+}
+.cup-banner-title {
+  font-weight: 700;
+  font-size: 15px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.cup-banner-sub {
+  font-size: 12.5px;
+  color: var(--ink-soft);
+  margin: 4px 0 0;
+  line-height: 1.4;
+}
+.cup-last-winner {
+  margin-top: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}

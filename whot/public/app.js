@@ -191,7 +191,7 @@ const state = {
   create: {
     staked: false, stake: 500, customStake: '', maxPlayers: 4,
     isPrivate: false, mode: 'standard',
-    noPick3: false, noBlockPick2: false, eightHoldOn: false, noWhot20: false, noReshuffle: true,
+    noPick3: false, noBlockPick2: false, eightHoldOn: false, noWhot20: false, noReshuffle: true, callLastCard: false,
   },
   auth: { step: 'form', email: '', devCode: '', error: '', busy: false },
   joinBusy: false,
@@ -698,6 +698,7 @@ function ruleChipsHtml(rules, small) {
   if (rules.eightHoldOn) chips.push('<span class="chip">8 and 1 are Hold On</span>');
   if (rules.noWhot20) chips.push('<span class="chip">No Whot 20</span>');
   if (rules.noReshuffle) chips.push('<span class="chip">End at 0 Market</span>');
+  if (rules.callLastCard) chips.push('<span class="chip">Call Last card</span>');
   if (chips.length === 1) chips.push('<span class="chip">Same as Standard</span>');
   return '<div class="chip-row' + (small ? ' table-rules' : '') + '">' + chips.join('') + '</div>';
 }
@@ -708,6 +709,7 @@ const RULE_TOGGLES = [
   { key: 'eightHoldOn', title: '8 and 1 are Hold On', sub: 'Both 8 and 1 let you play again at once. 8 does not suspend anyone.' },
   { key: 'noWhot20', title: 'No Whot 20', sub: 'Deal a 49-card deck with no Whot 20 wild cards.' },
   { key: 'noReshuffle', title: 'End at 0 Market', sub: 'No reshuffle. When the Market hits 0, everyone tenders their cards and the lowest total wins.' },
+  { key: 'callLastCard', title: 'Call Last card', sub: 'When down to 1 card, tap Last card! before your next turn starts or an opponent can catch you (+2 cards).' },
 ];
 function toggleRowHtml(t, on, action) {
   return '<button type="button" class="toggle-row" role="switch" aria-checked="' + (on ? 'true' : 'false') + '" ' +
@@ -723,6 +725,7 @@ function openSheet(html) {
   if (first && first.tagName === 'INPUT') { /* leave focus alone on phones */ }
 }
 function joinSheetHtml() {
+  if (window.WhotGaps) return window.WhotGaps.joinSheetHtml(state, { sheetHead });
   return sheetHead('Join by code') + '<div class="sheet-body"><label class="field"><span>Table code</span>' +
     '<input type="text" id="join-code" class="code-input" maxlength="8" placeholder="CODE" autocomplete="off" value="' + esc(state.joinCode || '') + '"></label>' +
     (state.joinError ? '<div class="form-error" role="alert" id="join-error">' + esc(state.joinError) + '</div>' : '') +
@@ -736,6 +739,7 @@ function sheetHead(title) {
 
 /* ---------------- Home ---------------- */
 function openRoomRowHtml(r) {
+  if (window.WhotGaps) return window.WhotGaps.openRoomRowHtml(r, { initials, housePercent: state.config && state.config.housePercent });
   const stake = Number(r.stakeNaira) || 0;
   const rules = r.rules || {};
   const ruleText = rules.mode === 'custom' ? 'Custom rules' : 'Standard rules';
@@ -873,14 +877,16 @@ function leaderboardPanelHtml() {
     if (!loaded) {
       body = '<div class="empty-note">Loading leaderboard...</div>';
     } else if (!rowsData.length) {
-      body = '<div class="empty-note">' + (tab === 'week'
-        ? 'No games this week yet. Finish a match and lead the week.'
+      body = (tab === 'week' && window.WhotGaps ? window.WhotGaps.weeklyCupBannerHtml(state.weeklyCupMeta) : '') +
+        '<div class="empty-note">' + (tab === 'week'
+        ? 'No free games this week yet. Finish a free match to enter the Weekly Cup.'
         : 'No games recorded yet. Finish a match and your name lands here.') + '</div>';
     } else {
-      body = rowsData.map((r, i) => {
+      body = (tab === 'week' && window.WhotGaps ? window.WhotGaps.weeklyCupBannerHtml(state.weeklyCupMeta) : '') +
+        rowsData.map((r, i) => {
         const inner = '<span class="rank-dot' + (i < 3 ? ' medal-' + (i + 1) : '') + '">' +
           (i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : (i + 1)) + '</span>' +
-          '<span class="grow"><span class="p-name">' + esc(r.name) + '</span>' +
+          '<span class="grow"><span class="p-name">' + esc(r.name) + (r.hasCupBadge ? ' 🏆' : '') + '</span>' +
           '<span class="p-meta" style="display:block">' + esc(r.wins) + (r.wins === 1 ? ' win' : ' wins') +
           ' · ' + esc(r.games) + (r.games === 1 ? ' game' : ' games') +
           (r.streak > 1 ? ' · ' + esc(r.streak) + ' win streak' : '') +
@@ -1012,6 +1018,7 @@ function walletTabHtml() {
     (bal.referral ? '<div class="panel" style="margin-top:10px"><h3>Invite friends, earn ₦200</h3><p class="muted">You get ₦200 when a friend finishes their first paid game. Invited: ' + bal.referral.count + ' · Earned: ' + fmtKobo(bal.referral.rewardKobo) + '</p><button class="btn btn-gold btn-block" data-action="copy-text" data-text="' + esc(bal.referral.link) + '">Copy invite link</button></div>' : '') +
     (funded > 0 ? '<button class="btn btn-sm" data-action="fund-refund">Refund unused funded money</button>' : '') + '</div>';
   html += winningsPanelHtml(false);
+  if (window.WhotGaps) html += window.WhotGaps.withdrawalsPanelHtml(state.balance);
   const hist = state.walletHistory || [];
   html += '<div class="panel"><h2>History</h2><div class="wallet-history">' +
     ((state.pendingFunds || []).map((f) => '<div class="wallet-row"><span class="grow">Funded <span class="badge">Pending</span><span class="p-meta">' + esc(new Date(f.at).toLocaleString()) + '</span></span><b>+' + fmtKobo(f.amountKobo) + '</b></div>').join('')) +
@@ -1080,6 +1087,7 @@ function homeTabsHtml() {
     '<span aria-hidden="true">' + icon + '</span><span>' + label + (id === 'wallet' && state.giftBadge ? ' · ' + state.giftBadge + ' new gift' : '') + '</span></button>').join('') + '</nav>';
 }
 function renderHome() {
+  if (location.pathname === '/fair-play' && window.WhotGaps) { $('#app').innerHTML = window.WhotGaps.renderFairPlay(topbarHtml(false)); return; }
   const signedIn = !!state.player;
   const heroCards = [
     { shape: 'circle', value: 7 }, { shape: 'star', value: 5 },
@@ -1106,6 +1114,7 @@ function renderHome() {
         '<button class="btn btn-sm" data-action="sign-out">Sign out</button></div>'
       : '<div class="signin-row"><span class="grow">Play free as a guest, or sign in.</span><button class="btn btn-sm btn-gold" data-action="open-auth">Sign in</button></div>') +
       streakPanelsHtml() + onlinePanelHtml() + howtoPanelHtml() +
+      (window.WhotGaps ? window.WhotGaps.fairPlayLinkHtml('Fair play, shuffle check & payouts') : '') +
       '<p class="footer-note">Whot by <a href="https://kolopoly.fun">Kolopoly</a>. Free tables are for fun. Staked tables need sign in. Winnings go to your Whot wallet, and you can withdraw them to your bank from there.</p>';
   } else {
     body = (!signedIn
@@ -1117,13 +1126,15 @@ function renderHome() {
       : '') +
       (mine.length ? '<div class="panel compact-panel"><h2>Your tables</h2>' + myRow(mine[0]) +
         (mine.length > 1 ? '<button class="btn btn-block" data-action="my-tables-all">See all (' + mine.length + ')</button>' : '') + '</div>' : '') +
-      '<div class="quick-actions"><button class="btn btn-gold btn-big" data-action="open-create">Create table</button>' +
+      '<button class="btn btn-gold btn-big qm-hero-btn" data-action="gaps-open-qm">⚡ Quick match</button>' +
+      '<div class="quick-actions"><button class="btn btn-big" data-action="open-create">Create table</button>' +
       '<button class="btn btn-green btn-big" data-action="open-join">Join by code</button></div>' +
       '<div class="panel compact-panel"><div class="row-flex"><h2 class="grow">Open tables</h2>' +
       '<button class="btn btn-sm" data-action="refresh-rooms" aria-label="Refresh open tables">↻ Refresh</button></div>' +
       '<div id="open-rooms">' + roomsHtml + '</div>' +
       (open.length > 3 ? '<button class="btn btn-block" data-action="open-tables-all">See all (' + open.length + ')</button>' : '') + '</div>' +
-      '<button class="btn btn-block" data-action="online-all">' + onlineCount + ' players online</button>';
+      '<button class="btn btn-block" data-action="online-all">' + onlineCount + ' players online</button>' +
+      (window.WhotGaps ? window.WhotGaps.fairPlayLinkHtml('Fair play: real players, verifiable shuffle & payouts') : '');
   }
   $('#app').innerHTML = '<div class="wrap wrap-home">' + topbarHtml() + body + '</div>' + homeTabsHtml();
   paintWinningsChip();
@@ -1169,6 +1180,7 @@ async function loadLeaderboard() {
     try {
       const weekly = await api('/api/leaderboard?tab=week');
       state.weeklyLeaderboard = weekly.players || [];
+      state.weeklyCupMeta = { weekKey: weekly.weekKey, lastWinner: weekly.lastWinner || null, prizeNote: weekly.prizeNote || '' };
     } catch (e) { state.weeklyLeaderboard = []; }
     state.weeklyLoaded = true;
   } catch (e) {
@@ -1325,6 +1337,7 @@ function createRulesBody() {
     eightHoldOn: c.mode === 'custom' && c.eightHoldOn,
     noWhot20: c.mode === 'custom' && c.noWhot20,
     noReshuffle: c.mode === 'custom' && c.noReshuffle,
+    callLastCard: c.mode === 'custom' && c.callLastCard,
   };
 }
 async function sendChallenge() {
@@ -1549,7 +1562,10 @@ function renderRoomLobby(room) {
     '<span class="room-code" style="display:block">' + esc(room.code) + '</span>' +
     '<span class="small" style="color:rgba(255,246,227,.85)">' + (room.isPrivate ? 'Private table. Only people with the code can join.' : 'Open table. Anyone can join from the lobby.') + '</span></span>' +
     '<button class="btn btn-gold" data-action="copy-link">Copy link</button></div>' +
+    (window.WhotGaps ? '<div class="lobby-share-row">' + window.WhotGaps.lobbyWhatsAppBtnHtml(room, shareLink(room)) + '</div>' : '') +
+    (window.WhotGaps ? window.WhotGaps.quickMatchWaitHtml(room, host) : '') +
     moneyPanelHtml(room) +
+    (staked && window.WhotGaps ? window.WhotGaps.fairPlayLinkHtml('Fair play: real opponents, verifiable shuffle & refunds') : '') +
     (room.paidFromBalance ? '<div class="form-ok" style="margin-bottom:12px">' +
       ((room.paidBalanceKobo || 0) >= room.stakeNaira * 100
         ? 'Paid from your balance. Balance left: ' + fmtKobo(room.winningsKobo || 0) + '.'
@@ -1715,6 +1731,7 @@ function renderTable(room) {
     '<div class="pile-label">Play on this</div></div>' +
     '</div></div>' +
 
+    (window.WhotGaps ? window.WhotGaps.lastCardBarHtml(room) : '') +
     '<div class="turn-zone">' +
     (pending ? '<div class="pending-banner" role="alert">' + pending + '</div>' : '') +
     '<div class="turn-line"><div class="turn-main">' +
@@ -1974,7 +1991,8 @@ function winOverlayHtml(room) {
   if (rivalLines) html += '<div style="margin-top:14px">' + rivalLines + '</div>';
   html += '<div class="btn-stack" style="margin-top:16px">';
   if (iWon) {
-    html += '<button class="btn btn-green btn-big btn-block" data-action="share-win">Share your win</button>';
+    html += '<button class="btn btn-green btn-big btn-block" data-action="share-win">Share win card</button>';
+    if (window.WhotGaps) html += window.WhotGaps.winWhatsAppBtnHtml(room);
   }
   if (isHost(room)) {
     html += '<button class="btn btn-gold btn-big btn-block" data-action="rematch">' +
@@ -2180,7 +2198,8 @@ const BADGE_DEFS_CLIENT = [
   { id: 'streak-14', name: '14 day streak', icon: '🔥' },
   { id: 'streak-30', name: '30 day streak', icon: '🔥' },
   { id: 'streak-100', name: '100 day streak', icon: '🔥' },
-  { id: 'challenge', name: 'Daily challenge', icon: '🎯' }
+  { id: 'challenge', name: 'Daily challenge', icon: '🎯' },
+  { id: 'weekly-cup', name: 'Weekly Cup winner', icon: '🏆' }
 ];
 const CHALLENGES_CLIENT = [
   { id: 'win-1', text: 'Win a game', target: 1 },
@@ -2625,9 +2644,15 @@ function render() {
   document.body.dataset.view = state.room ? (state.room.status === 'lobby' ? 'lobby' : 'table') : 'page';
   if (location.pathname !== '/admin') stopAdminPreview();
   if (location.pathname === '/admin' && !state.demo) { renderAdmin(); return; }
+  if (location.pathname === '/fair-play' && window.WhotGaps) { $('#app').innerHTML = window.WhotGaps.renderFairPlay(topbarHtml(false)); return; }
   const room = state.room;
   if (!room) { renderHome(); return; }
-  if (room.status === 'lobby' || room.status === 'cancelled') renderRoomLobby(room);
+  if (room.status === 'lobby' || room.status === 'cancelled') {
+    renderRoomLobby(room);
+    if (window.WhotGaps && room.quickMatch && room.status === 'lobby' && (room.players || []).length < room.maxPlayers) {
+      window.WhotGaps.startQmWait(room.code, () => { const el = document.getElementById('qm-wait-card'); if (el && state.room && state.room.code === room.code && state.room.status === 'lobby') el.outerHTML = window.WhotGaps.quickMatchWaitHtml(state.room, isHost(state.room)); else window.WhotGaps.stopQmWait(); });
+    } else if (window.WhotGaps) window.WhotGaps.stopQmWait();
+  }
   else renderTable(room);
   paintWinningsChip();
 }
@@ -2975,6 +3000,7 @@ async function createRoom() {
           eightHoldOn: c.mode === 'custom' && c.eightHoldOn,
           noWhot20: c.mode === 'custom' && c.noWhot20,
           noReshuffle: c.mode === 'custom' && c.noReshuffle,
+          callLastCard: c.mode === 'custom' && c.callLastCard,
         },
       },
     });
@@ -3068,7 +3094,7 @@ async function copyText(text, doneMsg) {
 document.addEventListener('input', (ev) => {
   const id = ev.target && ev.target.id;
   if (id === 'home-name') state.name = ev.target.value;
-  if (id === 'join-code') state.joinCode = ev.target.value;
+  if (id === 'join-code') { state.joinCode = ev.target.value; if (window.WhotGaps) window.WhotGaps.fetchJoinPreview(ev.target.value, api, state.config && state.config.housePercent); }
   if (id === 'fund-custom') state.fundCustom = ev.target.value;
   if (id === 'gift-custom') state.giftCustom = ev.target.value;
   if (id === 'gift-name') state.giftName = ev.target.value;
@@ -3338,6 +3364,85 @@ document.addEventListener('click', async (ev) => {
     return;
   }
 
+  if (action === 'gaps-open-preview' && window.WhotGaps) {
+    const code = el.dataset.code;
+    const found = (state.openRooms || []).find((r) => r.code === code);
+    if (found) { window.WhotGaps.openTablePreviewSheet(found, state, { openSheet, sheetHead }); return; }
+    try {
+      const d = await api('/api/rooms/' + encodeURIComponent(code) + '/preview');
+      if (d && d.room) { window.WhotGaps.openTablePreviewSheet(d.room, state, { openSheet, sheetHead }); return; }
+    } catch (e) { toast(e.message || 'Could not load table details.'); return; }
+  }
+  if (action === 'gaps-confirm-join') {
+    if (!requireName()) return;
+    closeSheet();
+    joinRoom(el.dataset.code);
+    return;
+  }
+  if (action === 'gaps-open-qm' && window.WhotGaps) {
+    window.WhotGaps.qmState.error = '';
+    window.WhotGaps.qmState.busy = false;
+    openSheet(window.WhotGaps.quickMatchSheetHtml(state, { sheetHead }));
+    return;
+  }
+  if (action === 'gaps-qm-stake' && window.WhotGaps) {
+    window.WhotGaps.qmState.stakeNaira = Number(el.dataset.value) || 0;
+    window.WhotGaps.qmState.error = '';
+    const sheet = $('#modal-root .sheet');
+    if (sheet) sheet.innerHTML = window.WhotGaps.quickMatchSheetHtml(state, { sheetHead });
+    return;
+  }
+  if (action === 'gaps-qm-players' && window.WhotGaps) {
+    window.WhotGaps.qmState.maxPlayers = Number(el.dataset.value) === 4 ? 4 : 2;
+    window.WhotGaps.qmState.error = '';
+    const sheet = $('#modal-root .sheet');
+    if (sheet) sheet.innerHTML = window.WhotGaps.quickMatchSheetHtml(state, { sheetHead });
+    return;
+  }
+  if (action === 'gaps-qm-go' && window.WhotGaps) {
+    if (!requireName()) return;
+    window.WhotGaps.qmState.busy = true;
+    window.WhotGaps.qmState.error = '';
+    const sheet = $('#modal-root .sheet');
+    if (sheet) sheet.innerHTML = window.WhotGaps.quickMatchSheetHtml(state, { sheetHead });
+    try {
+      const data = await api('/api/quick-match', {
+        body: {
+          stakeNaira: window.WhotGaps.qmState.stakeNaira,
+          maxPlayers: window.WhotGaps.qmState.maxPlayers,
+          guestId: state.guestId,
+          name: (state.player && state.player.name) || state.name
+        }
+      });
+      window.WhotGaps.qmState.busy = false;
+      closeSheet();
+      await enterRoom(data.room);
+      toast(data.matched ? 'Matched! You joined an open table.' : 'Finding players…');
+    } catch (e) {
+      window.WhotGaps.qmState.busy = false;
+      window.WhotGaps.qmState.error = e.message || 'Could not find a match.';
+      const sh = $('#modal-root .sheet');
+      if (sh) sh.innerHTML = window.WhotGaps.quickMatchSheetHtml(state, { sheetHead });
+    }
+    return;
+  }
+  if (action === 'gaps-qm-bot' && state.room && state.room.stakeNaira === 0) {
+    wsSend({ type: 'add_bot' });
+    setTimeout(() => { if (state.room && state.room.status === 'lobby' && (state.room.players || []).length >= 2) wsSend({ type: 'start' }); }, 350);
+    return;
+  }
+  if (action === 'gaps-share-wa' && window.WhotGaps && state.room) {
+    ev.preventDefault();
+    window.WhotGaps.triggerWhatsAppShare(el.dataset.kind || 'lobby', state.room, shareLink(state.room));
+    return;
+  }
+  if (action === 'gaps-open-fair-play') {
+    history.pushState({}, '', '/fair-play');
+    render();
+    return;
+  }
+  if (action === 'gaps-call-last-card') { wsSend({ type: 'call_last_card' }); return; }
+  if (action === 'gaps-catch-last-card') { wsSend({ type: 'catch_last_card', targetId: el.dataset.targetId }); return; }
   if (action === 'open-create') { openCreate(); return; }
   if (action === 'challenge-rival') { state.create.isPrivate = true; state.create.maxPlayers = 2; openCreate(); toast('Challenge table for ' + el.dataset.name + '. Create it, then share the code.'); return; }
   if (action === 'create-type') { state.create.staked = el.dataset.value === 'staked'; refreshCreate(); return; }

@@ -50,13 +50,14 @@ function normalizeRules(input) {
     noBlockPick2: src.noBlockPick2 === true,
     eightHoldOn: src.eightHoldOn === true,
     noWhot20: src.noWhot20 === true,
-    noReshuffle: src.noReshuffle === true
+    noReshuffle: src.noReshuffle === true,
+    callLastCard: src.callLastCard === true
   };
   let mode = 'standard';
   if (src.mode === 'custom') mode = 'custom';
-  else if (src.mode == null && (toggles.noPick3 || toggles.noBlockPick2 || toggles.eightHoldOn || toggles.noWhot20 || toggles.noReshuffle)) mode = 'custom';
+  else if (src.mode == null && (toggles.noPick3 || toggles.noBlockPick2 || toggles.eightHoldOn || toggles.noWhot20 || toggles.noReshuffle || toggles.callLastCard)) mode = 'custom';
   if (mode === 'standard') {
-    return { mode, noPick3: false, noBlockPick2: false, eightHoldOn: false, noWhot20: false, noReshuffle: false };
+    return { mode, noPick3: false, noBlockPick2: false, eightHoldOn: false, noWhot20: false, noReshuffle: false, callLastCard: false };
   }
   return { mode, ...toggles };
 }
@@ -141,6 +142,7 @@ function createGame(opts) {
     finished: false,
     finishReason: null,
     eliminated: [],
+    lastCardUncalled: {},
     turnCount: 0,
     lastEvent: null
   };
@@ -197,6 +199,24 @@ function playableCards(state, playerId) {
 // Move the turn forward by a number of active seats, skipping anyone
 // who has forfeited. Two steps in a 2 player game lands back on the
 // same player, which is exactly how Suspension plays there.
+function clearUncalledIfSafe(state) {
+  if (!state || !state.lastCardUncalled) return;
+  for (const id of Object.keys(state.lastCardUncalled)) {
+    if (state.eliminated.includes(id) || (state.hands[id] || []).length !== 1) {
+      delete state.lastCardUncalled[id];
+    }
+  }
+}
+
+function markLastCard(state, playerId, events) {
+  if (state.rules && state.rules.callLastCard) {
+    if (!state.lastCardUncalled) state.lastCardUncalled = {};
+    state.lastCardUncalled[playerId] = true;
+  } else {
+    events.push({ kind: 'last-card', playerId, text: 'Last Card!' });
+  }
+}
+
 function advance(state, steps) {
   const total = state.playerIds.length;
   let left = steps;
@@ -208,6 +228,10 @@ function advance(state, steps) {
     if (!state.eliminated.includes(state.playerIds[index])) left--;
   }
   state.currentIndex = index;
+  const nextId = state.playerIds[index];
+  if (state.lastCardUncalled && nextId && state.lastCardUncalled[nextId]) {
+    delete state.lastCardUncalled[nextId];
+  }
 }
 
 function fail(error, message) {
@@ -339,6 +363,9 @@ function playCard(state, playerId, cardId, calledShape) {
     return fail('called-shape-required', 'Pick the shape you want: Circle, Triangle, Cross, Square or Star.');
   }
 
+  if (state.lastCardUncalled && state.lastCardUncalled[playerId]) {
+    delete state.lastCardUncalled[playerId];
+  }
   hand.splice(at, 1);
   state.discard.push(card);
   state.turnCount++;
@@ -421,13 +448,15 @@ function playCard(state, playerId, cardId, calledShape) {
           card: copyCard(card),
           draws
         });
-        if (hand.length === 1) events.push({ kind: 'last-card', playerId, text: 'Last Card!' });
+        clearUncalledIfSafe(state);
+        if (hand.length === 1) markLastCard(state, playerId, events);
         if (state.market.length === 0) finishByCount(state, events);
         recordEvents(state, events);
         return { ok: true, events };
       }
       if (marketSupply(state) < others.length) {
-        if (hand.length === 1) events.push({ kind: 'last-card', playerId, text: 'Last Card!' });
+        clearUncalledIfSafe(state);
+        if (hand.length === 1) markLastCard(state, playerId, events);
         finishByCount(state, events);
         recordEvents(state, events);
         return { ok: true, events };
@@ -450,8 +479,9 @@ function playCard(state, playerId, cardId, calledShape) {
     }
   }
 
+  clearUncalledIfSafe(state);
   if (hand.length === 1) {
-    events.push({ kind: 'last-card', playerId, text: 'Last Card!' });
+    markLastCard(state, playerId, events);
   }
   recordEvents(state, events);
   return { ok: true, events };
@@ -478,7 +508,8 @@ function drawCards(state, playerId) {
     const drawnNR = drawInto(state, playerId, Math.min(need, state.market.length), events);
     state.pendingPick = 0;
     state.pendingKind = null;
-    if (drawnNR > 0) {
+    clearUncalledIfSafe(state);
+  if (drawnNR > 0) {
       events.push({
         kind: 'draw',
         playerId,
@@ -503,6 +534,7 @@ function drawCards(state, playerId) {
 
   const wasPending = state.pendingPick > 0;
   const drawn = drawInto(state, playerId, need, events);
+  clearUncalledIfSafe(state);
   state.pendingPick = 0;
   state.pendingKind = null;
   events.push({
@@ -546,6 +578,57 @@ function forfeit(state, playerId) {
   return { ok: true, events };
 }
 
+function callLastCard(state, playerId) {
+  if (!state || state.finished) return fail('finished', 'This game is already finished.');
+  if (!(state.rules && state.rules.callLastCard)) return fail('not-enabled', 'Call Last card is not enabled at this table.');
+  if (!state.playerIds.includes(playerId)) return fail('unknown-player', 'That player is not in this game.');
+  if (state.eliminated.includes(playerId)) return fail('eliminated', 'That player has left this game.');
+  const hand = state.hands[playerId] || [];
+  if (hand.length !== 1 || !(state.lastCardUncalled && state.lastCardUncalled[playerId])) {
+    return fail('not-needed', 'You do not need to call Last Card right now.');
+  }
+  delete state.lastCardUncalled[playerId];
+  const events = [{ kind: 'last-card', playerId, text: 'Last Card!' }];
+  recordEvents(state, events);
+  return { ok: true, events };
+}
+
+function catchLastCard(state, catcherId, targetId) {
+  if (!state || state.finished) return { ...fail('finished', 'This game is already finished.'), events: [], drawn: 0 };
+  if (!(state.rules && state.rules.callLastCard)) return { ...fail('not-enabled', 'Call Last card is not enabled at this table.'), events: [], drawn: 0 };
+  if (!state.playerIds.includes(catcherId)) return { ...fail('unknown-player', 'That player is not in this game.'), events: [], drawn: 0 };
+  if (state.eliminated.includes(catcherId)) return { ...fail('eliminated', 'That player has left this game.'), events: [], drawn: 0 };
+  if (!targetId || targetId === catcherId || !state.playerIds.includes(targetId) || state.eliminated.includes(targetId)) {
+    return { ...fail('invalid-target', 'Pick an opponent who forgot to call Last Card.'), events: [], drawn: 0 };
+  }
+  const hand = state.hands[targetId] || [];
+  if (hand.length !== 1 || !(state.lastCardUncalled && state.lastCardUncalled[targetId])) {
+    return { ...fail('not-catchable', 'That player cannot be caught right now.'), events: [], drawn: 0 };
+  }
+  delete state.lastCardUncalled[targetId];
+  const events = [];
+  let drawn = 0;
+  if (state.rules.noReshuffle) {
+    drawn = drawInto(state, targetId, Math.min(2, state.market.length), events);
+  } else {
+    const avail = Math.min(2, marketSupply(state));
+    if (avail > 0) drawn = drawInto(state, targetId, avail, events);
+  }
+  events.push({
+    kind: 'last-card-caught',
+    playerId: catcherId,
+    targetId,
+    count: drawn,
+    text: 'Caught without calling Last Card! Pick ' + drawn + '.'
+  });
+  clearUncalledIfSafe(state);
+  if ((state.rules.noReshuffle && state.market.length === 0) || (!state.rules.noReshuffle && marketSupply(state) === 0 && drawn < 2)) {
+    finishByCount(state, events);
+  }
+  recordEvents(state, events);
+  return { ok: true, events, drawn };
+}
+
 // The only state a client may see. The viewer's own hand, counts for
 // everyone else, and hand values only once the round is finished.
 function publicState(state, viewerId) {
@@ -568,6 +651,9 @@ function publicState(state, viewerId) {
     finishReason: state.finishReason,
     cardCounts,
     lastCardIds: activeIds(state).filter((id) => (state.hands[id] || []).length === 1),
+    lastCardUncalledIds: (state.rules && state.rules.callLastCard)
+      ? activeIds(state).filter((id) => !!(state.lastCardUncalled && state.lastCardUncalled[id]) && (state.hands[id] || []).length === 1)
+      : [],
     eliminated: state.eliminated.slice(),
     handValues: state.finished ? handValuesOf(state) : null,
     tenderedHands: state.finished ? tenderedHandsOf(state) : null
@@ -588,6 +674,8 @@ module.exports = {
   playableCards,
   playCard,
   drawCards,
+  callLastCard,
+  catchLastCard,
   forfeit,
   publicState
 };
