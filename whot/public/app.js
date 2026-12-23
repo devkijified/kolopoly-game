@@ -366,6 +366,7 @@ function ensureAudio() {
   return audioCtx;
 }
 function unlockAudio() {
+  if (audioHidden) return;
   const ctx = ensureAudio();
   if (!ctx) return;
   try {
@@ -397,7 +398,7 @@ function unlockAudio() {
   document.addEventListener(ev, unlockAudio, { passive: true });
 });
 function beep(freq, dur, delay, type, vol) {
-  if (state.soundMode === 'off') return;
+  if (state.soundMode === 'off' || audioHidden) return;
   const ctx = ensureAudio();
   if (!ctx) return;
   try {
@@ -414,7 +415,7 @@ function beep(freq, dur, delay, type, vol) {
   } catch (e) {}
 }
 function cardSnap(delay, vol) {
-  if (state.soundMode === 'off') return;
+  if (state.soundMode === 'off' || audioHidden) return;
   const ctx = ensureAudio();
   if (!ctx) return;
   try {
@@ -432,7 +433,7 @@ function cardSnap(delay, vol) {
   } catch (e) {}
 }
 function sfx(kind) {
-  if (state.soundMode === 'off') return;
+  if (state.soundMode === 'off' || audioHidden) return;
   if (kind === 'play') { cardSnap(); beep(520, 0.09, 0.02, 'triangle'); beep(780, 0.1, 0.08, 'triangle'); }
   else if (kind === 'draw') { cardSnap(); beep(330, 0.1, 0.03, 'triangle'); }
   else if (kind === 'shuffle') { [0, 0.07, 0.14, 0.21, 0.3].forEach((d, i) => cardSnap(d, 0.2 + i * 0.02)); beep(440, 0.12, 0.38, 'triangle'); }
@@ -482,7 +483,7 @@ function musicShaker(at, vol) {
   src.start(at);
 }
 function scheduleMusic() {
-  if (!audioCtx || state.soundMode !== 'all') return;
+  if (!audioCtx || state.soundMode !== 'all' || audioHidden) return;
   // Returning from a backgrounded tab or locked phone: drop the
   // backlog instead of burst-scheduling every missed note at once.
   if (MUSIC.nextAt < audioCtx.currentTime - 0.5) {
@@ -508,7 +509,7 @@ let customSrc = null;
 let customGain = null;
 function customTarget() { return 0.32 * ((musicCustom && musicCustom.volume != null ? musicCustom.volume : 60) / 100); }
 function startCustomMusic(fadeSec) {
-  if (state.soundMode !== 'all' || !musicCustom || customSrc) return;
+  if (state.soundMode !== 'all' || !musicCustom || customSrc || audioHidden) return;
   const ctx = ensureAudio();
   const el = new Audio(musicCustom.url);
   el.loop = true; el.preload = 'auto';
@@ -568,8 +569,15 @@ function applyMusicInfo(info) {
 fetch('/api/music').then((r) => (r.ok ? r.json() : null)).then((info) => { if (info) applyMusicInfo(info); }).catch(() => {});
 function startMusic() {
   if (location.pathname.startsWith('/admin')) return;
-  if (state.soundMode !== 'all') return;
-  if (musicCustom) { startCustomMusic(4); return; }
+  if (state.soundMode !== 'all' || audioHidden) return;
+  if (musicCustom) {
+    // A custom track paused while the app was in the background picks up again.
+    if (customSrc && customSrc.paused && audioCtx && audioCtx.state === 'running') {
+      try { const p = customSrc.play(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+    }
+    startCustomMusic(4);
+    return;
+  }
   if (MUSIC.timer) return;
   const ctx = ensureAudio();
   if (!ctx || ctx.state !== 'running') return;
@@ -603,6 +611,81 @@ function setMusicDuck(ducked) {
     customSrc.volume = musicDucked ? baseTarget * 0.2 : baseTarget;
   }
 }
+/* Silence everything when the app is minimized, the screen locks or the
+   tab is hidden (iPhone Home Screen app and Safari kept the music going).
+   The music on/off preference is never changed here. */
+let audioHidden = false;
+function clearMediaSession() {
+  try {
+    const ms = navigator.mediaSession;
+    if (!ms) return;
+    ms.metadata = null;
+    try { ms.playbackState = 'none'; } catch (e) {}
+    ['play', 'pause', 'stop', 'seekbackward', 'seekforward', 'seekto', 'previoustrack', 'nexttrack'].forEach((a) => {
+      try { ms.setActionHandler(a, null); } catch (e) {}
+    });
+  } catch (e) {}
+}
+function setVoiceBackgrounded(hidden) {
+  try {
+    if (window.WhotVoice && typeof window.WhotVoice.setBackgrounded === 'function') window.WhotVoice.setBackgrounded(hidden);
+  } catch (e) {}
+}
+function hideAudio() {
+  if (audioHidden) return;
+  audioHidden = true;
+  if (MUSIC.timer) { clearInterval(MUSIC.timer); MUSIC.timer = null; }
+  // Pause the custom track but keep it, so it can pick up where it stopped.
+  if (customSrc) { try { customSrc.pause(); } catch (e) {} }
+  if (typeof adminMusicAudio !== 'undefined' && adminMusicAudio) { try { adminMusicAudio.pause(); } catch (e) {} }
+  if (typeof adminPreviewSynth !== 'undefined' && adminPreviewSynth) stopAdminPreview();
+  // Suspend the shared context: stops the synth groove and any SFX tail.
+  if (audioCtx && (audioCtx.state === 'running' || audioCtx.state === 'interrupted')) {
+    try { const p = audioCtx.suspend(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+  }
+  document.querySelectorAll('audio, video').forEach((el) => {
+    // Voice chat elements are muted by voice.js instead, so their streams stay attached.
+    if (el.closest && el.closest('#voice-audio-root')) return;
+    if (el.muted && el.tagName === 'VIDEO') return;
+    try { el.pause(); } catch (e) {}
+  });
+  setVoiceBackgrounded(true);
+  clearMediaSession();
+}
+function showAudio() {
+  if (!audioHidden) return;
+  if (document.visibilityState === 'hidden') return;
+  audioHidden = false;
+  setVoiceBackgrounded(false);
+  clearMediaSession();
+  if (state.soundMode !== 'all' || location.pathname.startsWith('/admin')) return;
+  const ctx = audioCtx;
+  if (!ctx) return; // nothing played yet; the first tap starts it
+  const resumeMusic = () => {
+    if (audioHidden || ctx.state !== 'running' || state.soundMode !== 'all') return;
+    if (customSrc) {
+      try { const p = customSrc.play(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+    }
+    startMusic();
+  };
+  if (ctx.state === 'running') { resumeMusic(); return; }
+  try {
+    const p = ctx.resume();
+    if (p && p.then) p.then(resumeMusic).catch(() => {});
+  } catch (e) {}
+  // iOS may keep the context suspended until the next tap; unlockAudio
+  // runs on pointerdown/touchstart/click and starts the music then.
+  setTimeout(resumeMusic, 250);
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') hideAudio();
+  else showAudio();
+});
+window.addEventListener('pagehide', hideAudio);
+window.addEventListener('pageshow', showAudio);
+document.addEventListener('freeze', hideAudio);
+document.addEventListener('resume', showAudio);
+clearMediaSession();
 function applySoundMode() {
   store.set('whot_sound', state.soundMode);
   store.set('whot_mute', state.soundMode === 'off' ? '1' : '0');
