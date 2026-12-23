@@ -18,7 +18,7 @@ const CODE_MS = 10 * 60 * 1000;
 const MAX_ATTEMPTS = 5;
 const RESEND_GAP_MS = 30 * 1000;
 const SENDS_PER_HOUR = 5;
-const TOKEN_MS = 30 * 24 * 60 * 60 * 1000;
+const TOKEN_MS = 180 * 24 * 60 * 60 * 1000;
 
 function cleanEmail(v) {
   const s = String(v == null ? '' : v).trim().toLowerCase();
@@ -109,7 +109,7 @@ function createAuth(opts) {
     return { ok: true, email, accountId: accountIdFor(email), token: issueToken(email) };
   }
 
-  return { requestCode, verifyCode, verifyToken, accountIdFor, cleanEmail, ephemeral };
+  return { requestCode, verifyCode, verifyToken, issueToken, accountIdFor, cleanEmail, ephemeral };
 }
 
 module.exports = { createAuth, cleanEmail, accountIdFor };

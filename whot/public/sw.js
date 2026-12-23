@@ -6,14 +6,14 @@ const CACHE_NAME = CACHE_PREFIX + SW_VERSION;
 const PRECACHE_URLS = [
   '/',
   '/manifest.webmanifest',
-  '/style.css?v=20261223m',
-  '/gaps.css?v=20261223m',
-  '/voice.css?v=20261223m',
-  '/banners.css?v=20261223m',
-  '/app.js?v=20261223m',
-  '/gaps.js?v=20261223m',
-  '/voice.js?v=20261223m',
-  '/banners.js?v=20261223m',
+  '/style.css?v=20261223n',
+  '/gaps.css?v=20261223n',
+  '/voice.css?v=20261223n',
+  '/banners.css?v=20261223n',
+  '/app.js?v=20261223n',
+  '/gaps.js?v=20261223n',
+  '/voice.js?v=20261223n',
+  '/banners.js?v=20261223n',
   '/icons/icon-192.png',
   '/icons/apple-touch-icon-180.png',
   '/fonts/fredoka-variable.woff2',
@@ -95,7 +95,7 @@ self.addEventListener('fetch', (event) => {
     event.respondWith((async () => {
       const cache = await caches.open(CACHE_NAME);
       try {
-        const res = await fetch(req);
+        const res = await fetch(req.url, { cache: 'no-store', credentials: 'same-origin' });
         if (res && res.ok && res.type === 'basic') {
           const ct = res.headers.get('content-type') || '';
           if (ct.includes('text/html')) {

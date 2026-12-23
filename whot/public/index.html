@@ -289,12 +289,12 @@ html.ws-static .ws-brand-row,
 html.ws-static .ws-glow { animation: none !important; opacity: 1 !important; }
 html.ws-static .ws-loader { display: none !important; }
 </style>
-<link rel="stylesheet" href="/style.css?v=20261223m">
-<link rel="stylesheet" href="/gaps.css?v=20261223m">
-<link rel="stylesheet" href="/voice.css?v=20261223m">
-<link rel="stylesheet" href="/install-guide.css?v=20261223m">
-<link rel="stylesheet" href="/banners.css?v=20261223m">
-<link rel="stylesheet" href="/admin.css?v=20261223m">
+<link rel="stylesheet" href="/style.css?v=20261223n">
+<link rel="stylesheet" href="/gaps.css?v=20261223n">
+<link rel="stylesheet" href="/voice.css?v=20261223n">
+<link rel="stylesheet" href="/install-guide.css?v=20261223n">
+<link rel="stylesheet" href="/banners.css?v=20261223n">
+<link rel="stylesheet" href="/admin.css?v=20261223n">
 </head>
 <body>
 <div id="whot-splash" role="status" aria-label="Loading Whot by Kolopoly">
@@ -370,9 +370,43 @@ html.ws-static .ws-loader { display: none !important; }
     else setTimeout(dismiss, left);
   };
   if ('serviceWorker' in navigator) {
-    window.addEventListener('load', function () {
-      navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function () {});
+    // When a new version takes over, reload once so the open app (especially the
+    // iPhone Home Screen app, which iOS resumes instead of reloading) gets it.
+    // Never reload mid-game; the waiting update is applied on return to home.
+    var hadController = !!navigator.serviceWorker.controller;
+    var reloadedForUpdate = false;
+    var pendingReload = false;
+    var updatePending = function () {
+      var v = document.body && document.body.dataset ? document.body.dataset.view : '';
+      return v === 'table' || v === 'lobby';
+    };
+    var applyReload = function () {
+      if (reloadedForUpdate) return;
+      if (updatePending()) { pendingReload = true; return; }
+      var key = 'whot_sw_reload_at';
+      try {
+        var last = Number(sessionStorage.getItem(key) || 0);
+        if (last && Date.now() - last < 60000) return; // loop guard
+        sessionStorage.setItem(key, String(Date.now()));
+      } catch (e) {}
+      reloadedForUpdate = true;
+      location.reload();
+    };
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (!hadController) { hadController = true; return; } // first install, nothing stale
+      applyReload();
     });
+    var reg = null;
+    var checkForUpdate = function () { if (reg) { try { reg.update().catch(function () {}); } catch (e) {} } if (pendingReload) applyReload(); };
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' }).then(function (r) {
+        reg = r;
+        checkForUpdate();
+      }).catch(function () {});
+    });
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) checkForUpdate(); });
+    window.addEventListener('pageshow', function () { checkForUpdate(); });
+    window.addEventListener('focus', function () { checkForUpdate(); });
   }
 })();
 </script>
@@ -380,12 +414,12 @@ html.ws-static .ws-loader { display: none !important; }
 <div id="modal-root"></div>
 <div id="callout-root" aria-hidden="true"></div>
 <div id="toast-root" aria-live="assertive"></div>
-<script src="/gaps.js?v=20261223m"></script>
-<script src="/install-guide.js?v=20261223m"></script>
-<script src="/banners.js?v=20261223m"></script>
-<script src="/admin-banners.js?v=20261223m"></script>
-<script src="/admin.js?v=20261223m"></script>
-<script src="/app.js?v=20261223m"></script>
-<script src="/voice.js?v=20261223m"></script>
+<script src="/gaps.js?v=20261223n"></script>
+<script src="/install-guide.js?v=20261223n"></script>
+<script src="/banners.js?v=20261223n"></script>
+<script src="/admin-banners.js?v=20261223n"></script>
+<script src="/admin.js?v=20261223n"></script>
+<script src="/app.js?v=20261223n"></script>
+<script src="/voice.js?v=20261223n"></script>
 </body>
 </html>
