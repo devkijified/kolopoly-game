@@ -833,41 +833,11 @@ function publicProfile(p) {
     lastMilestone: p.lastMilestone || null
   };
 }
-function finalizeWeeklyCup(currentWeekKey) {
-  const wkNow = currentWeekKey || lagosWeekKey();
-  const doc = streaksStore.doc;
-  if (!doc.accounts || typeof doc.accounts !== 'object') return null;
-  if (!doc.weeklyCupWinners || typeof doc.weeklyCupWinners !== 'object') doc.weeklyCupWinners = {};
-  const byWeek = {};
-  for (const p of Object.values(doc.accounts)) {
-    if (!p || !p.accountId || String(p.accountId).startsWith('g_')) continue;
-    if (!p.weekly || !p.weekly.weekKey || p.weekly.weekKey >= wkNow || !(p.weekly.wins > 0)) continue;
-    if (doc.weeklyCupWinners[p.weekly.weekKey]) continue;
-    if (!byWeek[p.weekly.weekKey]) byWeek[p.weekly.weekKey] = [];
-    byWeek[p.weekly.weekKey].push(p);
-  }
-  let changed = false;
-  for (const [wk, list] of Object.entries(byWeek)) {
-    list.sort((a, b) => (b.weekly.wins - a.weekly.wins) || (a.weekly.games - b.weekly.games) || ((a.updatedAt || 0) - (b.updatedAt || 0)));
-    const champ = list[0];
-    if (champ) {
-      awardBadge(champ, 'weekly-cup');
-      doc.weeklyCupWinners[wk] = {
-        weekKey: wk,
-        accountId: champ.accountId,
-        name: champ.name || (namesStore.doc.names && namesStore.doc.names[champ.accountId]) || 'Player',
-        wins: champ.weekly.wins,
-        games: champ.weekly.games,
-        awardedAt: Date.now()
-      };
-      changed = true;
-    }
-  }
-  if (changed) streaksStore.save();
-  const keys = Object.keys(doc.weeklyCupWinners).filter((k) => k < wkNow).sort();
-  return keys.length ? doc.weeklyCupWinners[keys[keys.length - 1]] : null;
+function finalizeWeeklyCup() {
+  // Never auto-award past weeks or backfill. Only awards the week that just ended
+  // if the owner explicitly enabled "Award automatically when the week ends".
+  return adminOps.maybeAutoAwardJustEndedWeek();
 }
-
 function recordProfileFinish(room) {
   if (room.profileRecorded) return;
   room.profileRecorded = true;

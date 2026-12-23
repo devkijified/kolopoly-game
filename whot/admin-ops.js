@@ -4,6 +4,8 @@ const path = require('path');
 const crypto = require('crypto');
 
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const FULL_DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const DEFAULT_TEASE_PRESETS = [
   'The Market is about to humble you 😂',
   'Pick two, no hard feelings',
@@ -38,10 +40,13 @@ function defaultSettings() {
   return {
     weeklyCup: {
       enabled: true,
-      name: 'Free Weekly Cup',
+      name: 'Weekly Cup',
       window: { startDay: 1, endDay: 0, tz: 'WAT', label: 'Mon–Sun WAT' },
       placesShown: 10,
       qualifyingGames: 'free', // 'free' | 'staked' | 'all'
+      minGames: 3,
+      badgePlaces: 3,          // 0, 1, or 3
+      autoAward: false,        // OFF by default; only ever awards the week that just ended
       rewards: {
         enabled: false,
         place1Kobo: 0,
@@ -121,6 +126,9 @@ function createAdminOps(deps) {
         },
         placesShown: Number.isInteger(wc.placesShown) && wc.placesShown >= 3 && wc.placesShown <= 50 ? wc.placesShown : 10,
         qualifyingGames: ['free', 'staked', 'all'].includes(wc.qualifyingGames) ? wc.qualifyingGames : 'free',
+        minGames: Number.isInteger(wc.minGames) && wc.minGames >= 1 && wc.minGames <= 50 ? wc.minGames : 3,
+        badgePlaces: [0, 1, 3].includes(Number(wc.badgePlaces)) ? Number(wc.badgePlaces) : 3,
+        autoAward: wc.autoAward === true,
         rewards: {
           enabled: !!rw.enabled,
           place1Kobo: Number.isInteger(rw.place1Kobo) && rw.place1Kobo >= 0 ? rw.place1Kobo : 0,
@@ -224,9 +232,22 @@ function createAdminOps(deps) {
     return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate());
   }
 
+  function formatWeekRange(weekKey) {
+    const n = dayNumber(weekKey);
+    if (n == null) return String(weekKey || '');
+    const s = new Date(n * 86400000);
+    const e = new Date((n + 6) * 86400000);
+    const sd = s.getUTCDate(), sm = MONTH_NAMES[s.getUTCMonth()], sy = s.getUTCFullYear();
+    const ed = e.getUTCDate(), em = MONTH_NAMES[e.getUTCMonth()], ey = e.getUTCFullYear();
+    if (sy === ey && sm === em) return sd + '–' + ed + ' ' + sm + ' ' + sy;
+    if (sy === ey) return sd + ' ' + sm + ' – ' + ed + ' ' + em + ' ' + sy;
+    return sd + ' ' + sm + ' ' + sy + ' – ' + ed + ' ' + em + ' ' + ey;
+  }
+
   function cupStandingsForWeek(weekKey, limit) {
     const doc = streaksStore.doc;
     const cap = limit || settings.weeklyCup.placesShown || 10;
+    const minGames = Number.isInteger(settings.weeklyCup.minGames) ? settings.weeklyCup.minGames : 3;
     const rows = [];
     for (const p of Object.values(doc.accounts || {})) {
       if (!p || !p.accountId || String(p.accountId).startsWith('g_')) continue;
@@ -237,11 +258,14 @@ function createAdminOps(deps) {
         stats = p.weekly;
       }
       if (!stats) continue;
+      const games = stats.games || 0;
+      const wins = stats.wins || 0;
       rows.push({
         id: p.accountId,
         name: p.name || (namesStore.doc.names && namesStore.doc.names[p.accountId]) || 'Player',
-        games: stats.games || 0,
-        wins: stats.wins || 0,
+        games,
+        wins,
+        qualifies: games >= minGames && wins > 0,
         streak: p.winStreak || 0,
         bestStreak: p.bestWinStreak || 0,
         wonKobo: 0,
@@ -256,6 +280,7 @@ function createAdminOps(deps) {
       name: r.name,
       games: r.games,
       wins: r.wins,
+      qualifies: r.qualifies,
       streak: r.streak,
       bestStreak: r.bestStreak,
       wonKobo: r.wonKobo,
@@ -265,21 +290,29 @@ function createAdminOps(deps) {
 
   function cupPrizeNote(cup) {
     const c = cup || settings.weeklyCup;
-    const qual = c.qualifyingGames === 'staked' ? 'Staked games only.'
-      : c.qualifyingGames === 'all' ? 'All games (free and staked).'
-      : 'Free games only.';
-    const winLabel = (c.window && c.window.label) || windowLabel(c.window ? c.window.startDay : 1);
+    const startDay = c.window && Number.isInteger(c.window.startDay) ? c.window.startDay : 1;
+    const endDay = (startDay + 6) % 7;
+    const runLine = 'Runs ' + FULL_DAY_NAMES[startDay] + ' 00:00 to ' + FULL_DAY_NAMES[endDay] + ' 23:59 (Lagos time).';
+    const qualLine = c.qualifyingGames === 'staked' ? 'Only staked games count.'
+      : c.qualifyingGames === 'all' ? 'Free and staked games count.'
+      : 'Only free games count.';
+    const minG = Number.isInteger(c.minGames) ? c.minGames : 3;
+    const minLine = 'Players need at least ' + minG + (minG === 1 ? ' game' : ' games') + ' to qualify.';
+    const bp = [0, 1, 3].includes(Number(c.badgePlaces)) ? Number(c.badgePlaces) : 3;
+    const badgeLine = bp === 3 ? 'Top 3 get a badge.'
+      : bp === 1 ? '1st place gets a badge.'
+      : 'No badges awarded.';
     const rw = c.rewards || {};
     const parts = [];
     if (rw.enabled) {
-      if (rw.place1Kobo > 0) parts.push('1st: ' + naira(rw.place1Kobo));
-      if (rw.place2Kobo > 0) parts.push('2nd: ' + naira(rw.place2Kobo));
-      if (rw.place3Kobo > 0) parts.push('3rd: ' + naira(rw.place3Kobo));
+      if (rw.place1Kobo > 0) parts.push('1st gets ' + naira(rw.place1Kobo));
+      if (rw.place2Kobo > 0) parts.push('2nd gets ' + naira(rw.place2Kobo));
+      if (rw.place3Kobo > 0) parts.push('3rd gets ' + naira(rw.place3Kobo));
     }
-    if (parts.length) {
-      return qual + ' Top ' + c.placesShown + ' by wins (' + winLabel + '). Rewards: ' + parts.join(', ') + ' in playable wallet credit (not withdrawable), plus the Weekly Cup badge for #1.';
-    }
-    return qual + ' Top ' + c.placesShown + ' by wins (' + winLabel + '). No cash prizes — the #1 winner earns the Weekly Cup badge.';
+    const prizeLine = parts.length
+      ? parts.join(', ') + ' game credit (can be played, not withdrawn).'
+      : 'No wallet prizes.';
+    return runLine + ' ' + qualLine + ' ' + minLine + ' ' + badgeLine + ' ' + prizeLine;
   }
 
   function publicCupMeta() {
@@ -290,6 +323,9 @@ function createAdminOps(deps) {
       windowLabel: (c.window && c.window.label) || windowLabel(c.window ? c.window.startDay : 1),
       placesShown: c.placesShown,
       qualifyingGames: c.qualifyingGames,
+      minGames: Number.isInteger(c.minGames) ? c.minGames : 3,
+      badgePlaces: [0, 1, 3].includes(Number(c.badgePlaces)) ? Number(c.badgePlaces) : 3,
+      autoAward: c.autoAward === true,
       rewards: {
         enabled: !!(c.rewards && c.rewards.enabled),
         place1Kobo: (c.rewards && c.rewards.enabled) ? (c.rewards.place1Kobo || 0) : 0,
@@ -300,54 +336,135 @@ function createAdminOps(deps) {
     };
   }
 
-  // Idempotent award for a completed (or specified) week.
-  // Credits top 1..3 as funded wallet credit (playable, NOT withdrawable)
-  // using deterministic ledger IDs so re-running never double-credits.
-  function awardWeeklyCup(weekKey, actor) {
+  function previewWeeklyCup(weekKey) {
+    const wk = String(weekKey || prevCupWeekKey(cupWeekKey())).trim();
+    const currentWk = cupWeekKey();
+    const justEndedWk = prevCupWeekKey(currentWk);
+    const isJustEnded = wk === justEndedWk;
     const doc = streaksStore.doc;
-    if (!doc.accounts || typeof doc.accounts !== 'object') doc.accounts = {};
-    if (!doc.weeklyCupWinners || typeof doc.weeklyCupWinners !== 'object') doc.weeklyCupWinners = {};
-
-    const standings = cupStandingsForWeek(weekKey, 10).filter((r) => r.wins > 0);
-    if (!standings.length) {
-      return { ok: false, status: 400, error: 'no-standings', message: 'No qualifying wins recorded for week ' + weekKey + '.' };
-    }
-
-    const existing = doc.weeklyCupWinners[weekKey] || null;
+    const existing = (doc.weeklyCupWinners && doc.weeklyCupWinners[wk]) || null;
     const cup = settings.weeklyCup;
+    const minGames = Number.isInteger(cup.minGames) ? cup.minGames : 3;
+    const badgePlaces = [0, 1, 3].includes(Number(cup.badgePlaces)) ? Number(cup.badgePlaces) : 3;
     const rw = cup.rewards || {};
     const rewardByPlace = rw.enabled
       ? [rw.place1Kobo || 0, rw.place2Kobo || 0, rw.place3Kobo || 0]
       : [0, 0, 0];
 
-    const champ = standings[0];
-    const champProfile = doc.accounts[champ.id];
-    if (champProfile) awardBadge(champProfile, 'weekly-cup');
+    const allStandings = cupStandingsForWeek(wk, 100);
+    const eligible = allStandings.filter((r) => r.wins > 0 && r.games >= minGames);
+    const excluded = allStandings.filter((r) => !(r.wins > 0 && r.games >= minGames)).map((r) => ({
+      accountId: r.id,
+      name: r.name,
+      wins: r.wins,
+      games: r.games,
+      reason: r.games < minGames
+        ? 'Played ' + r.games + ' of ' + minGames + ' required games'
+        : 'No wins'
+    }));
 
-    const awardedPlaces = [];
-    let newCredits = 0;
-    for (let idx = 0; idx < Math.min(3, standings.length); idx++) {
-      const row = standings[idx];
+    const winners = [];
+    let totalCreditKobo = 0;
+    let newCreditKobo = 0;
+    for (let idx = 0; idx < Math.min(3, eligible.length); idx++) {
+      const row = eligible[idx];
       const place = idx + 1;
       const rewardKobo = rewardByPlace[idx] || 0;
+      const badge = place <= badgePlaces;
+      const ledgerId = 'weekly-cup:' + wk + ':place-' + place + ':' + row.id;
+      const acct = (balancesStore.doc && balancesStore.doc.accounts && balancesStore.doc.accounts[row.id]) || null;
+      const alreadyCredited = !!(acct && Array.isArray(acct.ledger) && acct.ledger.some((e) => e.id === ledgerId));
+      const prof = (doc.accounts && doc.accounts[row.id]) || null;
+      const alreadyHasBadge = !!(prof && Array.isArray(prof.badges) && prof.badges.some((b) => b.id === 'weekly-cup'));
+      totalCreditKobo += rewardKobo;
+      if (rewardKobo > 0 && !alreadyCredited) newCreditKobo += rewardKobo;
+      winners.push({
+        place,
+        accountId: row.id,
+        name: row.name,
+        wins: row.wins,
+        games: row.games,
+        badge,
+        alreadyHasBadge,
+        rewardKobo,
+        alreadyCredited
+      });
+    }
+
+    return {
+      ok: true,
+      weekKey: wk,
+      weekLabel: formatWeekRange(wk),
+      currentWeekKey: currentWk,
+      justEndedWeekKey: justEndedWk,
+      isJustEnded,
+      alreadyAwarded: !!existing,
+      cupName: cup.name,
+      minGames,
+      badgePlaces,
+      rewardsEnabled: !!rw.enabled,
+      winners,
+      excluded,
+      totalCreditKobo,
+      newCreditKobo
+    };
+  }
+
+  // Idempotent award for the week that just ended ONLY.
+  // Never backfills older weeks and never awards the current (in-progress) week.
+  // Credits top 1..3 as funded wallet credit (playable, NOT withdrawable)
+  // using deterministic ledger IDs so re-running never double-credits.
+  function awardWeeklyCup(weekKey, actor) {
+    const wk = String(weekKey || prevCupWeekKey(cupWeekKey())).trim();
+    const justEndedWk = prevCupWeekKey(cupWeekKey());
+    if (wk !== justEndedWk) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'not-just-ended',
+        message: 'Only the week that just ended (' + formatWeekRange(justEndedWk) + ') can be awarded.'
+      };
+    }
+    const doc = streaksStore.doc;
+    if (!doc.accounts || typeof doc.accounts !== 'object') doc.accounts = {};
+    if (!doc.weeklyCupWinners || typeof doc.weeklyCupWinners !== 'object') doc.weeklyCupWinners = {};
+
+    const prev = previewWeeklyCup(wk);
+    if (!prev.winners.length) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'no-standings',
+        message: 'No players qualified for ' + prev.weekLabel + ' (need at least ' + prev.minGames + ' games and 1 win).'
+      };
+    }
+
+    const existing = doc.weeklyCupWinners[wk] || null;
+    const cup = settings.weeklyCup;
+    const awardedPlaces = [];
+    let newCredits = 0;
+
+    for (const w of prev.winners) {
+      const prof = doc.accounts[w.accountId];
+      if (w.badge && prof) awardBadge(prof, 'weekly-cup');
       let credited = false;
       let alreadyCredited = false;
-      if (rewardKobo > 0) {
-        const ledgerId = 'weekly-cup:' + weekKey + ':place-' + place + ':' + row.id;
-        const acct = balanceAccount(row.id, row.name);
+      if (w.rewardKobo > 0) {
+        const ledgerId = 'weekly-cup:' + wk + ':place-' + w.place + ':' + w.accountId;
+        const acct = balanceAccount(w.accountId, w.name);
         const existed = (acct.ledger || []).some((e) => e.id === ledgerId);
-        const entry = ledgerMove(row.id, {
+        const entry = ledgerMove(w.accountId, {
           id: ledgerId,
           kind: 'cup-reward',
-          deltaKobo: rewardKobo,
+          deltaKobo: w.rewardKobo,
           roomCode: 'CUP',
-          gameKey: 'cup-' + weekKey,
-          name: row.name,
-          why: cup.name + ' (' + weekKey + ') — #' + place + ' place reward (playable credit)'
+          gameKey: 'cup-' + wk,
+          name: w.name,
+          why: cup.name + ' (' + prev.weekLabel + ') — #' + w.place + ' place prize (game credit)'
         });
         if (entry) {
           if (!existed) {
-            adjustFunded(row.id, rewardKobo);
+            adjustFunded(w.accountId, w.rewardKobo);
             credited = true;
             newCredits += 1;
           } else {
@@ -356,21 +473,24 @@ function createAdminOps(deps) {
         }
       }
       awardedPlaces.push({
-        place,
-        accountId: row.id,
-        name: row.name,
-        wins: row.wins,
-        games: row.games,
-        rewardKobo,
+        place: w.place,
+        accountId: w.accountId,
+        name: w.name,
+        wins: w.wins,
+        games: w.games,
+        badgeAwarded: !!w.badge,
+        rewardKobo: w.rewardKobo,
         credited,
         alreadyCredited
       });
     }
 
+    const champ = prev.winners[0];
     const record = {
-      weekKey,
+      weekKey: wk,
+      weekLabel: prev.weekLabel,
       cupName: cup.name,
-      accountId: champ.id,
+      accountId: champ.accountId,
       name: champ.name,
       wins: champ.wins,
       games: champ.games,
@@ -379,7 +499,7 @@ function createAdminOps(deps) {
       lastReawardedAt: existing ? Date.now() : null,
       awardedBy: actor || 'admin'
     };
-    doc.weeklyCupWinners[weekKey] = record;
+    doc.weeklyCupWinners[wk] = record;
     streaksStore.save();
     return {
       ok: true,
@@ -387,6 +507,181 @@ function createAdminOps(deps) {
       alreadyAwarded: !!existing,
       newCredits,
       winner: record
+    };
+  }
+
+  // Opt-in automatic award for the week that just ended ONLY.
+  // Never runs when autoAward is false (default), never backfills earlier weeks.
+  function maybeAutoAwardJustEndedWeek() {
+    const doc = streaksStore.doc;
+    if (!doc.weeklyCupWinners || typeof doc.weeklyCupWinners !== 'object') doc.weeklyCupWinners = {};
+    const wkNow = cupWeekKey();
+    const justEndedWk = prevCupWeekKey(wkNow);
+    if (settings.weeklyCup.enabled && settings.weeklyCup.autoAward === true && !doc.weeklyCupWinners[justEndedWk]) {
+      const out = awardWeeklyCup(justEndedWk, 'auto');
+      if (out.ok) {
+        appendAudit({
+          who: 'auto',
+          action: 'cup.auto-award',
+          target: justEndedWk,
+          reason: 'Automatic award when week ended',
+          before: { alreadyAwarded: false },
+          after: out.winner
+        });
+      }
+    }
+    const keys = Object.keys(doc.weeklyCupWinners).filter((k) => k < wkNow).sort();
+    return keys.length ? doc.weeklyCupWinners[keys[keys.length - 1]] : null;
+  }
+
+  function previewUndoWeeklyCup(weekKey) {
+    const wk = String(weekKey || prevCupWeekKey(cupWeekKey())).trim();
+    const doc = streaksStore.doc;
+    const winnersMap = (doc.weeklyCupWinners && typeof doc.weeklyCupWinners === 'object') ? doc.weeklyCupWinners : {};
+    const rec = winnersMap[wk];
+    if (!rec) {
+      return { ok: false, status: 404, error: 'not-awarded', message: 'No award found for that week.' };
+    }
+    const places = Array.isArray(rec.places) && rec.places.length
+      ? rec.places
+      : (rec.accountId ? [{ place: 1, accountId: rec.accountId, name: rec.name || 'Player', wins: rec.wins || 0, games: rec.games || 0, badgeAwarded: true, rewardKobo: 0 }] : []);
+
+    // Check if a player earned a badge in another (still-active) awarded week
+    const heldFromOtherWeek = (accountId) => {
+      for (const [otherWk, otherRec] of Object.entries(winnersMap)) {
+        if (otherWk === wk || !otherRec) continue;
+        if (Array.isArray(otherRec.places) && otherRec.places.length) {
+          if (otherRec.places.some((p) => p.accountId === accountId && p.badgeAwarded !== false)) return true;
+        } else if (otherRec.accountId === accountId) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const items = [];
+    let totalAwardedKobo = 0;
+    let totalReclaimKobo = 0;
+    let totalSpentKobo = 0;
+    let badgesToRemove = 0;
+
+    for (const pl of places) {
+      const aid = pl.accountId;
+      const prof = (doc.accounts && doc.accounts[aid]) || null;
+      const hasBadgeNow = !!(prof && Array.isArray(prof.badges) && prof.badges.some((b) => b.id === 'weekly-cup'));
+      const badgeFromThisWeek = pl.badgeAwarded !== false && (pl.place === 1 || pl.badgeAwarded === true);
+      const keepForOtherWeek = heldFromOtherWeek(aid);
+      const willRemoveBadge = hasBadgeNow && badgeFromThisWeek && !keepForOtherWeek;
+      if (willRemoveBadge) badgesToRemove += 1;
+
+      const ledgerId = 'weekly-cup:' + wk + ':place-' + pl.place + ':' + aid;
+      const undoLedgerId = 'weekly-cup-undo:' + wk + ':place-' + pl.place + ':' + aid;
+      const acct = (balancesStore.doc && balancesStore.doc.accounts && balancesStore.doc.accounts[aid]) || null;
+      const rewardTx = acct && Array.isArray(acct.ledger) ? acct.ledger.find((e) => e.id === ledgerId) : null;
+      const undoTx = acct && Array.isArray(acct.ledger) ? acct.ledger.find((e) => e.id === undoLedgerId) : null;
+      const awardedKobo = rewardTx ? Math.max(0, Number(rewardTx.deltaKobo) || 0) : 0;
+
+      let reclaimKobo = 0;
+      let spentKobo = 0;
+      if (awardedKobo > 0 && !undoTx) {
+        const curFunded = Math.max(0, Number(fundedOf(aid)) || 0);
+        const curBal = Math.max(0, Number(balanceOf(aid)) || 0);
+        reclaimKobo = Math.min(awardedKobo, curFunded, curBal);
+        spentKobo = Math.max(0, awardedKobo - reclaimKobo);
+      }
+
+      totalAwardedKobo += awardedKobo;
+      totalReclaimKobo += reclaimKobo;
+      totalSpentKobo += spentKobo;
+
+      items.push({
+        place: pl.place,
+        accountId: aid,
+        name: pl.name || (prof && prof.name) || (namesStore.doc.names && namesStore.doc.names[aid]) || 'Player',
+        hasBadgeNow,
+        willRemoveBadge,
+        badgeKeptForOtherWeek: hasBadgeNow && badgeFromThisWeek && keepForOtherWeek,
+        awardedKobo,
+        reclaimKobo,
+        spentKobo,
+        alreadyUndone: !!undoTx
+      });
+    }
+
+    return {
+      ok: true,
+      status: 200,
+      weekKey: wk,
+      weekLabel: rec.weekLabel || formatWeekRange(wk),
+      cupName: rec.cupName || settings.weeklyCup.name,
+      awardedAt: rec.awardedAt || null,
+      items,
+      badgesToRemove,
+      totalAwardedKobo,
+      totalReclaimKobo,
+      totalSpentKobo
+    };
+  }
+
+  function undoWeeklyCup(weekKey, reason, actor) {
+    const wk = String(weekKey || prevCupWeekKey(cupWeekKey())).trim();
+    const cleanedReason = cleanReason(reason, 2, 200);
+    if (!cleanedReason) {
+      return { ok: false, status: 400, error: 'reason', message: 'Enter a short reason (at least 2 characters).' };
+    }
+    const prev = previewUndoWeeklyCup(wk);
+    if (!prev.ok) return prev;
+
+    const doc = streaksStore.doc;
+    const beforeRec = JSON.parse(JSON.stringify(doc.weeklyCupWinners[wk]));
+    let badgesRemoved = 0;
+    let totalReclaimedKobo = 0;
+    let totalUnrecoverableKobo = 0;
+
+    for (const item of prev.items) {
+      if (item.willRemoveBadge) {
+        const prof = doc.accounts && doc.accounts[item.accountId];
+        if (prof && Array.isArray(prof.badges)) {
+          prof.badges = prof.badges.filter((b) => b.id !== 'weekly-cup');
+          badgesRemoved += 1;
+        }
+      }
+      if (item.reclaimKobo > 0) {
+        const undoLedgerId = 'weekly-cup-undo:' + wk + ':place-' + item.place + ':' + item.accountId;
+        const acct = balanceAccount(item.accountId, item.name);
+        const existed = (acct.ledger || []).some((e) => e.id === undoLedgerId);
+        if (!existed) {
+          const entry = ledgerMove(item.accountId, {
+            id: undoLedgerId,
+            kind: 'cup-reward-undo',
+            deltaKobo: -item.reclaimKobo,
+            roomCode: 'CUP',
+            gameKey: 'cup-undo-' + wk,
+            name: item.name,
+            why: 'Undo ' + prev.cupName + ' (' + prev.weekLabel + ') prize — ' + cleanedReason
+          });
+          if (entry) {
+            adjustFunded(item.accountId, -item.reclaimKobo);
+            totalReclaimedKobo += item.reclaimKobo;
+          }
+        }
+      }
+      totalUnrecoverableKobo += item.spentKobo;
+    }
+
+    delete doc.weeklyCupWinners[wk];
+    streaksStore.save();
+
+    return {
+      ok: true,
+      status: 200,
+      weekKey: wk,
+      weekLabel: prev.weekLabel,
+      before: beforeRec,
+      badgesRemoved,
+      totalReclaimedKobo,
+      totalUnrecoverableKobo,
+      items: prev.items
     };
   }
 
@@ -683,18 +978,44 @@ function createAdminOps(deps) {
           badgeAt: (p.badges.find((b) => b.id === 'weekly-cup') || {}).at || null
         }));
       const history = Object.values(streaksStore.doc.weeklyCupWinners || {})
+        .map((w) => Object.assign({}, w, { weekLabel: w.weekLabel || formatWeekRange(w.weekKey) }))
         .sort((a, b) => String(b.weekKey || '').localeCompare(String(a.weekKey || '')));
       json(res, 200, {
         ok: true,
         settings: settings.weeklyCup,
         prizeNote: cupPrizeNote(settings.weeklyCup),
         currentWeekKey: wk,
+        currentWeekLabel: formatWeekRange(wk),
         prevWeekKey: prevWk,
+        prevWeekLabel: formatWeekRange(prevWk),
+        prevAwarded: !!(streaksStore.doc.weeklyCupWinners && streaksStore.doc.weeklyCupWinners[prevWk]),
+        prevPreview: previewWeeklyCup(prevWk),
         currentStandings: cupStandingsForWeek(wk, settings.weeklyCup.placesShown),
         prevStandings: cupStandingsForWeek(prevWk, settings.weeklyCup.placesShown),
         history,
         badgeHolders
       });
+      return true;
+    }
+
+    if (pathname === '/api/admin/cup/preview' && req.method === 'GET') {
+      if (!requireAdminRead(req, res)) return true;
+      const wk = String(url.searchParams.get('weekKey') || prevCupWeekKey(cupWeekKey())).trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(wk)) {
+        json(res, 400, { ok: false, message: 'Invalid week selected.' }); return true;
+      }
+      json(res, 200, previewWeeklyCup(wk));
+      return true;
+    }
+
+    if (pathname === '/api/admin/cup/undo-preview' && req.method === 'GET') {
+      if (!requireAdminRead(req, res)) return true;
+      const wk = String(url.searchParams.get('weekKey') || prevCupWeekKey(cupWeekKey())).trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(wk)) {
+        json(res, 400, { ok: false, message: 'Invalid week selected.' }); return true;
+      }
+      const out = previewUndoWeeklyCup(wk);
+      json(res, out.status || 200, out);
       return true;
     }
 
@@ -707,21 +1028,30 @@ function createAdminOps(deps) {
         const enabled = body.enabled !== undefined ? !!body.enabled : before.enabled;
         const name = body.name !== undefined ? String(body.name || '').replace(/\s+/g, ' ').trim() : before.name;
         if (name.length < 2 || name.length > 60 || /monopoly/i.test(name)) {
-          json(res, 400, { ok: false, message: 'Cup name must be 2 to 60 characters.' }); return;
+          json(res, 400, { ok: false, message: 'Weekly Cup name must be 2 to 60 characters.' }); return;
         }
         const placesShown = body.placesShown !== undefined ? Number(body.placesShown) : before.placesShown;
         if (!Number.isInteger(placesShown) || placesShown < 3 || placesShown > 50) {
-          json(res, 400, { ok: false, message: 'Places shown must be a whole number from 3 to 50.' }); return;
+          json(res, 400, { ok: false, message: 'Leaderboard size must be a whole number from 3 to 50.' }); return;
         }
         const qualifyingGames = body.qualifyingGames !== undefined ? String(body.qualifyingGames) : before.qualifyingGames;
         if (!['free', 'staked', 'all'].includes(qualifyingGames)) {
-          json(res, 400, { ok: false, message: 'Qualifying games must be free, staked, or all.' }); return;
+          json(res, 400, { ok: false, message: 'Games that count must be free, staked, or all.' }); return;
         }
+        const minGames = body.minGames !== undefined ? Number(body.minGames) : (Number.isInteger(before.minGames) ? before.minGames : 3);
+        if (!Number.isInteger(minGames) || minGames < 1 || minGames > 50) {
+          json(res, 400, { ok: false, message: 'Minimum games to qualify must be a whole number from 1 to 50.' }); return;
+        }
+        const badgePlaces = body.badgePlaces !== undefined ? Number(body.badgePlaces) : (Number.isInteger(before.badgePlaces) ? before.badgePlaces : 3);
+        if (![0, 1, 3].includes(badgePlaces)) {
+          json(res, 400, { ok: false, message: 'Badges awarded must be 0, 1, or 3.' }); return;
+        }
+        const autoAward = body.autoAward !== undefined ? (body.autoAward === true) : (before.autoAward === true);
         const startDay = body.window && body.window.startDay !== undefined
           ? Number(body.window.startDay)
           : (body.startDay !== undefined ? Number(body.startDay) : before.window.startDay);
         if (!Number.isInteger(startDay) || startDay < 0 || startDay > 6) {
-          json(res, 400, { ok: false, message: 'Week start day must be 0 (Sun) through 6 (Sat).' }); return;
+          json(res, 400, { ok: false, message: 'Week start day must be Sunday through Saturday.' }); return;
         }
         const endDay = (startDay + 6) % 7;
         const rwIn = body.rewards && typeof body.rewards === 'object' ? body.rewards : before.rewards;
@@ -730,7 +1060,7 @@ function createAdminOps(deps) {
         const p2 = validIntKobo(rwIn.place2Kobo !== undefined ? rwIn.place2Kobo : before.rewards.place2Kobo, 0, MAX_CUP_REWARD_KOBO);
         const p3 = validIntKobo(rwIn.place3Kobo !== undefined ? rwIn.place3Kobo : before.rewards.place3Kobo, 0, MAX_CUP_REWARD_KOBO);
         if (p1 === null || p2 === null || p3 === null) {
-          json(res, 400, { ok: false, message: 'Rewards must be whole kobo amounts between 0 and ₦100,000.' }); return;
+          json(res, 400, { ok: false, message: 'Prizes must be whole amounts between ₦0 and ₦100,000.' }); return;
         }
         settings.weeklyCup = {
           enabled,
@@ -738,8 +1068,12 @@ function createAdminOps(deps) {
           window: { startDay, endDay, tz: 'WAT', label: windowLabel(startDay) },
           placesShown,
           qualifyingGames,
+          minGames,
+          badgePlaces,
+          autoAward,
           rewards: { enabled: rwEnabled, place1Kobo: p1, place2Kobo: p2, place3Kobo: p3 }
         };
+        // Saving settings NEVER awards or backfills any week.
         saveSettings();
         appendAudit({ action: 'cup.update', target: 'weeklyCup', before, after: settings.weeklyCup, ip: clientIp(req) });
         json(res, 200, { ok: true, settings: settings.weeklyCup, prizeNote: cupPrizeNote(settings.weeklyCup) });
@@ -754,16 +1088,47 @@ function createAdminOps(deps) {
         try { body = await readJson(req); } catch (e) { body = {}; }
         const wk = String(body.weekKey || prevCupWeekKey(cupWeekKey())).trim();
         if (!/^\d{4}-\d{2}-\d{2}$/.test(wk)) {
-          json(res, 400, { ok: false, message: 'Invalid week key (expected YYYY-MM-DD).' }); return;
+          json(res, 400, { ok: false, message: 'Invalid week selected.' }); return;
         }
         const out = await withBalanceLock(() => awardWeeklyCup(wk, 'admin'));
         if (out.ok) {
           appendAudit({
             action: 'cup.award',
             target: wk,
-            reason: body.reason ? String(body.reason).slice(0, 200) : 'Manual cup award',
+            reason: body.reason ? String(body.reason).slice(0, 200) : 'Manual Weekly Cup award',
             before: { alreadyAwarded: out.alreadyAwarded },
             after: out.winner,
+            ip: clientIp(req)
+          });
+        }
+        json(res, out.status, out);
+      });
+      return true;
+    }
+
+    if (pathname === '/api/admin/cup/undo' && req.method === 'POST') {
+      if (!requireAdminWrite(req, res)) return true;
+      guard(async () => {
+        let body = {};
+        try { body = await readJson(req); } catch (e) { body = {}; }
+        const wk = String(body.weekKey || prevCupWeekKey(cupWeekKey())).trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(wk)) {
+          json(res, 400, { ok: false, message: 'Invalid week selected.' }); return;
+        }
+        const out = await withBalanceLock(() => undoWeeklyCup(wk, body.reason, 'admin'));
+        if (out.ok) {
+          appendAudit({
+            action: 'cup.undo',
+            target: wk,
+            reason: cleanReason(body.reason, 2, 200),
+            before: out.before,
+            after: {
+              weekKey: out.weekKey,
+              badgesRemoved: out.badgesRemoved,
+              totalReclaimedKobo: out.totalReclaimedKobo,
+              totalUnrecoverableKobo: out.totalUnrecoverableKobo,
+              items: out.items
+            },
             ip: clientIp(req)
           });
         }
@@ -1594,7 +1959,12 @@ function createAdminOps(deps) {
     prevCupWeekKey,
     cupStandingsForWeek,
     cupPrizeNote,
+    formatWeekRange,
+    previewWeeklyCup,
     awardWeeklyCup,
+    maybeAutoAwardJustEndedWeek,
+    previewUndoWeeklyCup,
+    undoWeeklyCup,
     isBanned,
     checkOrigin,
     appendAudit,

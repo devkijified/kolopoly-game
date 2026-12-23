@@ -13,11 +13,12 @@
     { id: 'audit', label: 'Audit' }
   ];
 
+  const FULL_DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   const DAYS = [
-    { v: 1, label: 'Mon–Sun WAT' },
-    { v: 0, label: 'Sun–Sat WAT' },
-    { v: 5, label: 'Fri–Thu WAT' },
-    { v: 6, label: 'Sat–Fri WAT' }
+    { v: 1, label: 'Monday to Sunday (Lagos time)' },
+    { v: 0, label: 'Sunday to Saturday (Lagos time)' },
+    { v: 5, label: 'Friday to Thursday (Lagos time)' },
+    { v: 6, label: 'Saturday to Friday (Lagos time)' }
   ];
 
   const ui = {
@@ -30,6 +31,8 @@
     dashboard: null,
     cup: null,
     cupForm: null,
+    cupAwardSheet: null,
+    cupUndoSheet: null,
     players: [],
     playerQ: '',
     playerFilter: 'all',
@@ -142,10 +145,13 @@
         const s = ui.cup.settings;
         ui.cupForm = {
           enabled: !!s.enabled,
-          name: s.name || 'Free Weekly Cup',
+          name: s.name || 'Weekly Cup',
           startDay: s.window ? s.window.startDay : 1,
           placesShown: s.placesShown || 10,
           qualifyingGames: s.qualifyingGames || 'free',
+          minGames: Number.isInteger(s.minGames) ? s.minGames : 3,
+          badgePlaces: [0, 1, 3].includes(Number(s.badgePlaces)) ? Number(s.badgePlaces) : 3,
+          autoAward: s.autoAward === true,
           rewardsEnabled: !!(s.rewards && s.rewards.enabled),
           p1Naira: Math.floor(((s.rewards && s.rewards.place1Kobo) || 0) / 100),
           p2Naira: Math.floor(((s.rewards && s.rewards.place2Kobo) || 0) / 100),
@@ -381,84 +387,183 @@
     renderDvaTopupsCard(d.dvaTopups);
   }
 
+  function cupSummaryText(f) {
+    if (!f) return '';
+    if (!f.enabled) return 'The Weekly Cup is turned off. Players will not see a weekly table or earn weekly prizes.';
+    const startDay = ((Number(f.startDay) % 7) + 7) % 7;
+    const endDay = (startDay + 6) % 7;
+    const runLine = 'Runs ' + FULL_DAYS[startDay] + ' 00:00 to ' + FULL_DAYS[endDay] + ' 23:59 (Lagos time).';
+    const qualLine = f.qualifyingGames === 'staked' ? 'Only staked games count.'
+      : f.qualifyingGames === 'all' ? 'Free and staked games count.'
+      : 'Only free games count.';
+    const minG = Math.max(1, Math.round(Number(f.minGames) || 3));
+    const minLine = 'Players need at least ' + minG + (minG === 1 ? ' game' : ' games') + ' to qualify.';
+    const bp = Number(f.badgePlaces);
+    const badgeLine = bp === 3 ? 'Top 3 get a badge.'
+      : bp === 1 ? '1st place gets a badge.'
+      : 'No badges awarded.';
+    const prizes = [];
+    if (f.rewardsEnabled) {
+      const p1 = Math.max(0, Math.round(Number(f.p1Naira) || 0));
+      const p2 = Math.max(0, Math.round(Number(f.p2Naira) || 0));
+      const p3 = Math.max(0, Math.round(Number(f.p3Naira) || 0));
+      if (p1 > 0) prizes.push('1st gets ' + fmtNaira(p1));
+      if (p2 > 0) prizes.push('2nd gets ' + fmtNaira(p2));
+      if (p3 > 0) prizes.push('3rd gets ' + fmtNaira(p3));
+    }
+    const prizeLine = prizes.length
+      ? prizes.join(', ') + ' game credit (can be played, not withdrawn).'
+      : 'No wallet prizes.';
+    const autoLine = f.autoAward
+      ? 'Awards automatically when the week ends.'
+      : 'Awards only when you tap Preview & award.';
+    return runLine + ' ' + qualLine + ' ' + minLine + ' ' + badgeLine + ' ' + prizeLine + ' ' + autoLine;
+  }
+
   function renderCup() {
     const c = ui.cup;
     const f = ui.cupForm;
     if (!c || !f) return '<div class="adm-card"><div class="adm-empty">Loading Weekly Cup…</div></div>';
     const dayOpts = DAYS.map((d) => '<option value="' + d.v + '"' + (Number(f.startDay) === d.v ? ' selected' : '') + '>' + esc(d.label) + '</option>').join('');
     const qualOpts = [
-      { v: 'free', label: 'Free games only (default)' },
+      { v: 'free', label: 'Free games only' },
       { v: 'staked', label: 'Staked games only' },
-      { v: 'all', label: 'All games (free + staked)' }
+      { v: 'all', label: 'All games (free and staked)' }
     ].map((o) => '<option value="' + o.v + '"' + (f.qualifyingGames === o.v ? ' selected' : '') + '>' + esc(o.label) + '</option>').join('');
+    const badgeOpts = [
+      { v: 3, label: 'Top 3 players' },
+      { v: 1, label: '1st place only' },
+      { v: 0, label: 'No badges' }
+    ].map((o) => '<option value="' + o.v + '"' + (Number(f.badgePlaces) === o.v ? ' selected' : '') + '>' + esc(o.label) + '</option>').join('');
 
     const standRows = (c.currentStandings || []).length
       ? c.currentStandings.map((r) =>
-          '<div class="adm-row-card"><div class="adm-row-top"><span class="adm-row-title">#' + esc(r.rank) + ' ' + esc(r.name) + (r.hasCupBadge ? ' 🏆' : '') + '</span>' +
-          '<span class="adm-pill adm-pill-gold">' + esc(r.wins) + ' W · ' + esc(r.games) + ' G</span></div></div>'
+          '<div class="adm-row-card"><div class="adm-row-top">' +
+            '<div><div class="adm-row-title">#' + esc(r.rank) + ' ' + esc(r.name) + (r.hasCupBadge ? ' 🏆' : '') + '</div>' +
+            (!r.qualifies ? '<div class="adm-row-meta">Needs ' + esc(f.minGames) + ' games and 1 win to qualify</div>' : '') + '</div>' +
+            '<span class="adm-pill adm-pill-gold">' + esc(r.wins) + ' W · ' + esc(r.games) + ' G</span></div></div>'
         ).join('')
       : '<div class="adm-empty">No qualifying games this week yet.</div>';
 
     const prevRows = (c.prevStandings || []).length
       ? c.prevStandings.slice(0, 5).map((r) =>
-          '<div class="adm-row-card"><div class="adm-row-top"><span class="adm-row-title">#' + esc(r.rank) + ' ' + esc(r.name) + '</span>' +
-          '<span class="adm-pill adm-pill-muted">' + esc(r.wins) + ' W · ' + esc(r.games) + ' G</span></div></div>'
+          '<div class="adm-row-card"><div class="adm-row-top">' +
+            '<div><div class="adm-row-title">#' + esc(r.rank) + ' ' + esc(r.name) + '</div>' +
+            (!r.qualifies ? '<div class="adm-row-meta">Did not qualify (min ' + esc(f.minGames) + ' games &amp; 1 win)</div>' : '') + '</div>' +
+            '<span class="adm-pill adm-pill-muted">' + esc(r.wins) + ' W · ' + esc(r.games) + ' G</span></div></div>'
         ).join('')
-      : '<div class="adm-empty">No qualifying games recorded for ' + esc(c.prevWeekKey) + '.</div>';
+      : '<div class="adm-empty">No games recorded for last week.</div>';
 
     const holderRows = (c.badgeHolders || []).length
       ? c.badgeHolders.map((h) =>
           '<div class="adm-row-card"><div class="adm-row-top">' +
-            '<div><div class="adm-row-title">🏆 ' + esc(h.name) + '</div><div class="adm-row-meta">' + esc(h.accountId) + ' · Earned ' + esc(fmtWat(h.badgeAt)) + '</div></div>' +
+            '<div><div class="adm-row-title">🏆 ' + esc(h.name) + '</div>' +
+            '<div class="adm-row-meta">Earned ' + esc(fmtWat(h.badgeAt)) + '</div>' +
+            '<div class="adm-row-meta">' + esc(h.accountId) + '</div></div>' +
             '<button type="button" class="adm-btn-sm adm-btn-danger" data-adm="cup-revoke-ask" data-id="' + esc(h.accountId) + '" data-name="' + esc(h.name) + '">Revoke</button>' +
           '</div></div>'
         ).join('')
       : '<div class="adm-empty">No players currently hold the Weekly Cup badge.</div>';
 
     const histRows = (c.history || []).length
-      ? c.history.slice(0, 8).map((w) =>
-          '<div class="adm-row-card"><div class="adm-row-top">' +
-            '<div><div class="adm-row-title">' + esc(w.weekKey) + ' — ' + esc(w.name) + '</div>' +
-            '<div class="adm-row-meta">' + esc(w.wins) + ' wins · Awarded ' + esc(fmtWat(w.awardedAt)) + '</div></div>' +
-            '<span class="adm-pill adm-pill-ok">Awarded</span></div></div>'
-        ).join('')
-      : '<div class="adm-empty">No past cup awards yet.</div>';
+      ? c.history.slice(0, 8).map((w) => {
+          const prizeSum = Array.isArray(w.places) ? w.places.reduce((s, p) => s + (p.rewardKobo || 0), 0) : 0;
+          return '<div class="adm-row-card"><div class="adm-row-top">' +
+            '<div><div class="adm-row-title">' + esc(w.weekLabel || w.weekKey) + ' — ' + esc(w.name) + '</div>' +
+            '<div class="adm-row-meta">' + esc(w.wins) + ' wins' + (prizeSum > 0 ? ' · Prizes ' + fmtKobo(prizeSum) : ' · Badge only') + ' · Awarded ' + esc(fmtWat(w.awardedAt)) + '</div></div>' +
+            '<span class="adm-pill adm-pill-ok">Awarded</span>' +
+          '</div>' +
+          '<div class="adm-row-actions">' +
+            '<button type="button" class="adm-btn-sm adm-btn-danger" data-adm="cup-undo-preview" data-week="' + esc(w.weekKey) + '">Undo this week’s award</button>' +
+          '</div></div>';
+        }).join('')
+      : '<div class="adm-empty">No past Weekly Cup awards yet.</div>';
+
+    const prevLabel = c.prevWeekLabel || c.prevWeekKey;
+    const curLabel = c.currentWeekLabel || c.currentWeekKey;
 
     return '<div class="adm-card">' +
       '<h2>Weekly Cup Settings</h2>' +
-      '<label class="adm-toggle"><span>Weekly Cup enabled</span><input type="checkbox" id="cup-enabled"' + (f.enabled ? ' checked' : '') + '></label>' +
-      '<div class="adm-field"><label for="cup-name">Cup name</label><input id="cup-name" class="adm-input" value="' + esc(f.name) + '" maxlength="60"></div>' +
+      '<div id="cup-live-summary" class="adm-summary-box">' +
+        '<span class="adm-summary-label">How it works</span>' +
+        '<span id="cup-live-summary-text">' + esc(cupSummaryText(f)) + '</span>' +
+      '</div>' +
+
+      '<div class="adm-toggle-group">' +
+        '<label class="adm-toggle"><span>Weekly Cup active</span><input type="checkbox" id="cup-enabled"' + (f.enabled ? ' checked' : '') + '></label>' +
+        '<div class="adm-helper">Turn the Weekly Cup on or off for players.</div>' +
+      '</div>' +
+
+      '<div class="adm-field"><label for="cup-name">Weekly Cup name</label>' +
+        '<input id="cup-name" class="adm-input" value="' + esc(f.name) + '" maxlength="60">' +
+        '<div class="adm-helper">Shown to players at the top of the weekly table.</div>' +
+      '</div>' +
+
+      '<div class="adm-field"><label for="cup-window">Week runs</label>' +
+        '<select id="cup-window" class="adm-select">' + dayOpts + '</select>' +
+        '<div class="adm-helper">Start and end days for each week, in Lagos time.</div>' +
+      '</div>' +
+
+      '<div class="adm-field"><label for="cup-qual">Games that count</label>' +
+        '<select id="cup-qual" class="adm-select">' + qualOpts + '</select>' +
+        '<div class="adm-helper">Choose which matches count toward the Weekly Cup table.</div>' +
+      '</div>' +
+
       '<div class="adm-grid-2">' +
-        '<div class="adm-field"><label for="cup-window">Week window</label><select id="cup-window" class="adm-select">' + dayOpts + '</select></div>' +
-        '<div class="adm-field"><label for="cup-places">Places shown</label><input id="cup-places" type="number" min="3" max="50" class="adm-input" value="' + esc(f.placesShown) + '"></div>' +
+        '<div class="adm-field"><label for="cup-min-games">Minimum games to qualify</label>' +
+          '<input id="cup-min-games" type="number" min="1" max="50" class="adm-input" value="' + esc(f.minGames) + '">' +
+          '<div class="adm-helper">Players must play at least this many games in the week to win a prize or badge.</div>' +
+        '</div>' +
+        '<div class="adm-field"><label for="cup-places">Leaderboard size</label>' +
+          '<input id="cup-places" type="number" min="3" max="50" class="adm-input" value="' + esc(f.placesShown) + '">' +
+          '<div class="adm-helper">How many players are shown on the weekly table.</div>' +
+        '</div>' +
       '</div>' +
-      '<div class="adm-field"><label for="cup-qual">Qualifying games</label><select id="cup-qual" class="adm-select">' + qualOpts + '</select></div>' +
-      '<label class="adm-toggle"><span>Funded wallet rewards (Top 1–3)</span><input type="checkbox" id="cup-rw-enabled"' + (f.rewardsEnabled ? ' checked' : '') + '></label>' +
+
+      '<div class="adm-field"><label for="cup-badges">Badges awarded to</label>' +
+        '<select id="cup-badges" class="adm-select">' + badgeOpts + '</select>' +
+        '<div class="adm-helper">Winners get the Weekly Cup trophy badge on their profile.</div>' +
+      '</div>' +
+
+      '<div class="adm-toggle-group">' +
+        '<label class="adm-toggle"><span>Give game credit prizes</span><input type="checkbox" id="cup-rw-enabled"' + (f.rewardsEnabled ? ' checked' : '') + '></label>' +
+        '<div class="adm-helper">Send playable game credit to top finishers (can be played, not withdrawn).</div>' +
+      '</div>' +
+
       '<div class="adm-grid-3">' +
-        '<div class="adm-field"><label for="cup-p1">1st (₦)</label><input id="cup-p1" type="number" min="0" max="100000" class="adm-input" value="' + esc(f.p1Naira) + '"></div>' +
-        '<div class="adm-field"><label for="cup-p2">2nd (₦)</label><input id="cup-p2" type="number" min="0" max="100000" class="adm-input" value="' + esc(f.p2Naira) + '"></div>' +
-        '<div class="adm-field"><label for="cup-p3">3rd (₦)</label><input id="cup-p3" type="number" min="0" max="100000" class="adm-input" value="' + esc(f.p3Naira) + '"></div>' +
+        '<div class="adm-field"><label for="cup-p1">1st place prize (₦)</label><input id="cup-p1" type="number" min="0" max="100000" class="adm-input" value="' + esc(f.p1Naira) + '"></div>' +
+        '<div class="adm-field"><label for="cup-p2">2nd place prize (₦)</label><input id="cup-p2" type="number" min="0" max="100000" class="adm-input" value="' + esc(f.p2Naira) + '"></div>' +
+        '<div class="adm-field"><label for="cup-p3">3rd place prize (₦)</label><input id="cup-p3" type="number" min="0" max="100000" class="adm-input" value="' + esc(f.p3Naira) + '"></div>' +
       '</div>' +
-      '<p class="adm-note">Rewards are credited as <b>funded wallet credit</b> (playable at staked tables, NOT withdrawable). Public banner preview: ' + esc(c.prizeNote) + '</p>' +
+      '<div class="adm-helper" style="margin-top:-4px;margin-bottom:12px">Amounts are in Naira (₦). Leave 0 for no prize.</div>' +
+
+      '<div class="adm-toggle-group">' +
+        '<label class="adm-toggle"><span>Award automatically when the week ends</span><input type="checkbox" id="cup-auto-award"' + (f.autoAward ? ' checked' : '') + '></label>' +
+        '<div class="adm-helper">Off by default. When on, only the week that just ended is awarded automatically — never earlier weeks.</div>' +
+      '</div>' +
+
       '<button type="button" class="adm-btn-sm adm-btn-gold" style="width:100%" data-adm="cup-save">Save Weekly Cup settings</button>' +
     '</div>' +
+
     '<div class="adm-card">' +
-      '<h2>Current Week Standings <span class="adm-pill adm-pill-muted">' + esc(c.currentWeekKey) + '</span></h2>' +
+      '<h2>This Week <span class="adm-pill adm-pill-muted">' + esc(curLabel) + '</span></h2>' +
       standRows +
     '</div>' +
+
     '<div class="adm-card">' +
-      '<h2>Last Week (' + esc(c.prevWeekKey) + ')</h2>' +
+      '<h2>Last Week <span class="adm-pill ' + (c.prevAwarded ? 'adm-pill-ok' : 'adm-pill-muted') + '">' + esc(prevLabel) + (c.prevAwarded ? ' · Awarded' : '') + '</span></h2>' +
       prevRows +
       '<div class="adm-row-actions">' +
-        '<button type="button" class="adm-btn-sm adm-btn-gold" data-adm="cup-award-ask" data-week="' + esc(c.prevWeekKey) + '">Award / Re-award ' + esc(c.prevWeekKey) + '</button>' +
-        '<button type="button" class="adm-btn-sm" data-adm="cup-award-ask" data-week="' + esc(c.currentWeekKey) + '">Award current week (' + esc(c.currentWeekKey) + ')</button>' +
+        (!c.prevAwarded
+          ? '<button type="button" class="adm-btn-sm adm-btn-gold" style="flex:1 1 180px" data-adm="cup-award-preview" data-week="' + esc(c.prevWeekKey) + '">Preview &amp; award last week</button>'
+          : '<button type="button" class="adm-btn-sm adm-btn-danger" style="flex:1 1 180px" data-adm="cup-undo-preview" data-week="' + esc(c.prevWeekKey) + '">Undo this week’s award</button>') +
       '</div>' +
-      '<p class="adm-note">Idempotent per week: re-awarding never double-credits funded wallet rewards.</p>' +
+      '<p class="adm-note">' + (c.prevAwarded ? 'Last week has already been awarded. You can undo it to remove badges and take back unspent prize credit.' : 'You will see every winner, badge, and prize amount before confirming.') + '</p>' +
     '</div>' +
+
     '<div class="adm-card"><h2>Weekly Cup Badge Holders</h2>' + holderRows + '</div>' +
     '<div class="adm-card"><h2>Award History</h2>' + histRows + '</div>';
   }
-
   function renderPlayers() {
     const chips = [
       { id: 'all', label: 'All players' },
@@ -755,7 +860,7 @@
       '<div class="adm-row-actions" style="margin-top:10px">' +
         '<label class="adm-btn-sm" style="flex:1;display:inline-flex;align-items:center;justify-content:center;cursor:pointer">Upload file' +
         '<input id="adm-music-file" type="file" accept=".mp3,.m4a,.aac,.wav,audio/mpeg,audio/mp4,audio/wav" hidden></label>' +
-        '<button type="button" class="adm-btn-sm" style="flex:1" data-adm="music-reset"' + (m.custom ? '' : ' disabled') + '>Back to default</button>' +
+        '<button type="button" class="adm-btn-sm" style="flex:1 1 120px" data-adm="music-reset"' + (m.custom ? '' : ' disabled') + '>Back to default</button>' +
       '</div>' +
     '</div>';
   }
@@ -887,8 +992,8 @@
         (low ? '<div class="adm-banner adm-banner-err">The Paystack balance is lower than this payout. Top it up, or the send will be refused and nothing moves.</div>' : '') +
         '<p class="adm-note">The money leaves the Paystack balance and goes to this bank account. It is only sent once.</p>' +
         '<div class="adm-row-actions">' +
-          '<button type="button" class="adm-btn-sm" style="flex:1" data-adm="ps-cancel">Cancel</button>' +
-          '<button type="button" class="adm-btn-sm adm-btn-gold" style="flex:1" data-adm="ps-send-go"' + (c.sending ? ' disabled' : '') + '>' + (c.sending ? 'Sending…' : 'Send ' + fmtKobo(p.amountKobo)) + '</button>' +
+          '<button type="button" class="adm-btn-sm" style="flex:1 1 120px" data-adm="ps-cancel">Cancel</button>' +
+          '<button type="button" class="adm-btn-sm adm-btn-gold" style="flex:1 1 120px" data-adm="ps-send-go"' + (c.sending ? ' disabled' : '') + '>' + (c.sending ? 'Sending…' : 'Send ' + fmtKobo(p.amountKobo)) + '</button>' +
         '</div>' +
       '</div></div>';
   }
@@ -910,8 +1015,100 @@
             '<input id="adm-confirm-code" class="adm-input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456" value="' + esc(c.codeValue || '') + '"></div>'
           : '') +
         '<div class="adm-row-actions">' +
-          '<button type="button" class="adm-btn-sm" style="flex:1" data-adm="confirm-cancel">Cancel</button>' +
-          '<button type="button" class="adm-btn-sm ' + (c.danger ? 'adm-btn-danger' : 'adm-btn-gold') + '" style="flex:1" data-adm="confirm-go">' + esc(c.confirmLabel || 'Confirm') + '</button>' +
+          '<button type="button" class="adm-btn-sm" style="flex:1 1 120px" data-adm="confirm-cancel">Cancel</button>' +
+          '<button type="button" class="adm-btn-sm ' + (c.danger ? 'adm-btn-danger' : 'adm-btn-gold') + '" style="flex:1 1 120px" data-adm="confirm-go">' + esc(c.confirmLabel || 'Confirm') + '</button>' +
+        '</div>' +
+      '</div></div>';
+  }
+
+  function renderCupAwardSheet() {
+    const s = ui.cupAwardSheet;
+    if (!s) return '';
+    const p = s.preview;
+    const winnersHtml = (p.winners && p.winners.length)
+      ? p.winners.map((w) =>
+          '<div class="adm-row-card"><div class="adm-row-top">' +
+            '<div><div class="adm-row-title">#' + esc(w.place) + ' ' + esc(w.name) + (w.badge ? ' 🏆' : '') + '</div>' +
+            '<div class="adm-row-meta">' + esc(w.wins) + ' wins · ' + esc(w.games) + ' games' +
+              (w.badge ? ' · Gets Weekly Cup badge' : '') + '</div></div>' +
+            '<span class="adm-pill ' + (w.rewardKobo > 0 ? 'adm-pill-gold' : 'adm-pill-muted') + '">' +
+              (w.rewardKobo > 0 ? fmtKobo(w.rewardKobo) : 'Badge only') +
+            '</span>' +
+          '</div></div>'
+        ).join('')
+      : '<div class="adm-empty">No players met the minimum of ' + esc(p.minGames) + ' games with a win for ' + esc(p.weekLabel) + '.</div>';
+
+    const exclHtml = (p.excluded && p.excluded.length)
+      ? '<h3>Did not qualify</h3>' + p.excluded.slice(0, 6).map((x) =>
+          '<div class="adm-row-card"><div class="adm-row-top">' +
+            '<div><div class="adm-row-title">' + esc(x.name) + '</div>' +
+            '<div class="adm-row-meta">' + esc(x.wins) + ' W · ' + esc(x.games) + ' G — ' + esc(x.reason) + '</div></div>' +
+          '</div></div>'
+        ).join('')
+      : '';
+
+    const canConfirm = p.isJustEnded && p.winners && p.winners.length > 0 && !s.busy;
+
+    return '<div class="adm-modal-backdrop" style="z-index:982" data-adm-backdrop="cup-award">' +
+      '<div class="adm-sheet" role="dialog" aria-label="Award Weekly Cup">' +
+        '<div class="adm-sheet-head"><h3>Award ' + esc(p.weekLabel) + '</h3>' +
+        '<button type="button" class="adm-btn-sm" data-adm="cup-award-cancel">Cancel</button></div>' +
+        '<p class="adm-note" style="color:var(--text,#f5f2e9)">Review who gets a badge and game credit for <b>' + esc(p.cupName) + '</b> before confirming.</p>' +
+        (p.totalCreditKobo > 0
+          ? '<div class="adm-summary-box"><span class="adm-summary-label">Total game credit</span>' + fmtKobo(p.newCreditKobo) + ' playable credit (cannot be withdrawn).</div>'
+          : '') +
+        winnersHtml +
+        exclHtml +
+        '<div class="adm-row-actions">' +
+          '<button type="button" class="adm-btn-sm" style="flex:1 1 120px" data-adm="cup-award-cancel">Cancel</button>' +
+          '<button type="button" class="adm-btn-sm adm-btn-gold" style="flex:1 1 140px" data-adm="cup-award-go"' + (canConfirm ? '' : ' disabled') + '>' +
+            (s.busy ? 'Awarding…' : 'Confirm &amp; award') +
+          '</button>' +
+        '</div>' +
+      '</div></div>';
+  }
+
+  function renderCupUndoSheet() {
+    const s = ui.cupUndoSheet;
+    if (!s) return '';
+    const p = s.preview;
+    const rowsHtml = (p.items && p.items.length)
+      ? p.items.map((it) => {
+          const parts = [];
+          if (it.willRemoveBadge) parts.push('Badge will be removed');
+          else if (it.badgeKeptForOtherWeek) parts.push('Keeps badge from another week');
+          else if (!it.hasBadgeNow) parts.push('Badge already removed');
+          if (it.awardedKobo > 0) {
+            parts.push('Take back ' + fmtKobo(it.reclaimKobo) + ' unspent');
+            if (it.spentKobo > 0) parts.push(fmtKobo(it.spentKobo) + ' already spent (cannot be taken back)');
+          } else {
+            parts.push('No wallet credit given');
+          }
+          return '<div class="adm-row-card"><div class="adm-row-top">' +
+            '<div><div class="adm-row-title">#' + esc(it.place) + ' ' + esc(it.name) + '</div>' +
+            '<div class="adm-row-meta">' + esc(parts.join(' · ')) + '</div></div>' +
+            (it.reclaimKobo > 0 ? '<span class="adm-pill adm-pill-danger">−' + fmtKobo(it.reclaimKobo) + '</span>' : '<span class="adm-pill adm-pill-muted">₦0</span>') +
+          '</div></div>';
+        }).join('')
+      : '<div class="adm-empty">No player records in this award.</div>';
+
+    return '<div class="adm-modal-backdrop" style="z-index:982" data-adm-backdrop="cup-undo">' +
+      '<div class="adm-sheet" role="dialog" aria-label="Undo Weekly Cup award">' +
+        '<div class="adm-sheet-head"><h3>Undo ' + esc(p.weekLabel) + '</h3>' +
+        '<button type="button" class="adm-btn-sm" data-adm="cup-undo-cancel">Cancel</button></div>' +
+        '<p class="adm-note" style="color:var(--text,#f5f2e9)">This removes the Weekly Cup badges for this week and takes back only unspent game credit.</p>' +
+        (p.totalSpentKobo > 0
+          ? '<div class="adm-warn-box"><b>' + fmtKobo(p.totalSpentKobo) + '</b> was already spent by players and cannot be taken back. <b>' + fmtKobo(p.totalReclaimKobo) + '</b> unspent credit will be taken back.</div>'
+          : '') +
+        rowsHtml +
+        '<div class="adm-field"><label for="adm-cup-undo-reason">Reason (required)</label>' +
+          '<input id="adm-cup-undo-reason" class="adm-input" value="' + esc(s.reason || '') + '" placeholder="Why are you undoing this award?" maxlength="200">' +
+        '</div>' +
+        '<div class="adm-row-actions">' +
+          '<button type="button" class="adm-btn-sm" style="flex:1 1 120px" data-adm="cup-undo-cancel">Cancel</button>' +
+          '<button type="button" class="adm-btn-sm adm-btn-danger" style="flex:1 1 140px" data-adm="cup-undo-go"' + (s.busy ? ' disabled' : '') + '>' +
+            (s.busy ? 'Undoing…' : 'Undo award') +
+          '</button>' +
         '</div>' +
       '</div></div>';
   }
@@ -953,6 +1150,8 @@
     '</div>' +
     renderPlayerSheet() +
     renderRoomSheet() +
+    renderCupAwardSheet() +
+    renderCupUndoSheet() +
     renderConfirmSheet() +
     renderPsConfirmSheet() +
     renderResetSheet() +
@@ -985,6 +1184,17 @@
         searchTimer = setTimeout(() => loadTabData('audit'), 220);
       } else if (t.hasAttribute && t.hasAttribute('data-ps-otp')) {
         ui.psOtp[t.getAttribute('data-ps-otp')] = t.value;
+      } else if (t.id === 'adm-cup-undo-reason' && ui.cupUndoSheet) {
+        ui.cupUndoSheet.reason = t.value;
+      } else if (ui.cupForm && (t.id === 'cup-name' || t.id === 'cup-min-games' || t.id === 'cup-places' || t.id === 'cup-p1' || t.id === 'cup-p2' || t.id === 'cup-p3')) {
+        if (t.id === 'cup-name') ui.cupForm.name = t.value;
+        else if (t.id === 'cup-min-games') ui.cupForm.minGames = Number(t.value) || 1;
+        else if (t.id === 'cup-places') ui.cupForm.placesShown = Number(t.value) || 10;
+        else if (t.id === 'cup-p1') ui.cupForm.p1Naira = Number(t.value) || 0;
+        else if (t.id === 'cup-p2') ui.cupForm.p2Naira = Number(t.value) || 0;
+        else if (t.id === 'cup-p3') ui.cupForm.p3Naira = Number(t.value) || 0;
+        const sumEl = document.getElementById('cup-live-summary-text');
+        if (sumEl) sumEl.textContent = cupSummaryText(ui.cupForm);
       } else if (t.id === 'adm-confirm-reason' && ui.confirm) {
         ui.confirm.reasonValue = t.value;
       } else if (t.id === 'adm-confirm-code' && ui.confirm) {
@@ -1044,6 +1254,17 @@
           await musicPost('/api/admin/music/volume', { volume: Number(t.value) });
           setFlash(true, 'Music volume set to ' + Number(t.value) + '%.');
         } catch (e) { setFlash(false, e.message || 'Volume could not be changed.'); }
+        return;
+      }
+      if (ui.cupForm && (t.id === 'cup-enabled' || t.id === 'cup-window' || t.id === 'cup-qual' || t.id === 'cup-badges' || t.id === 'cup-rw-enabled' || t.id === 'cup-auto-award')) {
+        if (t.id === 'cup-enabled') ui.cupForm.enabled = !!t.checked;
+        else if (t.id === 'cup-window') ui.cupForm.startDay = Number(t.value);
+        else if (t.id === 'cup-qual') ui.cupForm.qualifyingGames = t.value;
+        else if (t.id === 'cup-badges') ui.cupForm.badgePlaces = Number(t.value);
+        else if (t.id === 'cup-rw-enabled') ui.cupForm.rewardsEnabled = !!t.checked;
+        else if (t.id === 'cup-auto-award') ui.cupForm.autoAward = !!t.checked;
+        const sumEl = document.getElementById('cup-live-summary-text');
+        if (sumEl) sumEl.textContent = cupSummaryText(ui.cupForm);
         return;
       }
       if (t.id === 'adm-w-dir') ui.walletForm.direction = t.value;
@@ -1188,6 +1409,9 @@
             window: { startDay: Number(document.getElementById('cup-window').value) },
             placesShown: Number(document.getElementById('cup-places').value),
             qualifyingGames: document.getElementById('cup-qual').value,
+            minGames: Number(document.getElementById('cup-min-games').value),
+            badgePlaces: Number(document.getElementById('cup-badges').value),
+            autoAward: !!document.getElementById('cup-auto-award').checked,
             rewards: {
               enabled: !!document.getElementById('cup-rw-enabled').checked,
               place1Kobo: Math.round(Number(document.getElementById('cup-p1').value || 0)) * 100,
@@ -1200,19 +1424,65 @@
           setFlash(true, 'Weekly Cup settings saved.');
           return;
         }
-        if (act === 'cup-award-ask') {
+        if (act === 'cup-award-preview') {
           const wk = el.getAttribute('data-week');
-          openConfirm({
-            title: 'Award Weekly Cup (' + wk + ')',
-            body: 'Awards the Weekly Cup badge to #1 and credits any enabled Top 1–3 funded wallet rewards. Safe to re-run: already credited places will not be double-credited.',
-            confirmLabel: 'Award now',
-            danger: false,
-            onConfirm: async () => {
-              const out = await req('POST', '/api/admin/cup/award', { weekKey: wk });
-              await loadTabData('cup');
-              setFlash(true, 'Awarded ' + wk + ' to ' + out.winner.name + (out.alreadyAwarded ? ' (re-checked, no double credit).' : '.'));
-            }
-          });
+          const preview = await req('GET', '/api/admin/cup/preview?weekKey=' + encodeURIComponent(wk));
+          ui.cupAwardSheet = { weekKey: wk, preview, busy: false };
+          paint();
+          return;
+        }
+        if (act === 'cup-award-cancel') {
+          ui.cupAwardSheet = null;
+          paint();
+          return;
+        }
+        if (act === 'cup-award-go' && ui.cupAwardSheet) {
+          const wk = ui.cupAwardSheet.weekKey;
+          ui.cupAwardSheet.busy = true;
+          paint();
+          try {
+            const out = await req('POST', '/api/admin/cup/award', { weekKey: wk });
+            ui.cupAwardSheet = null;
+            await loadTabData('cup');
+            setFlash(true, 'Awarded ' + (out.winner.weekLabel || wk) + ' to ' + out.winner.name + '.');
+          } catch (err) {
+            if (ui.cupAwardSheet) ui.cupAwardSheet.busy = false;
+            throw err;
+          }
+          return;
+        }
+        if (act === 'cup-undo-preview') {
+          const wk = el.getAttribute('data-week');
+          const preview = await req('GET', '/api/admin/cup/undo-preview?weekKey=' + encodeURIComponent(wk));
+          ui.cupUndoSheet = { weekKey: wk, preview, reason: '', busy: false };
+          paint();
+          return;
+        }
+        if (act === 'cup-undo-cancel') {
+          ui.cupUndoSheet = null;
+          paint();
+          return;
+        }
+        if (act === 'cup-undo-go' && ui.cupUndoSheet) {
+          const wk = ui.cupUndoSheet.weekKey;
+          const reason = (ui.cupUndoSheet.reason || '').trim();
+          if (reason.length < 2) {
+            setFlash(false, 'Enter a short reason before undoing.');
+            return;
+          }
+          ui.cupUndoSheet.busy = true;
+          paint();
+          try {
+            const out = await req('POST', '/api/admin/cup/undo', { weekKey: wk, reason });
+            ui.cupUndoSheet = null;
+            await loadTabData('cup');
+            const msg = 'Undid ' + (out.weekLabel || wk) + ': removed ' + out.badgesRemoved + ' badge(s) and took back ' + fmtKobo(out.totalReclaimedKobo) +
+              (out.totalUnrecoverableKobo > 0 ? ' (' + fmtKobo(out.totalUnrecoverableKobo) + ' already spent).' : '.');
+            setFlash(true, msg);
+          } catch (err) {
+            if (ui.cupUndoSheet) ui.cupUndoSheet.busy = false;
+            throw err;
+          }
           return;
         }
         if (act === 'cup-revoke-ask') {

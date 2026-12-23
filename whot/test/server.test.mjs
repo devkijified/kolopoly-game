@@ -2159,7 +2159,7 @@ test('research gaps: optional Call Last card over WS (call_last_card and catch_l
   c2.close();
 });
 
-test('research gaps: Free Weekly Cup (free only, top 10, badge awarded for past week) & withdrawal statuses', async () => {
+test('research gaps: Weekly Cup (free only, top 10, never auto-awards old past weeks) & withdrawal statuses', async () => {
   const champ = await signIn('Cup Champ');
   await api('POST', '/api/test/payment', {
     action: 'profile-set',
@@ -2169,9 +2169,9 @@ test('research gaps: Free Weekly Cup (free only, top 10, badge awarded for past 
   assert.equal(week.status, 200);
   assert.equal(week.data.freeOnly, true);
   assert.ok(week.data.players.length <= 10, 'top 10 cap');
-  assert.ok(week.data.lastWinner, 'past week winner finalized');
+  assert.equal(week.data.lastWinner, null, 'old past week must NOT be auto-awarded');
   const prof = await api('GET', '/api/profile', null, champ.token);
-  assert.ok(prof.data.profile.badges.some((b) => b.id === 'weekly-cup'), 'winner earned weekly-cup badge');
+  assert.equal(prof.data.profile.badges.some((b) => b.id === 'weekly-cup'), false, 'old past week must NOT auto-award badge');
 });
 
 /* ---- Push-to-talk voice chat (auth, TURN credentials, anti-collusion, signaling) ---- */
