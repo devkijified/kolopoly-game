@@ -21,6 +21,7 @@ const bot = require('./bot');
 const { createMusicStore } = require('../music-store');
 const voice = require('./voice');
 const { buildMobileconfigXml, readSignedProfile } = require('./mobileconfig');
+const { createAdminOps } = require('./admin-ops');
 
 const PUBLIC = path.join(__dirname, 'public');
 function computeSwVersion() {
@@ -368,6 +369,31 @@ const sockets = new Map(); // code -> Set of {ws, playerId}
 const pendingNames = new Map();
 const presence = new Map(); // playerId -> Set of rec {ws, presenceId, presenceName}
 const challenges = new Map(); // id -> {id, fromId, fromName, toId, expiresAt}
+const adminOps = createAdminOps({
+  DATA_DIR, HOUSE, FREE_IDLE_MS, payMode,
+  rooms, sockets, presence,
+  namesStore, detailsStore, leaderboardStore, streaksStore, balancesStore, payouts,
+  balanceAccount, balanceOf, fundedOf, adjustFunded, ledgerMove, withBalanceLock,
+  bankDetailsFor, referralStats, displayName, naira,
+  lagosDay, dayNumber, awardBadge,
+  voidStakedRoom: (...a) => voidStakedRoom(...a),
+  queueRefund: (...a) => queueRefund(...a),
+  releaseBalanceStake: (...a) => releaseBalanceStake(...a),
+  closeIdleFreeRoom: (...a) => closeIdleFreeRoom(...a),
+  roomLastActivityAt: (...a) => roomLastActivityAt(...a),
+  persistRooms: (...a) => persistRooms(...a),
+  broadcast: (...a) => broadcast(...a),
+  auditRoom: (...a) => audit(...a),
+  announceRoom: (...a) => announce(...a),
+  adminToken: (...a) => adminToken(...a),
+  adminOk: (...a) => adminOk(...a),
+  clientIp: (...a) => clientIp(...a),
+  allow: (...a) => allow(...a),
+  readJson: (...a) => readJson(...a),
+  json: (...a) => json(...a),
+  moneyView: (...a) => moneyView(...a),
+  playerById: (...a) => playerById(...a)
+});
 function presenceList() {
   const out = [];
   for (const [id, set] of presence) {
@@ -816,9 +842,14 @@ function recordProfileFinish(room) {
   if (room.profileRecorded) return;
   room.profileRecorded = true;
   const today = lagosDay();
-  const weekKey = lagosWeekKey();
+  const cupCfg = adminOps.getSettings().weeklyCup;
+  const weekKey = adminOps.cupWeekKey();
   finalizeWeeklyCup(weekKey);
-  const isFreeGame = !(room.stakeNaira > 0);
+  const qualifiesForCup = cupCfg.enabled && (
+    cupCfg.qualifyingGames === 'all' ? true
+      : cupCfg.qualifyingGames === 'staked' ? (room.stakeNaira > 0)
+      : !(room.stakeNaira > 0)
+  );
   const ch = challengeForDay(today);
   for (const player of room.players) {
     if (player.isBot || String(player.id).startsWith('g_')) continue;
@@ -840,13 +871,21 @@ function recordProfileFinish(room) {
       if (p.dayStreak > 0 && p.dayStreak % 7 === 0) p.shield = true;
     }
     p.games += 1;
-    if (isFreeGame) {
+    if (qualifiesForCup) {
       if (!p.weekly || p.weekly.weekKey !== weekKey) p.weekly = { weekKey, wins: 0, games: 0 };
       p.weekly.games += 1;
+      if (!p.weeklyHistory || typeof p.weeklyHistory !== 'object') p.weeklyHistory = {};
+      if (!p.weeklyHistory[weekKey]) p.weeklyHistory[weekKey] = { wins: 0, games: 0, updatedAt: Date.now() };
+      p.weeklyHistory[weekKey].games += 1;
+      p.weeklyHistory[weekKey].updatedAt = Date.now();
     }
     if (won) {
       p.wins += 1;
-      if (isFreeGame) p.weekly.wins += 1;
+      if (qualifiesForCup) {
+        p.weekly.wins += 1;
+        p.weeklyHistory[weekKey].wins += 1;
+        p.weeklyHistory[weekKey].updatedAt = Date.now();
+      }
       p.winStreak += 1;
       p.bestWinStreak = Math.max(p.bestWinStreak, p.winStreak);
       awardBadge(p, 'first-win');
@@ -1859,6 +1898,8 @@ async function initializePayment(room, who, useBalance) {
 
 // ---- room lifecycle ----------------------------------------------------
 function createRoom(who, body) {
+  const ban = adminOps.isBanned(who.id);
+  if (ban) return { status: 403, body: { ok: false, error: 'banned', message: 'Your account is suspended and cannot create tables.' } };
   const stakeNaira = Math.round(Number(body.stakeNaira) || 0);
   if (stakeNaira !== 0 && (stakeNaira < MIN_STAKE_NAIRA || stakeNaira > MAX_STAKE_NAIRA)) {
     return { status: 400, body: { ok: false, error: 'stake', message: 'Stake must be free, or between ₦100 and ₦50,000.' } };
@@ -1906,6 +1947,8 @@ function createRoom(who, body) {
   }, room };
 }
 function joinRoom(room, who) {
+  const ban = adminOps.isBanned(who.id);
+  if (ban) return { status: 403, body: { ok: false, error: 'banned', message: 'Your account is suspended and cannot join tables.' } };
   if (!who.name) return { status: 400, body: { ok: false, error: 'name', message: 'Enter a display name (2 to 40 characters).' } };
   const seated = playerById(room, who.id);
   if (seated) {
@@ -2261,7 +2304,14 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (pathname === '/api/config' && req.method === 'GET') {
-    json(res, 200, { ok: true, housePercent: HOUSE, payMode, paymentsReady: payMode !== 'off', payoutMode: process.env.KP_PAYOUT_MODE === 'auto' ? 'auto' : 'manual' });
+    const s = adminOps.getSettings();
+    json(res, 200, {
+      ok: true, housePercent: HOUSE, payMode, paymentsReady: payMode !== 'off',
+      payoutMode: process.env.KP_PAYOUT_MODE === 'auto' ? 'auto' : 'manual',
+      quickMatch: s.quickMatch,
+      teases: s.teases,
+      weeklyCup: adminOps.publicCupMeta()
+    });
     return;
   }
   if (pathname === '/api/me' && req.method === 'GET') {
@@ -2427,8 +2477,13 @@ const server = http.createServer((req, res) => {
       try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body', message: 'That request was not valid.' }); return; }
       const who = identity(req, body);
       if (!who) { json(res, 401, { ok: false, error: 'auth', message: 'Enter your name, or sign in with your email.' }); return; }
+      if (adminOps.isBanned(who.id)) {
+        json(res, 403, { ok: false, error: 'banned', message: 'Your account is suspended and cannot join tables.' });
+        return;
+      }
+      const qmCfg = adminOps.getSettings().quickMatch;
       const stakeNaira = Math.round(Number(body.stakeNaira) || 0);
-      const ALLOWED_QM_STAKES = [0, 100, 200, 500, 1000, 2000, 5000];
+      const ALLOWED_QM_STAKES = qmCfg.stakes;
       if (!ALLOWED_QM_STAKES.includes(stakeNaira)) {
         json(res, 400, { ok: false, error: 'stake', message: 'Pick Free or one of the allowed stakes.' });
         return;
@@ -2437,7 +2492,8 @@ const server = http.createServer((req, res) => {
         json(res, 401, { ok: false, error: 'auth', message: 'Sign in with your email to quick match for stakes.' });
         return;
       }
-      const maxPlayers = Number(body.maxPlayers) === 4 ? 4 : 2;
+      const reqCount = Number(body.maxPlayers) || qmCfg.playerCounts[0] || 2;
+      const maxPlayers = qmCfg.playerCounts.includes(reqCount) ? reqCount : (qmCfg.playerCounts[0] || 2);
       const out = await withBalanceLock(() => {
         const existingMine = [...rooms.values()].find((r) =>
           r.status === 'lobby' && !r.isPrivate && r.stakeNaira === stakeNaira &&
@@ -2561,28 +2617,18 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === '/api/leaderboard' && req.method === 'GET') {
     if (url.searchParams.get('tab') === 'week') {
-      const weekKey = lagosWeekKey();
+      const cupMeta = adminOps.publicCupMeta();
+      const weekKey = adminOps.cupWeekKey();
       const lastWinner = finalizeWeeklyCup(weekKey);
-      const weekly = Object.values(streaksStore.doc.accounts || {})
-        .filter((p) => p && p.accountId && !String(p.accountId).startsWith('g_') && p.weekly && p.weekly.weekKey === weekKey && p.weekly.games > 0)
-        .sort((a, b) => (b.weekly.wins - a.weekly.wins) || (a.weekly.games - b.weekly.games) || ((a.updatedAt || 0) - (b.updatedAt || 0)))
-        .slice(0, 10)
-        .map((p) => ({
-          id: p.accountId,
-          name: p.name || (namesStore.doc.names && namesStore.doc.names[p.accountId]) || 'Player',
-          games: p.weekly.games,
-          wins: p.weekly.wins,
-          streak: p.winStreak,
-          bestStreak: p.bestWinStreak,
-          wonKobo: 0,
-          hasCupBadge: Array.isArray(p.badges) && p.badges.some((b) => b.id === 'weekly-cup')
-        }));
+      const weekly = cupMeta.enabled ? adminOps.cupStandingsForWeek(weekKey, cupMeta.placesShown) : [];
       json(res, 200, {
         ok: true,
         tab: 'week',
         weekKey,
-        freeOnly: true,
-        prizeNote: 'Free games only. Top 10 by wins (Mon–Sun WAT). No cash prizes — winner gets the Weekly Cup badge.',
+        enabled: cupMeta.enabled,
+        freeOnly: cupMeta.qualifyingGames === 'free',
+        prizeNote: cupMeta.prizeNote,
+        cup: cupMeta,
         lastWinner,
         players: weekly
       });
@@ -3077,6 +3123,7 @@ const server = http.createServer((req, res) => {
     guard(async () => {
       const acct = accountOf(req);
       if (!acct) { json(res, 401, { ok: false, error: 'auth', message: 'Sign in first.' }); return; }
+      if (adminOps.isBanned(acct.accountId)) { json(res, 403, { ok: false, error: 'banned', message: 'Your account is suspended and cannot withdraw.' }); return; }
       let body;
       try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body', message: 'That request was not valid.' }); return; }
       const out = await withBalanceLock(() => {
@@ -3264,6 +3311,7 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
+  if (adminOps.handleRequest(req, res, pathname, url, guard)) return;
   if (pathname === '/api/admin/queue' && req.method === 'GET') {
     if (!adminToken()) { json(res, 503, { ok: false, error: 'locked', message: 'Admin is locked until KP_ADMIN_TOKEN is set.' }); return; }
     if (!adminOk(req)) { json(res, 401, { ok: false, error: 'auth', message: 'Open the desk first.' }); return; }
@@ -3645,7 +3693,7 @@ const server = http.createServer((req, res) => {
     }
     return;
   }
-  if (pathname === '/style.css' || pathname === '/app.js' || pathname === '/gaps.css' || pathname === '/gaps.js' || pathname === '/voice.js' || pathname === '/voice.css' || pathname === '/install-guide.css' || pathname === '/install-guide.js') {
+  if (pathname === '/style.css' || pathname === '/app.js' || pathname === '/gaps.css' || pathname === '/gaps.js' || pathname === '/voice.js' || pathname === '/voice.css' || pathname === '/install-guide.css' || pathname === '/install-guide.js' || pathname === '/admin.css' || pathname === '/admin.js') {
     sendFile(res, path.join(PUBLIC, pathname.slice(1)), 'no-cache');
     return;
   }
@@ -3856,10 +3904,13 @@ wss.on('connection', (ws) => {
     }
     switch (msg.type) {
       case 'tease': {
-        const PRESETS = ['The Market is about to humble you 😂','Pick two, no hard feelings','Are your cards scared of mine?','Last card! Catch me if you can','It is over for you, just watch','Is that really how you want to lose?','Hold on, let me finish this','General Market has arrived','Check up! No way out','Are you playing or just praying?','That move just sealed your fate','Your turn, clock is ticking','Bringing the heat now 🌶️','Your luck just ran out','Whot! Calling the next shape','Suspension for you, take a breather','Pick three and enjoy the view','I run this table 👑','You have not seen anything yet','Good game, better luck next round'];
-        const EMOJIS = ['😂', '🔥', '👀', '😤', '👏'];
+        const tCfg = adminOps.getSettings().teases;
+        const EMOJIS = Array.isArray(tCfg.emojis) && tCfg.emojis.length ? tCfg.emojis : ['😂', '🔥', '👀', '😤', '👏'];
+        const PRESETS = Array.isArray(tCfg.presets) ? tCfg.presets : [];
         const emoji = msg.e != null && Number.isInteger(msg.e) && msg.e >= 0 && msg.e < EMOJIS.length;
-        const text = emoji ? EMOJIS[msg.e] : (Number.isInteger(msg.i) && msg.i >= 0 ? PRESETS[msg.i] : '');
+        const text = emoji ? EMOJIS[msg.e]
+          : (msg.emoji && EMOJIS.includes(String(msg.emoji))) ? String(msg.emoji)
+          : (Number.isInteger(msg.i) && msg.i >= 0 && msg.i < PRESETS.length ? PRESETS[msg.i] : '');
         if (!text) break;
         if (!allow('tease:' + playerId, 6, 30000)) break;
         const who = playerById(room, playerId);

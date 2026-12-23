@@ -705,8 +705,8 @@ function showInBanner(name) {
   app.prepend(el);
   setTimeout(() => el.remove(), 4000);
 }
-const TEASE_PRESETS = ['The Market is about to humble you 😂','Pick two, no hard feelings','Are your cards scared of mine?','Last card! Catch me if you can','It is over for you, just watch','Is that really how you want to lose?','Hold on, let me finish this','General Market has arrived','Check up! No way out','Are you playing or just praying?','That move just sealed your fate','Your turn, clock is ticking','Bringing the heat now 🌶️','Your luck just ran out','Whot! Calling the next shape','Suspension for you, take a breather','Pick three and enjoy the view','I run this table 👑','You have not seen anything yet','Good game, better luck next round'];
-const TEASE_EMOJIS = ['😂','🔥','👀','😤','👏'];
+let TEASE_PRESETS = ['The Market is about to humble you 😂','Pick two, no hard feelings','Are your cards scared of mine?','Last card! Catch me if you can','It is over for you, just watch','Is that really how you want to lose?','Hold on, let me finish this','General Market has arrived','Check up! No way out','Are you playing or just praying?','That move just sealed your fate','Your turn, clock is ticking','Bringing the heat now 🌶️','Your luck just ran out','Whot! Calling the next shape','Suspension for you, take a breather','Pick three and enjoy the view','I run this table 👑','You have not seen anything yet','Good game, better luck next round'];
+let TEASE_EMOJIS = ['😂','🔥','👀','😤','👏'];
 let teaseOpen = false;
 function teaseMuted() { return store.get('whot_tease_mute') === '1'; }
 function teaseAnchor(fromId, from) {
@@ -1471,7 +1471,7 @@ async function loadLeaderboard() {
     try {
       const weekly = await api('/api/leaderboard?tab=week');
       state.weeklyLeaderboard = weekly.players || [];
-      state.weeklyCupMeta = { weekKey: weekly.weekKey, lastWinner: weekly.lastWinner || null, prizeNote: weekly.prizeNote || '' };
+      state.weeklyCupMeta = { weekKey: weekly.weekKey, lastWinner: weekly.lastWinner || null, prizeNote: weekly.prizeNote || '', cup: weekly.cup || null };
     } catch (e) { state.weeklyLeaderboard = []; }
     state.weeklyLoaded = true;
   } catch (e) {
@@ -2386,6 +2386,7 @@ async function musicAdminCall(path, body) {
   return data;
 }
 function renderAdmin() {
+  if (window.WhotAdmin && typeof window.WhotAdmin.render === 'function') { window.WhotAdmin.render({ state }); return; }
   let body = '';
   if (!state.adminData) {
     body = '<div class="panel"><div id="totp-ui"></div></div>';
@@ -4600,6 +4601,9 @@ async function init() {
 
   try {
     const cfg = await api('/api/config');
+    // Admin-managed tease lines and emoji reactions (Admin desk > Settings).
+    if (cfg.teases && Array.isArray(cfg.teases.presets) && cfg.teases.presets.length) TEASE_PRESETS = cfg.teases.presets.slice();
+    if (cfg.teases && Array.isArray(cfg.teases.emojis) && cfg.teases.emojis.length) TEASE_EMOJIS = cfg.teases.emojis.slice();
     state.config = {
       housePercent: cfg.housePercent == null ? 10 : cfg.housePercent,
       payMode: cfg.payMode || 'off',

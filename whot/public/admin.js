@@ -1,0 +1,1180 @@
+/* Upgraded Whot Admin Desk UI — self-contained mobile-friendly module */
+(function () {
+  'use strict';
+
+  const TABS = [
+    { id: 'dashboard', label: 'Dashboard' },
+    { id: 'cup', label: 'Weekly Cup' },
+    { id: 'players', label: 'Players' },
+    { id: 'withdrawals', label: 'Withdrawals' },
+    { id: 'tables', label: 'Tables' },
+    { id: 'gifts', label: 'Gifts' },
+    { id: 'settings', label: 'Settings' },
+    { id: 'audit', label: 'Audit' }
+  ];
+
+  const DAYS = [
+    { v: 1, label: 'Mon–Sun WAT' },
+    { v: 0, label: 'Sun–Sat WAT' },
+    { v: 5, label: 'Fri–Thu WAT' },
+    { v: 6, label: 'Sat–Fri WAT' }
+  ];
+
+  const ui = {
+    unlocked: false,
+    checking: false,
+    totpStatus: null, // null | { enrolled, ... }
+    tab: 'dashboard',
+    busy: false,
+    flash: null, // { ok: boolean, text: string }
+    dashboard: null,
+    cup: null,
+    cupForm: null,
+    players: [],
+    playerQ: '',
+    playerFilter: 'all',
+    selectedPlayer: null,
+    walletForm: { direction: 'credit', bucket: 'funded', amountNaira: '', reason: '' },
+    withdrawals: [],
+    wdFilter: 'all',
+    legacyQueue: null,
+    rooms: [],
+    roomFilter: 'all',
+    selectedRoom: null,
+    gifts: [],
+    giftQ: '',
+    giftFilter: 'all',
+    qmForm: null,
+    teaseForm: null,
+    music: null,
+    audit: [],
+    auditQ: '',
+    confirm: null, // { title, body, requireReason, confirmLabel, danger, onConfirm }
+    bound: false
+  };
+
+  let appCtx = null;
+
+  function esc(v) {
+    return String(v == null ? '' : v)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function fmtKobo(kobo) {
+    const n = Math.round(Number(kobo) || 0);
+    const sign = n < 0 ? '-' : '';
+    const whole = Math.floor(Math.abs(n) / 100);
+    return sign + '₦' + String(whole).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+
+  function fmtNaira(naira) {
+    const n = Math.round(Number(naira) || 0);
+    return '₦' + String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+
+  function fmtWat(ts) {
+    if (!ts) return '—';
+    try {
+      return new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Africa/Lagos',
+        month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false
+      }).format(new Date(ts)) + ' WAT';
+    } catch (e) {
+      return new Date(ts).toISOString();
+    }
+  }
+
+  async function req(method, url, body) {
+    const opts = { method, credentials: 'same-origin', headers: {} };
+    if (body !== undefined) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    const res = await fetch(url, opts);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(data.message || data.error || ('Request failed (' + res.status + ')'));
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
+    return data;
+  }
+
+  function setFlash(ok, text) {
+    ui.flash = { ok, text };
+    paint();
+  }
+
+  async function loadTabData(tab) {
+    const t = tab || ui.tab;
+    try {
+      if (t === 'dashboard') {
+        const [dash, mus] = await Promise.all([
+          req('GET', '/api/admin/dashboard'),
+          req('GET', '/api/admin/music').catch(() => null)
+        ]);
+        ui.dashboard = dash;
+        ui.music = mus;
+      } else if (t === 'cup') {
+        ui.cup = await req('GET', '/api/admin/cup');
+        const s = ui.cup.settings;
+        ui.cupForm = {
+          enabled: !!s.enabled,
+          name: s.name || 'Free Weekly Cup',
+          startDay: s.window ? s.window.startDay : 1,
+          placesShown: s.placesShown || 10,
+          qualifyingGames: s.qualifyingGames || 'free',
+          rewardsEnabled: !!(s.rewards && s.rewards.enabled),
+          p1Naira: Math.floor(((s.rewards && s.rewards.place1Kobo) || 0) / 100),
+          p2Naira: Math.floor(((s.rewards && s.rewards.place2Kobo) || 0) / 100),
+          p3Naira: Math.floor(((s.rewards && s.rewards.place3Kobo) || 0) / 100)
+        };
+      } else if (t === 'players') {
+        const qs = new URLSearchParams();
+        if (ui.playerQ) qs.set('q', ui.playerQ);
+        if (ui.playerFilter !== 'all') qs.set('filter', ui.playerFilter);
+        const data = await req('GET', '/api/admin/players?' + qs.toString());
+        ui.players = data.players || [];
+      } else if (t === 'withdrawals') {
+        const qs = ui.wdFilter !== 'all' ? ('?status=' + encodeURIComponent(ui.wdFilter)) : '';
+        const [wds, q] = await Promise.all([
+          req('GET', '/api/admin/withdrawals' + qs),
+          req('GET', '/api/admin/queue').catch(() => null)
+        ]);
+        ui.withdrawals = wds.withdrawals || [];
+        ui.legacyQueue = q;
+      } else if (t === 'tables') {
+        const qs = ui.roomFilter !== 'all' ? ('?status=' + encodeURIComponent(ui.roomFilter)) : '';
+        const data = await req('GET', '/api/admin/rooms' + qs);
+        ui.rooms = data.rooms || [];
+      } else if (t === 'gifts') {
+        const qs = new URLSearchParams();
+        if (ui.giftQ) qs.set('q', ui.giftQ);
+        if (ui.giftFilter !== 'all') qs.set('status', ui.giftFilter);
+        const data = await req('GET', '/api/admin/gifts?' + qs.toString());
+        ui.gifts = data.gifts || [];
+      } else if (t === 'settings') {
+        const [qm, ts, mus] = await Promise.all([
+          req('GET', '/api/admin/settings/quick-match'),
+          req('GET', '/api/admin/settings/teases'),
+          req('GET', '/api/admin/music').catch(() => null)
+        ]);
+        ui.qmForm = {
+          stakes: (qm.quickMatch.stakes || []).slice(),
+          playerCounts: (qm.quickMatch.playerCounts || []).slice(),
+          housePercent: qm.housePercent,
+          newStake: ''
+        };
+        ui.teaseForm = {
+          presets: (ts.teases.presets || []).slice(),
+          emojis: (ts.teases.emojis || []).slice(),
+          newPreset: '',
+          newEmoji: ''
+        };
+        ui.music = mus;
+      } else if (t === 'audit') {
+        const qs = new URLSearchParams({ limit: '100' });
+        if (ui.auditQ) qs.set('q', ui.auditQ);
+        const data = await req('GET', '/api/admin/audit?' + qs.toString());
+        ui.audit = data.entries || [];
+      }
+      ui.unlocked = true;
+    } catch (e) {
+      if (e && (e.status === 401 || e.status === 503)) {
+        ui.unlocked = false;
+        await checkTotpStatus();
+      } else {
+        setFlash(false, e.message || 'Could not load admin data.');
+      }
+    }
+    paint();
+  }
+
+  async function checkTotpStatus() {
+    try {
+      ui.totpStatus = await req('GET', '/api/admin/totp/status');
+    } catch (e) {
+      ui.totpStatus = { enrolled: false };
+    }
+  }
+
+  async function openPlayerDetail(id) {
+    try {
+      const data = await req('GET', '/api/admin/players/' + encodeURIComponent(id));
+      ui.selectedPlayer = data.player;
+      ui.walletForm = { direction: 'credit', bucket: 'funded', amountNaira: '', reason: '' };
+      paint();
+    } catch (e) {
+      setFlash(false, e.message);
+    }
+  }
+
+  async function openRoomDetail(code) {
+    try {
+      const data = await req('GET', '/api/admin/rooms/' + encodeURIComponent(code));
+      ui.selectedRoom = data.room;
+      paint();
+    } catch (e) {
+      setFlash(false, e.message);
+    }
+  }
+
+  function openConfirm(cfg) {
+    ui.confirm = Object.assign({ reasonValue: '' }, cfg);
+    paint();
+  }
+
+  /* ---------------- Renderers ---------------- */
+
+  function renderUnlock() {
+    const enrolled = ui.totpStatus && ui.totpStatus.enrolled;
+    return '<div class="adm-wrap">' +
+      '<div class="adm-header"><h1 class="adm-title">Whot Desk</h1>' +
+      '<a class="adm-btn-sm" href="/" data-action="go-home">Back to Whot</a></div>' +
+      (ui.flash ? '<div class="adm-banner ' + (ui.flash.ok ? 'adm-banner-ok' : 'adm-banner-err') + '">' + esc(ui.flash.text) + '</div>' : '') +
+      '<div class="adm-card">' +
+        '<h2>Unlock Admin Desk</h2>' +
+        (enrolled
+          ? '<p class="adm-note">Enter the 6-digit code from your Authenticator app.</p>' +
+            '<div class="adm-field"><label for="adm-totp-code">Authenticator code</label>' +
+            '<input id="adm-totp-code" class="adm-input" inputmode="numeric" autocomplete="one-time-code" placeholder="123456"></div>' +
+            '<button type="button" class="adm-btn-sm adm-btn-gold" style="width:100%" data-adm="totp-verify">Unlock with Authenticator</button>'
+          : '<p class="adm-note">Enter your Whot admin key to open the desk.</p>' +
+            '<div class="adm-field"><label for="adm-key-input">Admin key</label>' +
+            '<input id="adm-key-input" type="password" class="adm-input" placeholder="KP_ADMIN_TOKEN"></div>' +
+            '<button type="button" class="adm-btn-sm adm-btn-gold" style="width:100%" data-adm="unlock-key">Open Desk</button>') +
+      '</div></div>';
+  }
+
+  function renderDashboard() {
+    const d = ui.dashboard;
+    if (!d) return '<div class="adm-card"><div class="adm-empty">Loading dashboard…</div></div>';
+    return '<div class="adm-kpi-grid">' +
+      '<div class="adm-kpi"><span class="adm-kpi-label">Live games</span><span class="adm-kpi-val">' + esc(d.liveGames) + '</span></div>' +
+      '<div class="adm-kpi"><span class="adm-kpi-label">Open lobbies</span><span class="adm-kpi-val">' + esc(d.lobbies) + '</span></div>' +
+      '<div class="adm-kpi"><span class="adm-kpi-label">Players online</span><span class="adm-kpi-val">' + esc(d.playersOnline) + '</span></div>' +
+      '<div class="adm-kpi"><span class="adm-kpi-label">Today stakes</span><span class="adm-kpi-val">' + fmtKobo(d.todayStakesKobo) + '</span></div>' +
+      '<div class="adm-kpi"><span class="adm-kpi-label">Today house fees</span><span class="adm-kpi-val">' + fmtKobo(d.todayHouseFeesKobo) + '</span></div>' +
+      '<div class="adm-kpi"><span class="adm-kpi-label">Pending withdrawals</span><span class="adm-kpi-val">' + esc(d.pendingWithdrawalsCount) + '</span><span class="adm-kpi-sub">' + fmtKobo(d.pendingWithdrawalsKobo) + '</span></div>' +
+    '</div>' +
+    '<div class="adm-card">' +
+      '<h2>Desk Overview <span class="adm-pill adm-pill-gold">House fee ' + esc(d.housePercent) + '% (read-only)</span></h2>' +
+      '<p class="adm-note">Payments: <b>' + esc(d.payMode) + '</b> · Payouts: <b>' + esc(d.payoutMode) + '</b> · Players: <b>' + esc(d.totalPlayers) + '</b> · Banned: <b>' + esc(d.bannedCount) + '</b></p>' +
+      (d.cup
+        ? '<p class="adm-note">Weekly Cup: <b>' + esc(d.cup.name) + '</b> (' + (d.cup.enabled ? 'On' : 'Paused') + ', week ' + esc(d.cup.weekKey) + ')' +
+          (d.cup.leader ? ' · Leader: <b>' + esc(d.cup.leader.name) + '</b> (' + esc(d.cup.leader.wins) + ' wins)' : '') + '</p>'
+        : '') +
+      '<div class="adm-row-actions">' +
+        '<button type="button" class="adm-btn-sm" data-adm="close-stale-free">Close stale free tables (' + esc(d.staleFreeTables) + ')</button>' +
+        '<button type="button" class="adm-btn-sm adm-btn-gold" data-adm="tab" data-tab="cup">Weekly Cup settings</button>' +
+        '<button type="button" class="adm-btn-sm" data-adm="tab" data-tab="withdrawals">Review withdrawals</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function renderCup() {
+    const c = ui.cup;
+    const f = ui.cupForm;
+    if (!c || !f) return '<div class="adm-card"><div class="adm-empty">Loading Weekly Cup…</div></div>';
+    const dayOpts = DAYS.map((d) => '<option value="' + d.v + '"' + (Number(f.startDay) === d.v ? ' selected' : '') + '>' + esc(d.label) + '</option>').join('');
+    const qualOpts = [
+      { v: 'free', label: 'Free games only (default)' },
+      { v: 'staked', label: 'Staked games only' },
+      { v: 'all', label: 'All games (free + staked)' }
+    ].map((o) => '<option value="' + o.v + '"' + (f.qualifyingGames === o.v ? ' selected' : '') + '>' + esc(o.label) + '</option>').join('');
+
+    const standRows = (c.currentStandings || []).length
+      ? c.currentStandings.map((r) =>
+          '<div class="adm-row-card"><div class="adm-row-top"><span class="adm-row-title">#' + esc(r.rank) + ' ' + esc(r.name) + (r.hasCupBadge ? ' 🏆' : '') + '</span>' +
+          '<span class="adm-pill adm-pill-gold">' + esc(r.wins) + ' W · ' + esc(r.games) + ' G</span></div></div>'
+        ).join('')
+      : '<div class="adm-empty">No qualifying games this week yet.</div>';
+
+    const prevRows = (c.prevStandings || []).length
+      ? c.prevStandings.slice(0, 5).map((r) =>
+          '<div class="adm-row-card"><div class="adm-row-top"><span class="adm-row-title">#' + esc(r.rank) + ' ' + esc(r.name) + '</span>' +
+          '<span class="adm-pill adm-pill-muted">' + esc(r.wins) + ' W · ' + esc(r.games) + ' G</span></div></div>'
+        ).join('')
+      : '<div class="adm-empty">No qualifying games recorded for ' + esc(c.prevWeekKey) + '.</div>';
+
+    const holderRows = (c.badgeHolders || []).length
+      ? c.badgeHolders.map((h) =>
+          '<div class="adm-row-card"><div class="adm-row-top">' +
+            '<div><div class="adm-row-title">🏆 ' + esc(h.name) + '</div><div class="adm-row-meta">' + esc(h.accountId) + ' · Earned ' + esc(fmtWat(h.badgeAt)) + '</div></div>' +
+            '<button type="button" class="adm-btn-sm adm-btn-danger" data-adm="cup-revoke-ask" data-id="' + esc(h.accountId) + '" data-name="' + esc(h.name) + '">Revoke</button>' +
+          '</div></div>'
+        ).join('')
+      : '<div class="adm-empty">No players currently hold the Weekly Cup badge.</div>';
+
+    const histRows = (c.history || []).length
+      ? c.history.slice(0, 8).map((w) =>
+          '<div class="adm-row-card"><div class="adm-row-top">' +
+            '<div><div class="adm-row-title">' + esc(w.weekKey) + ' — ' + esc(w.name) + '</div>' +
+            '<div class="adm-row-meta">' + esc(w.wins) + ' wins · Awarded ' + esc(fmtWat(w.awardedAt)) + '</div></div>' +
+            '<span class="adm-pill adm-pill-ok">Awarded</span></div></div>'
+        ).join('')
+      : '<div class="adm-empty">No past cup awards yet.</div>';
+
+    return '<div class="adm-card">' +
+      '<h2>Weekly Cup Settings</h2>' +
+      '<label class="adm-toggle"><span>Weekly Cup enabled</span><input type="checkbox" id="cup-enabled"' + (f.enabled ? ' checked' : '') + '></label>' +
+      '<div class="adm-field"><label for="cup-name">Cup name</label><input id="cup-name" class="adm-input" value="' + esc(f.name) + '" maxlength="60"></div>' +
+      '<div class="adm-grid-2">' +
+        '<div class="adm-field"><label for="cup-window">Week window</label><select id="cup-window" class="adm-select">' + dayOpts + '</select></div>' +
+        '<div class="adm-field"><label for="cup-places">Places shown</label><input id="cup-places" type="number" min="3" max="50" class="adm-input" value="' + esc(f.placesShown) + '"></div>' +
+      '</div>' +
+      '<div class="adm-field"><label for="cup-qual">Qualifying games</label><select id="cup-qual" class="adm-select">' + qualOpts + '</select></div>' +
+      '<label class="adm-toggle"><span>Funded wallet rewards (Top 1–3)</span><input type="checkbox" id="cup-rw-enabled"' + (f.rewardsEnabled ? ' checked' : '') + '></label>' +
+      '<div class="adm-grid-3">' +
+        '<div class="adm-field"><label for="cup-p1">1st (₦)</label><input id="cup-p1" type="number" min="0" max="100000" class="adm-input" value="' + esc(f.p1Naira) + '"></div>' +
+        '<div class="adm-field"><label for="cup-p2">2nd (₦)</label><input id="cup-p2" type="number" min="0" max="100000" class="adm-input" value="' + esc(f.p2Naira) + '"></div>' +
+        '<div class="adm-field"><label for="cup-p3">3rd (₦)</label><input id="cup-p3" type="number" min="0" max="100000" class="adm-input" value="' + esc(f.p3Naira) + '"></div>' +
+      '</div>' +
+      '<p class="adm-note">Rewards are credited as <b>funded wallet credit</b> (playable at staked tables, NOT withdrawable). Public banner preview: ' + esc(c.prizeNote) + '</p>' +
+      '<button type="button" class="adm-btn-sm adm-btn-gold" style="width:100%" data-adm="cup-save">Save Weekly Cup settings</button>' +
+    '</div>' +
+    '<div class="adm-card">' +
+      '<h2>Current Week Standings <span class="adm-pill adm-pill-muted">' + esc(c.currentWeekKey) + '</span></h2>' +
+      standRows +
+    '</div>' +
+    '<div class="adm-card">' +
+      '<h2>Last Week (' + esc(c.prevWeekKey) + ')</h2>' +
+      prevRows +
+      '<div class="adm-row-actions">' +
+        '<button type="button" class="adm-btn-sm adm-btn-gold" data-adm="cup-award-ask" data-week="' + esc(c.prevWeekKey) + '">Award / Re-award ' + esc(c.prevWeekKey) + '</button>' +
+        '<button type="button" class="adm-btn-sm" data-adm="cup-award-ask" data-week="' + esc(c.currentWeekKey) + '">Award current week (' + esc(c.currentWeekKey) + ')</button>' +
+      '</div>' +
+      '<p class="adm-note">Idempotent per week: re-awarding never double-credits funded wallet rewards.</p>' +
+    '</div>' +
+    '<div class="adm-card"><h2>Weekly Cup Badge Holders</h2>' + holderRows + '</div>' +
+    '<div class="adm-card"><h2>Award History</h2>' + histRows + '</div>';
+  }
+
+  function renderPlayers() {
+    const chips = [
+      { id: 'all', label: 'All players' },
+      { id: 'banned', label: 'Banned' }
+    ].map((c) => '<button type="button" class="adm-chip' + (ui.playerFilter === c.id ? ' active' : '') + '" data-adm="player-filter" data-val="' + c.id + '">' + esc(c.label) + '</button>').join('');
+
+    const rows = ui.players.length
+      ? ui.players.map((p) =>
+          '<div class="adm-row-card">' +
+            '<div class="adm-row-top">' +
+              '<div>' +
+                '<div class="adm-row-title">' + esc(p.name) + (p.hasCupBadge ? ' 🏆' : '') + '</div>' +
+                '<div class="adm-row-meta">' + esc(p.email || p.accountId) + ' · ' + esc(p.wins) + 'W/' + esc(p.games) + 'G</div>' +
+                '<div class="adm-row-meta">Total <b>' + fmtKobo(p.balanceKobo) + '</b> (Funded ' + fmtKobo(p.fundedKobo) + ' · Winnings ' + fmtKobo(p.withdrawableKobo) + ')</div>' +
+              '</div>' +
+              (p.banned ? '<span class="adm-pill adm-pill-danger">Banned</span>' : '<span class="adm-pill adm-pill-ok">Active</span>') +
+            '</div>' +
+            '<div class="adm-row-actions">' +
+              '<button type="button" class="adm-btn-sm adm-btn-gold" data-adm="player-open" data-id="' + esc(p.accountId) + '">Manage / Wallet</button>' +
+            '</div>' +
+          '</div>'
+        ).join('')
+      : '<div class="adm-empty">No matching players.</div>';
+
+    return '<div class="adm-card">' +
+      '<h2>Players &amp; Accounts</h2>' +
+      '<div class="adm-field"><input id="adm-player-q" class="adm-input" placeholder="Search name, email or ID…" value="' + esc(ui.playerQ) + '"></div>' +
+      '<div class="adm-chips">' + chips + '</div>' +
+      rows +
+    '</div>';
+  }
+
+  function renderWithdrawals() {
+    const filters = [
+      { id: 'all', label: 'All' },
+      { id: 'requested', label: 'Requested' },
+      { id: 'processing', label: 'Processing' },
+      { id: 'paid', label: 'Paid' },
+      { id: 'returned', label: 'Returned' }
+    ].map((c) => '<button type="button" class="adm-chip' + (ui.wdFilter === c.id ? ' active' : '') + '" data-adm="wd-filter" data-val="' + c.id + '">' + esc(c.label) + '</button>').join('');
+
+    const pillCls = (st) => st === 'paid' ? 'adm-pill-ok' : st === 'returned' ? 'adm-pill-danger' : st === 'processing' ? 'adm-pill-warn' : 'adm-pill-gold';
+
+    const rows = ui.withdrawals.length
+      ? ui.withdrawals.map((w) => {
+          const bankStr = w.bank ? (w.bank.bankName + ' · ' + (w.bank.accountNumber || ('••••' + w.bank.last4)) + ' · ' + w.bank.accountName) : 'No bank details';
+          const canAct = w.status === 'requested' || w.status === 'processing';
+          return '<div class="adm-row-card">' +
+            '<div class="adm-row-top">' +
+              '<div>' +
+                '<div class="adm-row-title">' + esc(w.name) + ' — ' + fmtKobo(w.amountKobo) + '</div>' +
+                '<div class="adm-row-meta">' + esc(bankStr) + '</div>' +
+                '<div class="adm-row-meta">Requested ' + esc(fmtWat(w.requestedAt)) + (w.paidAt ? ' · Paid ' + esc(fmtWat(w.paidAt)) : '') + (w.note ? ' · ' + esc(w.note) : '') + '</div>' +
+              '</div>' +
+              '<span class="adm-pill ' + pillCls(w.status) + '">' + esc(w.status) + '</span>' +
+            '</div>' +
+            (canAct
+              ? '<div class="adm-row-actions">' +
+                  (w.status === 'requested' ? '<button type="button" class="adm-btn-sm" data-adm="wd-processing" data-id="' + esc(w.id) + '">Processing</button>' : '') +
+                  '<button type="button" class="adm-btn-sm adm-btn-ok" data-adm="wd-paid-ask" data-id="' + esc(w.id) + '" data-label="' + esc(w.name + ' (' + fmtKobo(w.amountKobo) + ')') + '">Mark Paid</button>' +
+                  '<button type="button" class="adm-btn-sm adm-btn-danger" data-adm="wd-return-ask" data-id="' + esc(w.id) + '" data-label="' + esc(w.name + ' (' + fmtKobo(w.amountKobo) + ')') + '">Return to wallet</button>' +
+                '</div>'
+              : '') +
+          '</div>';
+        }).join('')
+      : '<div class="adm-empty">No withdrawals in this view.</div>';
+
+    // Also show pending stake refunds from legacy queue if any
+    const refunds = (ui.legacyQueue && Array.isArray(ui.legacyQueue.payouts))
+      ? ui.legacyQueue.payouts.filter((p) => p.kind === 'refund' && (p.canRefundCard || p.canRefundWallet))
+      : [];
+    const refundCard = refunds.length
+      ? '<div class="adm-card"><h2>Pending Stake Refunds</h2>' +
+          refunds.map((p) =>
+            '<div class="adm-row-card"><div class="adm-row-top">' +
+              '<div><div class="adm-row-title">' + esc(p.name) + ' — ' + fmtKobo(p.amountKobo) + '</div>' +
+              '<div class="adm-row-meta">Room ' + esc(p.roomCode) + ' · ' + esc(p.why || 'Refund') + '</div></div>' +
+              '<span class="adm-pill adm-pill-warn">' + esc(p.status) + '</span></div>' +
+              '<div class="adm-row-actions">' +
+                (p.canRefundWallet ? '<button type="button" class="adm-btn-sm adm-btn-ok" data-adm="refund-choice" data-id="' + esc(p.id) + '" data-choice="wallet">Refund to wallet</button>' : '') +
+                (p.canRefundCard ? '<button type="button" class="adm-btn-sm" data-adm="refund-choice" data-id="' + esc(p.id) + '" data-choice="card">Refund to card</button>' : '') +
+              '</div></div>'
+          ).join('') + '</div>'
+      : '';
+
+    return '<div class="adm-card">' +
+      '<h2>Withdrawals</h2>' +
+      '<div class="adm-chips">' + filters + '</div>' +
+      rows +
+    '</div>' + refundCard;
+  }
+
+  function renderTables() {
+    const filters = [
+      { id: 'all', label: 'All' },
+      { id: 'playing', label: 'Live' },
+      { id: 'lobby', label: 'Lobby' },
+      { id: 'finished', label: 'Finished' },
+      { id: 'cancelled', label: 'Cancelled' }
+    ].map((c) => '<button type="button" class="adm-chip' + (ui.roomFilter === c.id ? ' active' : '') + '" data-adm="room-filter" data-val="' + c.id + '">' + esc(c.label) + '</button>').join('');
+
+    const pillCls = (st) => st === 'playing' ? 'adm-pill-ok' : st === 'lobby' ? 'adm-pill-gold' : st === 'cancelled' ? 'adm-pill-danger' : 'adm-pill-muted';
+
+    const rows = ui.rooms.length
+      ? ui.rooms.map((r) => {
+          const canCancel = r.status === 'playing' || r.status === 'lobby';
+          const pNames = (r.players || []).map((p) => p.name + (p.paid ? ' ✓' : '')).join(', ');
+          return '<div class="adm-row-card">' +
+            '<div class="adm-row-top">' +
+              '<div>' +
+                '<div class="adm-row-title">' + esc(r.code) + ' · ' + (r.stakeNaira > 0 ? fmtNaira(r.stakeNaira) + ' stake' : 'Free') + (r.quickMatch ? ' · Quick' : '') + '</div>' +
+                '<div class="adm-row-meta">' + esc(r.players.length + '/' + r.maxPlayers) + ' players: ' + esc(pNames || 'None') + '</div>' +
+                '<div class="adm-row-meta">Created ' + esc(fmtWat(r.createdAt)) + (r.winnerName ? ' · Winner: ' + esc(r.winnerName) : '') + (r.isStaleFree ? ' · Stale free' : '') + '</div>' +
+              '</div>' +
+              '<span class="adm-pill ' + pillCls(r.status) + '">' + esc(r.status) + '</span>' +
+            '</div>' +
+            '<div class="adm-row-actions">' +
+              '<button type="button" class="adm-btn-sm" data-adm="room-open" data-code="' + esc(r.code) + '">View</button>' +
+              (canCancel ? '<button type="button" class="adm-btn-sm adm-btn-danger" data-adm="room-cancel-ask" data-code="' + esc(r.code) + '" data-stake="' + esc(r.stakeNaira) + '">Cancel &amp; refund</button>' : '') +
+            '</div>' +
+          '</div>';
+        }).join('')
+      : '<div class="adm-empty">No tables found.</div>';
+
+    return '<div class="adm-card">' +
+      '<h2>Rooms &amp; Tables <button type="button" class="adm-btn-sm" data-adm="close-stale-free">Close stale free</button></h2>' +
+      '<div class="adm-chips">' + filters + '</div>' +
+      rows +
+    '</div>';
+  }
+
+  function renderGifts() {
+    const filters = [
+      { id: 'all', label: 'All' },
+      { id: 'active', label: 'Active' },
+      { id: 'reversed', label: 'Reversed' },
+      { id: 'refused', label: 'Refused' }
+    ].map((c) => '<button type="button" class="adm-chip' + (ui.giftFilter === c.id ? ' active' : '') + '" data-adm="gift-filter" data-val="' + c.id + '">' + esc(c.label) + '</button>').join('');
+
+    const rows = ui.gifts.length
+      ? ui.gifts.map((g) => {
+          const pill = g.status === 'active' ? 'adm-pill-ok' : g.status === 'reversed' ? 'adm-pill-warn' : 'adm-pill-danger';
+          return '<div class="adm-row-card">' +
+            '<div class="adm-row-top">' +
+              '<div>' +
+                '<div class="adm-row-title">' + esc(g.fromName) + ' → ' + esc(g.toName) + ' (' + fmtKobo(g.amountKobo) + ')</div>' +
+                '<div class="adm-row-meta">' + esc(fmtWat(g.at)) + (g.note ? ' · ' + esc(g.note) : '') + (g.reverseReason ? ' · Reversed: ' + esc(g.reverseReason) : '') + '</div>' +
+              '</div>' +
+              '<span class="adm-pill ' + pill + '">' + esc(g.status) + '</span>' +
+            '</div>' +
+            (g.giftKey && g.status === 'active'
+              ? '<div class="adm-row-actions">' +
+                  (g.canReverse
+                    ? '<button type="button" class="adm-btn-sm adm-btn-danger" data-adm="gift-rev-ask" data-key="' + esc(g.giftKey) + '" data-label="' + esc(g.fromName + ' → ' + g.toName + ' ' + fmtKobo(g.amountKobo)) + '">Reverse unspent gift</button>'
+                    : '<span class="adm-note" style="margin:0">' + esc(g.cannotReverseReason || 'Already spent') + '</span>') +
+                '</div>'
+              : '') +
+          '</div>';
+        }).join('')
+      : '<div class="adm-empty">No gifts found.</div>';
+
+    return '<div class="adm-card">' +
+      '<h2>Gifts</h2>' +
+      '<div class="adm-field"><input id="adm-gift-q" class="adm-input" placeholder="Search sender, recipient or note…" value="' + esc(ui.giftQ) + '"></div>' +
+      '<div class="adm-chips">' + filters + '</div>' +
+      rows +
+    '</div>';
+  }
+
+  function renderSettings() {
+    const qm = ui.qmForm;
+    const ts = ui.teaseForm;
+    if (!qm || !ts) return '<div class="adm-card"><div class="adm-empty">Loading settings…</div></div>';
+
+    const stakeChips = qm.stakes.map((s) =>
+      '<button type="button" class="adm-chip active" data-adm="qm-rm-stake" data-val="' + s + '">' +
+      (s === 0 ? 'Free' : fmtNaira(s)) + ' ✕</button>'
+    ).join('');
+
+    const countChips = [2, 3, 4].map((c) => {
+      const on = qm.playerCounts.includes(c);
+      return '<button type="button" class="adm-chip' + (on ? ' active' : '') + '" data-adm="qm-toggle-count" data-val="' + c + '">' + c + ' players</button>';
+    }).join('');
+
+    const teaseRows = ts.presets.map((line, i) =>
+      '<div class="adm-tease-row">' +
+        '<input class="adm-input" data-adm-tease-idx="' + i + '" value="' + esc(line) + '" maxlength="100">' +
+        '<button type="button" class="adm-btn-sm" data-adm="tease-up" data-i="' + i + '"' + (i === 0 ? ' disabled' : '') + '>↑</button>' +
+        '<button type="button" class="adm-btn-sm" data-adm="tease-down" data-i="' + i + '"' + (i === ts.presets.length - 1 ? ' disabled' : '') + '>↓</button>' +
+        '<button type="button" class="adm-btn-sm adm-btn-danger" data-adm="tease-del" data-i="' + i + '">✕</button>' +
+      '</div>'
+    ).join('');
+
+    const emojiChips = ts.emojis.map((em, i) =>
+      '<button type="button" class="adm-chip active" data-adm="emoji-del" data-i="' + i + '">' + esc(em) + ' ✕</button>'
+    ).join('');
+
+    return '<div class="adm-card">' +
+      '<h2>Money Rules <span class="adm-pill adm-pill-gold">Read-only</span></h2>' +
+      '<p class="adm-note">House fee is locked at <b>' + esc(qm.housePercent) + '%</b>. Money rules cannot be edited from the admin panel.</p>' +
+    '</div>' +
+    '<div class="adm-card">' +
+      '<h2>Quick Match Settings</h2>' +
+      '<label class="adm-note" style="display:block;margin-bottom:6px">Allowed stakes (tap a chip to remove)</label>' +
+      '<div class="adm-chips">' + stakeChips + '</div>' +
+      '<div class="adm-tease-row" style="margin-bottom:10px">' +
+        '<input id="adm-qm-new-stake" type="number" min="0" max="50000" class="adm-input" placeholder="Add stake in ₦ (0 for Free)" value="' + esc(qm.newStake) + '">' +
+        '<button type="button" class="adm-btn-sm" data-adm="qm-add-stake">Add</button>' +
+      '</div>' +
+      '<label class="adm-note" style="display:block;margin-bottom:6px">Allowed player counts</label>' +
+      '<div class="adm-chips">' + countChips + '</div>' +
+      '<button type="button" class="adm-btn-sm adm-btn-gold" style="width:100%" data-adm="qm-save">Save Quick Match settings</button>' +
+    '</div>' +
+    '<div class="adm-card">' +
+      '<h2>Tease Presets &amp; Emojis</h2>' +
+      '<h3>Emoji reactions</h3>' +
+      '<div class="adm-chips">' + emojiChips + '</div>' +
+      '<div class="adm-tease-row" style="margin-bottom:12px">' +
+        '<input id="adm-new-emoji" class="adm-input" placeholder="Add emoji (e.g. 😎)" maxlength="8" value="' + esc(ts.newEmoji) + '">' +
+        '<button type="button" class="adm-btn-sm" data-adm="emoji-add">Add</button>' +
+      '</div>' +
+      '<h3>Tease lines (' + ts.presets.length + ')</h3>' +
+      teaseRows +
+      '<div class="adm-tease-row" style="margin-top:8px">' +
+        '<input id="adm-new-preset" class="adm-input" placeholder="Add new tease line…" maxlength="100" value="' + esc(ts.newPreset) + '">' +
+        '<button type="button" class="adm-btn-sm" data-adm="tease-add">Add</button>' +
+      '</div>' +
+      '<button type="button" class="adm-btn-sm adm-btn-gold" style="width:100%;margin-top:10px" data-adm="tease-save">Save Tease settings</button>' +
+    '</div>';
+  }
+
+  function renderAudit() {
+    const rows = ui.audit.length
+      ? ui.audit.map((a) =>
+          '<div class="adm-row-card">' +
+            '<div class="adm-row-top">' +
+              '<div><div class="adm-row-title">' + esc(a.action) + (a.target ? ' · ' + esc(a.target) : '') + '</div>' +
+              '<div class="adm-row-meta">' + esc(fmtWat(a.at)) + ' · ' + esc(a.who || 'admin') + (a.reason ? ' · ' + esc(a.reason) : '') + '</div></div>' +
+            '</div>' +
+            (a.before || a.after
+              ? '<div class="adm-diff">' +
+                  (a.before ? 'before: ' + esc(JSON.stringify(a.before)) + '\n' : '') +
+                  (a.after ? 'after:  ' + esc(JSON.stringify(a.after)) : '') +
+                '</div>'
+              : '') +
+          '</div>'
+        ).join('')
+      : '<div class="adm-empty">No admin audit entries yet.</div>';
+
+    return '<div class="adm-card">' +
+      '<h2>Admin Audit Log (Append-Only)</h2>' +
+      '<div class="adm-field"><input id="adm-audit-q" class="adm-input" placeholder="Filter by action, target or reason…" value="' + esc(ui.auditQ) + '"></div>' +
+      rows +
+    '</div>';
+  }
+
+  function renderPlayerSheet() {
+    const p = ui.selectedPlayer;
+    if (!p) return '';
+    const wf = ui.walletForm;
+    const ledgerHtml = (p.ledger || []).length
+      ? p.ledger.slice(0, 20).map((e) =>
+          '<div class="adm-row-card"><div class="adm-row-top">' +
+            '<div><div class="adm-row-title">' + esc(e.kind) + ' (' + (e.deltaKobo >= 0 ? '+' : '') + fmtKobo(e.deltaKobo) + ')</div>' +
+            '<div class="adm-row-meta">' + esc(e.why || '') + ' · ' + esc(fmtWat(e.at)) + '</div></div>' +
+            '<span class="adm-pill adm-pill-muted">' + fmtKobo(e.balanceAfterKobo) + '</span></div></div>'
+        ).join('')
+      : '<div class="adm-empty">No ledger entries.</div>';
+
+    const gamesHtml = (p.gamesHistory || []).length
+      ? p.gamesHistory.slice(0, 10).map((g) =>
+          '<div class="adm-row-card"><div class="adm-row-top">' +
+            '<div><div class="adm-row-title">' + esc(g.code) + ' · ' + (g.stakeNaira ? fmtNaira(g.stakeNaira) : 'Free') + '</div>' +
+            '<div class="adm-row-meta">' + esc(g.status) + ' · ' + esc(fmtWat(g.createdAt)) + '</div></div>' +
+            (g.won ? '<span class="adm-pill adm-pill-ok">Won</span>' : '<span class="adm-pill adm-pill-muted">' + esc(g.status) + '</span>') +
+          '</div></div>'
+        ).join('')
+      : '<div class="adm-empty">No recent tables.</div>';
+
+    return '<div class="adm-modal-backdrop" data-adm-backdrop="player">' +
+      '<div class="adm-sheet">' +
+        '<div class="adm-sheet-head"><h3>' + esc(p.name) + '</h3>' +
+        '<button type="button" class="adm-btn-sm" data-adm="close-player">Close</button></div>' +
+        '<p class="adm-note">' + esc(p.email || p.accountId) + ' · ' + esc(p.wins) + 'W/' + esc(p.games) + 'G · ' + (p.banned ? '<b style="color:#ff9c9c">BANNED: ' + esc(p.banReason) + '</b>' : 'Active') + '</p>' +
+        '<div class="adm-kpi-grid">' +
+          '<div class="adm-kpi"><span class="adm-kpi-label">Total</span><span class="adm-kpi-val">' + fmtKobo(p.balanceKobo) + '</span></div>' +
+          '<div class="adm-kpi"><span class="adm-kpi-label">Funded</span><span class="adm-kpi-val">' + fmtKobo(p.fundedKobo) + '</span></div>' +
+          '<div class="adm-kpi"><span class="adm-kpi-label">Winnings</span><span class="adm-kpi-val">' + fmtKobo(p.withdrawableKobo) + '</span></div>' +
+        '</div>' +
+        '<h3>Account actions</h3>' +
+        '<div class="adm-tease-row" style="margin-bottom:8px">' +
+          '<input id="adm-rename-input" class="adm-input" value="' + esc(p.name) + '" maxlength="40">' +
+          '<button type="button" class="adm-btn-sm" data-adm="player-rename">Rename</button>' +
+        '</div>' +
+        '<div class="adm-row-actions" style="margin-bottom:12px">' +
+          '<button type="button" class="adm-btn-sm" data-adm="player-reset-name">Reset name</button>' +
+          (p.banned
+            ? '<button type="button" class="adm-btn-sm adm-btn-ok" data-adm="player-unban">Unban player</button>'
+            : '<button type="button" class="adm-btn-sm adm-btn-danger" data-adm="player-ban-ask">Ban player</button>') +
+        '</div>' +
+        '<h3>Manual Wallet Credit / Debit</h3>' +
+        '<div class="adm-grid-2">' +
+          '<div class="adm-field"><label for="adm-w-dir">Action</label><select id="adm-w-dir" class="adm-select">' +
+            '<option value="credit"' + (wf.direction === 'credit' ? ' selected' : '') + '>Credit (+)</option>' +
+            '<option value="debit"' + (wf.direction === 'debit' ? ' selected' : '') + '>Debit (−)</option>' +
+          '</select></div>' +
+          '<div class="adm-field"><label for="adm-w-bucket">Bucket</label><select id="adm-w-bucket" class="adm-select">' +
+            '<option value="funded"' + (wf.bucket === 'funded' ? ' selected' : '') + '>Funded (playable)</option>' +
+            '<option value="winnings"' + (wf.bucket === 'winnings' ? ' selected' : '') + '>Winnings (withdrawable)</option>' +
+          '</select></div>' +
+        '</div>' +
+        '<div class="adm-field"><label for="adm-w-amt">Amount (₦, whole Naira)</label><input id="adm-w-amt" type="number" min="1" max="500000" class="adm-input" value="' + esc(wf.amountNaira) + '" placeholder="e.g. 500"></div>' +
+        '<div class="adm-field"><label for="adm-w-reason">Reason (required)</label><input id="adm-w-reason" class="adm-input" value="' + esc(wf.reason) + '" placeholder="Why is this adjustment being made?" maxlength="200"></div>' +
+        '<button type="button" class="adm-btn-sm adm-btn-gold" style="width:100%;margin-bottom:12px" data-adm="wallet-adjust-ask">Review &amp; apply wallet adjustment</button>' +
+        '<h3>Wallet Ledger</h3>' + ledgerHtml +
+        '<h3>Recent Games</h3>' + gamesHtml +
+      '</div></div>';
+  }
+
+  function renderRoomSheet() {
+    const r = ui.selectedRoom;
+    if (!r) return '';
+    const pHtml = (r.players || []).map((p) =>
+      '<div class="adm-row-card"><div class="adm-row-top">' +
+        '<div><div class="adm-row-title">' + esc(p.name) + (p.isBot ? ' (Bot)' : '') + '</div>' +
+        '<div class="adm-row-meta">' + (p.paid ? 'Paid' : 'Unpaid') + ' · ' + (p.connected ? 'Online' : 'Offline') + (p.balanceStakeKobo ? ' · Wallet ' + fmtKobo(p.balanceStakeKobo) : '') + '</div></div>' +
+      '</div></div>'
+    ).join('');
+    return '<div class="adm-modal-backdrop" data-adm-backdrop="room">' +
+      '<div class="adm-sheet">' +
+        '<div class="adm-sheet-head"><h3>Table ' + esc(r.code) + '</h3>' +
+        '<button type="button" class="adm-btn-sm" data-adm="close-room">Close</button></div>' +
+        '<p class="adm-note">Status: <b>' + esc(r.status) + '</b> · Stake: <b>' + (r.stakeNaira ? fmtNaira(r.stakeNaira) : 'Free') + '</b> · Created ' + esc(fmtWat(r.createdAt)) + '</p>' +
+        (r.voidReason ? '<p class="adm-note">Reason: ' + esc(r.voidReason) + '</p>' : '') +
+        '<h3>Players</h3>' + pHtml +
+      '</div></div>';
+  }
+
+  function renderConfirmSheet() {
+    const c = ui.confirm;
+    if (!c) return '';
+    return '<div class="adm-modal-backdrop" style="z-index:980" data-adm-backdrop="confirm">' +
+      '<div class="adm-sheet">' +
+        '<div class="adm-sheet-head"><h3>' + esc(c.title) + '</h3>' +
+        '<button type="button" class="adm-btn-sm" data-adm="confirm-cancel">Cancel</button></div>' +
+        '<p class="adm-note" style="font-size:13px;color:var(--text,#f5f2e9)">' + esc(c.body) + '</p>' +
+        (c.requireReason
+          ? '<div class="adm-field"><label for="adm-confirm-reason">Reason (required)</label>' +
+            '<input id="adm-confirm-reason" class="adm-input" value="' + esc(c.reasonValue || '') + '" placeholder="Enter reason…" maxlength="200"></div>'
+          : '') +
+        '<div class="adm-row-actions">' +
+          '<button type="button" class="adm-btn-sm" style="flex:1" data-adm="confirm-cancel">Cancel</button>' +
+          '<button type="button" class="adm-btn-sm ' + (c.danger ? 'adm-btn-danger' : 'adm-btn-gold') + '" style="flex:1" data-adm="confirm-go">' + esc(c.confirmLabel || 'Confirm') + '</button>' +
+        '</div>' +
+      '</div></div>';
+  }
+
+  function paint() {
+    const root = document.getElementById('app');
+    if (!root || location.pathname !== '/admin') return;
+    if (!ui.unlocked) {
+      root.innerHTML = renderUnlock();
+      return;
+    }
+    const tabBar = '<div class="adm-tabs" role="tablist">' +
+      TABS.map((t) => '<button type="button" role="tab" class="adm-tab' + (ui.tab === t.id ? ' active' : '') + '" data-adm="tab" data-tab="' + t.id + '">' + esc(t.label) + '</button>').join('') +
+      '</div>';
+
+    let body = '';
+    if (ui.tab === 'dashboard') body = renderDashboard();
+    else if (ui.tab === 'cup') body = renderCup();
+    else if (ui.tab === 'players') body = renderPlayers();
+    else if (ui.tab === 'withdrawals') body = renderWithdrawals();
+    else if (ui.tab === 'tables') body = renderTables();
+    else if (ui.tab === 'gifts') body = renderGifts();
+    else if (ui.tab === 'settings') body = renderSettings();
+    else if (ui.tab === 'audit') body = renderAudit();
+
+    root.innerHTML = '<div class="adm-wrap">' +
+      '<div class="adm-header">' +
+        '<h1 class="adm-title">Whot Desk</h1>' +
+        '<div class="adm-head-actions">' +
+          '<button type="button" class="adm-btn-sm" data-adm="refresh">Refresh</button>' +
+          '<button type="button" class="adm-btn-sm adm-btn-danger" data-adm="lock">Lock</button>' +
+        '</div>' +
+      '</div>' +
+      tabBar +
+      (ui.flash ? '<div class="adm-banner ' + (ui.flash.ok ? 'adm-banner-ok' : 'adm-banner-err') + '">' + esc(ui.flash.text) + '</div>' : '') +
+      body +
+      '<p class="footer-note" style="margin-top:14px"><a href="/" data-action="go-home">Back to Whot</a></p>' +
+    '</div>' +
+    renderPlayerSheet() +
+    renderRoomSheet() +
+    renderConfirmSheet();
+  }
+
+  /* ---------------- Event delegation ---------------- */
+
+  function bindEvents() {
+    if (ui.bound) return;
+    ui.bound = true;
+
+    let searchTimer = null;
+    document.addEventListener('input', (ev) => {
+      if (location.pathname !== '/admin') return;
+      const t = ev.target;
+      if (!t) return;
+      if (t.id === 'adm-player-q') {
+        ui.playerQ = t.value;
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => loadTabData('players'), 220);
+      } else if (t.id === 'adm-gift-q') {
+        ui.giftQ = t.value;
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => loadTabData('gifts'), 220);
+      } else if (t.id === 'adm-audit-q') {
+        ui.auditQ = t.value;
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => loadTabData('audit'), 220);
+      } else if (t.id === 'adm-confirm-reason' && ui.confirm) {
+        ui.confirm.reasonValue = t.value;
+      } else if (t.id === 'adm-w-amt') {
+        ui.walletForm.amountNaira = t.value;
+      } else if (t.id === 'adm-w-reason') {
+        ui.walletForm.reason = t.value;
+      } else if (t.id === 'adm-qm-new-stake' && ui.qmForm) {
+        ui.qmForm.newStake = t.value;
+      } else if (t.id === 'adm-new-emoji' && ui.teaseForm) {
+        ui.teaseForm.newEmoji = t.value;
+      } else if (t.id === 'adm-new-preset' && ui.teaseForm) {
+        ui.teaseForm.newPreset = t.value;
+      } else if (t.hasAttribute('data-adm-tease-idx') && ui.teaseForm) {
+        const idx = Number(t.getAttribute('data-adm-tease-idx'));
+        if (idx >= 0 && idx < ui.teaseForm.presets.length) ui.teaseForm.presets[idx] = t.value;
+      }
+    });
+
+    document.addEventListener('change', (ev) => {
+      if (location.pathname !== '/admin') return;
+      const t = ev.target;
+      if (!t) return;
+      if (t.id === 'adm-w-dir') ui.walletForm.direction = t.value;
+      else if (t.id === 'adm-w-bucket') ui.walletForm.bucket = t.value;
+    });
+
+    document.addEventListener('click', async (ev) => {
+      if (location.pathname !== '/admin') return;
+      const el = ev.target.closest('[data-adm]');
+      if (!el) return;
+      const act = el.getAttribute('data-adm');
+      ui.flash = null;
+
+      try {
+        if (act === 'unlock-key') {
+          const inp = document.getElementById('adm-key-input');
+          await req('POST', '/api/admin/unlock', { token: inp ? inp.value : '' });
+          ui.unlocked = true;
+          await loadTabData(ui.tab);
+          return;
+        }
+        if (act === 'totp-verify') {
+          const inp = document.getElementById('adm-totp-code');
+          await req('POST', '/api/admin/totp/verify', { code: inp ? inp.value : '' });
+          ui.unlocked = true;
+          await loadTabData(ui.tab);
+          return;
+        }
+        if (act === 'lock') {
+          await req('POST', '/api/admin/lock', {});
+          ui.unlocked = false;
+          ui.selectedPlayer = null;
+          ui.selectedRoom = null;
+          ui.confirm = null;
+          await checkTotpStatus();
+          paint();
+          return;
+        }
+        if (act === 'refresh') { await loadTabData(ui.tab); return; }
+        if (act === 'tab') {
+          ui.tab = el.getAttribute('data-tab') || 'dashboard';
+          await loadTabData(ui.tab);
+          return;
+        }
+
+        // Cup
+        if (act === 'cup-save') {
+          const payload = {
+            enabled: !!document.getElementById('cup-enabled').checked,
+            name: document.getElementById('cup-name').value.trim(),
+            window: { startDay: Number(document.getElementById('cup-window').value) },
+            placesShown: Number(document.getElementById('cup-places').value),
+            qualifyingGames: document.getElementById('cup-qual').value,
+            rewards: {
+              enabled: !!document.getElementById('cup-rw-enabled').checked,
+              place1Kobo: Math.round(Number(document.getElementById('cup-p1').value || 0)) * 100,
+              place2Kobo: Math.round(Number(document.getElementById('cup-p2').value || 0)) * 100,
+              place3Kobo: Math.round(Number(document.getElementById('cup-p3').value || 0)) * 100
+            }
+          };
+          await req('PUT', '/api/admin/cup', payload);
+          await loadTabData('cup');
+          setFlash(true, 'Weekly Cup settings saved.');
+          return;
+        }
+        if (act === 'cup-award-ask') {
+          const wk = el.getAttribute('data-week');
+          openConfirm({
+            title: 'Award Weekly Cup (' + wk + ')',
+            body: 'Awards the Weekly Cup badge to #1 and credits any enabled Top 1–3 funded wallet rewards. Safe to re-run: already credited places will not be double-credited.',
+            confirmLabel: 'Award now',
+            danger: false,
+            onConfirm: async () => {
+              const out = await req('POST', '/api/admin/cup/award', { weekKey: wk });
+              await loadTabData('cup');
+              setFlash(true, 'Awarded ' + wk + ' to ' + out.winner.name + (out.alreadyAwarded ? ' (re-checked, no double credit).' : '.'));
+            }
+          });
+          return;
+        }
+        if (act === 'cup-revoke-ask') {
+          const id = el.getAttribute('data-id');
+          const name = el.getAttribute('data-name');
+          openConfirm({
+            title: 'Revoke Weekly Cup Badge',
+            body: 'Remove the Weekly Cup badge from ' + name + '?',
+            requireReason: true,
+            confirmLabel: 'Revoke badge',
+            danger: true,
+            onConfirm: async (reason) => {
+              await req('POST', '/api/admin/cup/revoke-badge', { accountId: id, reason });
+              await loadTabData('cup');
+              setFlash(true, 'Badge revoked from ' + name + '.');
+            }
+          });
+          return;
+        }
+
+        // Players
+        if (act === 'player-filter') { ui.playerFilter = el.getAttribute('data-val'); await loadTabData('players'); return; }
+        if (act === 'player-open') { await openPlayerDetail(el.getAttribute('data-id')); return; }
+        if (act === 'close-player') { ui.selectedPlayer = null; paint(); return; }
+        if (act === 'player-rename' && ui.selectedPlayer) {
+          const name = (document.getElementById('adm-rename-input') || {}).value || '';
+          await req('PATCH', '/api/admin/players/' + encodeURIComponent(ui.selectedPlayer.accountId), { action: 'rename', name });
+          await openPlayerDetail(ui.selectedPlayer.accountId);
+          await loadTabData('players');
+          setFlash(true, 'Display name updated.');
+          return;
+        }
+        if (act === 'player-reset-name' && ui.selectedPlayer) {
+          await req('PATCH', '/api/admin/players/' + encodeURIComponent(ui.selectedPlayer.accountId), { action: 'reset-name' });
+          await openPlayerDetail(ui.selectedPlayer.accountId);
+          await loadTabData('players');
+          setFlash(true, 'Display name reset.');
+          return;
+        }
+        if (act === 'player-ban-ask' && ui.selectedPlayer) {
+          const p = ui.selectedPlayer;
+          openConfirm({
+            title: 'Ban ' + p.name,
+            body: 'Banned players cannot create tables, join tables, or withdraw.',
+            requireReason: true,
+            confirmLabel: 'Ban player',
+            danger: true,
+            onConfirm: async (reason) => {
+              await req('PATCH', '/api/admin/players/' + encodeURIComponent(p.accountId), { action: 'ban', reason });
+              await openPlayerDetail(p.accountId);
+              await loadTabData('players');
+              setFlash(true, p.name + ' has been banned.');
+            }
+          });
+          return;
+        }
+        if (act === 'player-unban' && ui.selectedPlayer) {
+          const p = ui.selectedPlayer;
+          await req('PATCH', '/api/admin/players/' + encodeURIComponent(p.accountId), { action: 'unban' });
+          await openPlayerDetail(p.accountId);
+          await loadTabData('players');
+          setFlash(true, p.name + ' unbanned.');
+          return;
+        }
+        if (act === 'wallet-adjust-ask' && ui.selectedPlayer) {
+          const p = ui.selectedPlayer;
+          const wf = ui.walletForm;
+          const nairaAmt = Number(wf.amountNaira);
+          if (!Number.isInteger(nairaAmt) || nairaAmt < 1) {
+            setFlash(false, 'Enter a whole Naira amount (at least ₦1).'); return;
+          }
+          if (!wf.reason || wf.reason.trim().length < 3) {
+            setFlash(false, 'Enter a reason (at least 3 characters).'); return;
+          }
+          const amountKobo = nairaAmt * 100;
+          openConfirm({
+            title: 'Confirm Wallet ' + (wf.direction === 'credit' ? 'Credit' : 'Debit'),
+            body: (wf.direction === 'credit' ? 'Credit +' : 'Debit −') + fmtNaira(nairaAmt) + ' (' + wf.bucket + ') on ' + p.name + '. Reason: "' + wf.reason.trim() + '". This appends a permanent ledger entry.',
+            confirmLabel: wf.direction === 'credit' ? 'Apply credit' : 'Apply debit',
+            danger: wf.direction === 'debit',
+            onConfirm: async () => {
+              await req('POST', '/api/admin/wallet/adjust', {
+                accountId: p.accountId,
+                direction: wf.direction,
+                bucket: wf.bucket,
+                amountKobo,
+                reason: wf.reason.trim()
+              });
+              await openPlayerDetail(p.accountId);
+              await loadTabData('players');
+              setFlash(true, 'Wallet adjustment recorded in ledger.');
+            }
+          });
+          return;
+        }
+
+        // Withdrawals
+        if (act === 'wd-filter') { ui.wdFilter = el.getAttribute('data-val'); await loadTabData('withdrawals'); return; }
+        if (act === 'wd-processing') {
+          await req('POST', '/api/admin/withdrawals/' + encodeURIComponent(el.getAttribute('data-id')) + '/status', { status: 'processing' });
+          await loadTabData('withdrawals');
+          setFlash(true, 'Marked as Processing.');
+          return;
+        }
+        if (act === 'wd-paid-ask') {
+          const id = el.getAttribute('data-id');
+          const label = el.getAttribute('data-label');
+          openConfirm({
+            title: 'Mark Withdrawal Paid',
+            body: 'Confirm bank payout sent for ' + label + '?',
+            confirmLabel: 'Mark Paid',
+            danger: false,
+            onConfirm: async () => {
+              await req('POST', '/api/admin/withdrawals/' + encodeURIComponent(id) + '/status', { status: 'paid' });
+              await loadTabData('withdrawals');
+              setFlash(true, 'Marked Paid.');
+            }
+          });
+          return;
+        }
+        if (act === 'wd-return-ask') {
+          const id = el.getAttribute('data-id');
+          const label = el.getAttribute('data-label');
+          openConfirm({
+            title: 'Return Withdrawal to Wallet',
+            body: 'Return ' + label + ' back to the player\'s withdrawable winnings balance?',
+            requireReason: true,
+            confirmLabel: 'Return to wallet',
+            danger: true,
+            onConfirm: async (reason) => {
+              await req('POST', '/api/admin/withdrawals/' + encodeURIComponent(id) + '/status', { status: 'returned', reason });
+              await loadTabData('withdrawals');
+              setFlash(true, 'Withdrawal returned to winnings.');
+            }
+          });
+          return;
+        }
+        if (act === 'refund-choice') {
+          const id = el.getAttribute('data-id');
+          const choice = el.getAttribute('data-choice');
+          const out = await req('POST', '/api/admin/payouts/refund-choice', { id, choice });
+          await loadTabData('withdrawals');
+          setFlash(true, out.message || 'Refund processed.');
+          return;
+        }
+
+        // Tables
+        if (act === 'room-filter') { ui.roomFilter = el.getAttribute('data-val'); await loadTabData('tables'); return; }
+        if (act === 'room-open') { await openRoomDetail(el.getAttribute('data-code')); return; }
+        if (act === 'close-room') { ui.selectedRoom = null; paint(); return; }
+        if (act === 'close-stale-free') {
+          const out = await req('POST', '/api/admin/rooms/close-stale-free', {});
+          await loadTabData(ui.tab);
+          setFlash(true, out.message || 'Checked stale free tables.');
+          return;
+        }
+        if (act === 'room-cancel-ask') {
+          const code = el.getAttribute('data-code');
+          const stake = Number(el.getAttribute('data-stake') || 0);
+          openConfirm({
+            title: 'Cancel Table ' + code,
+            body: stake > 0
+              ? 'Cancel staked table ' + code + ' and refund all paid stakes through the refund queue / wallet?'
+              : 'Cancel free table ' + code + '?',
+            requireReason: true,
+            confirmLabel: 'Cancel table',
+            danger: true,
+            onConfirm: async (reason) => {
+              const out = await req('POST', '/api/admin/rooms/' + encodeURIComponent(code) + '/cancel', { reason });
+              await loadTabData('tables');
+              setFlash(true, out.message || 'Table cancelled.');
+            }
+          });
+          return;
+        }
+
+        // Gifts
+        if (act === 'gift-filter') { ui.giftFilter = el.getAttribute('data-val'); await loadTabData('gifts'); return; }
+        if (act === 'gift-rev-ask') {
+          const key = el.getAttribute('data-key');
+          const label = el.getAttribute('data-label');
+          openConfirm({
+            title: 'Reverse Unspent Gift',
+            body: 'Reverse ' + label + ' back to the sender? Only works if the recipient has not spent it.',
+            requireReason: true,
+            confirmLabel: 'Reverse gift',
+            danger: true,
+            onConfirm: async (reason) => {
+              await req('POST', '/api/admin/gifts/' + encodeURIComponent(key) + '/reverse', { reason });
+              await loadTabData('gifts');
+              setFlash(true, 'Gift reversed.');
+            }
+          });
+          return;
+        }
+
+        // Settings — Quick Match & Teases
+        if (act === 'qm-rm-stake' && ui.qmForm) {
+          const v = Number(el.getAttribute('data-val'));
+          if (ui.qmForm.stakes.length <= 1) { setFlash(false, 'Keep at least one stake.'); return; }
+          ui.qmForm.stakes = ui.qmForm.stakes.filter((x) => x !== v);
+          paint(); return;
+        }
+        if (act === 'qm-add-stake' && ui.qmForm) {
+          const v = Number(ui.qmForm.newStake);
+          if (!Number.isInteger(v) || (v !== 0 && (v < 100 || v > 50000))) {
+            setFlash(false, 'Enter 0 (Free) or ₦100–₦50,000.'); return;
+          }
+          if (!ui.qmForm.stakes.includes(v)) ui.qmForm.stakes.push(v);
+          ui.qmForm.stakes.sort((a, b) => a - b);
+          ui.qmForm.newStake = '';
+          paint(); return;
+        }
+        if (act === 'qm-toggle-count' && ui.qmForm) {
+          const v = Number(el.getAttribute('data-val'));
+          if (ui.qmForm.playerCounts.includes(v)) {
+            if (ui.qmForm.playerCounts.length <= 1) { setFlash(false, 'Keep at least one player count.'); return; }
+            ui.qmForm.playerCounts = ui.qmForm.playerCounts.filter((x) => x !== v);
+          } else {
+            ui.qmForm.playerCounts.push(v);
+            ui.qmForm.playerCounts.sort((a, b) => a - b);
+          }
+          paint(); return;
+        }
+        if (act === 'qm-save' && ui.qmForm) {
+          await req('PUT', '/api/admin/settings/quick-match', {
+            stakes: ui.qmForm.stakes,
+            playerCounts: ui.qmForm.playerCounts
+          });
+          setFlash(true, 'Quick Match settings saved.');
+          return;
+        }
+        if (act === 'emoji-del' && ui.teaseForm) {
+          const i = Number(el.getAttribute('data-i'));
+          if (ui.teaseForm.emojis.length <= 1) { setFlash(false, 'Keep at least one emoji.'); return; }
+          ui.teaseForm.emojis.splice(i, 1);
+          paint(); return;
+        }
+        if (act === 'emoji-add' && ui.teaseForm) {
+          const s = (ui.teaseForm.newEmoji || '').trim();
+          if (!s || s.length > 8) { setFlash(false, 'Enter a valid emoji.'); return; }
+          ui.teaseForm.emojis.push(s);
+          ui.teaseForm.newEmoji = '';
+          paint(); return;
+        }
+        if (act === 'tease-up' && ui.teaseForm) {
+          const i = Number(el.getAttribute('data-i'));
+          if (i > 0) { const tmp = ui.teaseForm.presets[i - 1]; ui.teaseForm.presets[i - 1] = ui.teaseForm.presets[i]; ui.teaseForm.presets[i] = tmp; }
+          paint(); return;
+        }
+        if (act === 'tease-down' && ui.teaseForm) {
+          const i = Number(el.getAttribute('data-i'));
+          if (i < ui.teaseForm.presets.length - 1) { const tmp = ui.teaseForm.presets[i + 1]; ui.teaseForm.presets[i + 1] = ui.teaseForm.presets[i]; ui.teaseForm.presets[i] = tmp; }
+          paint(); return;
+        }
+        if (act === 'tease-del' && ui.teaseForm) {
+          const i = Number(el.getAttribute('data-i'));
+          if (ui.teaseForm.presets.length <= 1) { setFlash(false, 'Keep at least one tease line.'); return; }
+          ui.teaseForm.presets.splice(i, 1);
+          paint(); return;
+        }
+        if (act === 'tease-add' && ui.teaseForm) {
+          const s = (ui.teaseForm.newPreset || '').trim();
+          if (s.length < 2) { setFlash(false, 'Tease line must be at least 2 characters.'); return; }
+          ui.teaseForm.presets.push(s);
+          ui.teaseForm.newPreset = '';
+          paint(); return;
+        }
+        if (act === 'tease-save' && ui.teaseForm) {
+          await req('PUT', '/api/admin/settings/teases', {
+            presets: ui.teaseForm.presets,
+            emojis: ui.teaseForm.emojis
+          });
+          setFlash(true, 'Tease presets and emojis saved.');
+          return;
+        }
+
+        // Confirm sheet
+        if (act === 'confirm-cancel') { ui.confirm = null; paint(); return; }
+        if (act === 'confirm-go' && ui.confirm) {
+          const c = ui.confirm;
+          const reason = (c.reasonValue || '').trim();
+          if (c.requireReason && reason.length < 3) {
+            setFlash(false, 'Enter a reason (at least 3 characters).');
+            return;
+          }
+          ui.confirm = null;
+          paint();
+          await c.onConfirm(reason);
+          return;
+        }
+      } catch (e) {
+        setFlash(false, e.message || 'Action failed.');
+      }
+    });
+  }
+
+  function render(ctx) {
+    appCtx = ctx || appCtx;
+    bindEvents();
+    if (!ui.unlocked && !ui.checking) {
+      ui.checking = true;
+      loadTabData(ui.tab).finally(() => { ui.checking = false; });
+    }
+    paint();
+  }
+
+  window.WhotAdmin = { render, loadTabData, ui };
+})();
