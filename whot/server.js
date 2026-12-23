@@ -22,6 +22,7 @@ const { createMusicStore } = require('../music-store');
 const voice = require('./voice');
 const { buildMobileconfigXml, readSignedProfile } = require('./mobileconfig');
 const { createAdminOps } = require('./admin-ops');
+const { createAdminPayouts } = require('./admin-payouts');
 
 const PUBLIC = path.join(__dirname, 'public');
 function computeSwVersion() {
@@ -316,13 +317,13 @@ function balanceView(accountId) {
         const pStatus = p ? p.status : null;
         let uiStatus = 'requested';
         let statusLabel = 'Requested';
-        if (w.status === 'rejected') {
+        if (w.status === 'rejected' || w.status === 'failed') {
           uiStatus = 'rejected';
           statusLabel = 'Returned to wallet';
         } else if (w.status === 'paid' || pStatus === 'paid' || pStatus === 'paid-manual') {
           uiStatus = 'paid';
           statusLabel = 'Paid';
-        } else if (w.status === 'sent' || ['sending', 'ongoing', 'processing'].includes(pStatus)) {
+        } else if (w.status === 'sent' || w.status === 'processing' || ['sending', 'ongoing', 'processing'].includes(pStatus)) {
           uiStatus = 'processing';
           statusLabel = 'Processing';
         }
@@ -392,7 +393,23 @@ const adminOps = createAdminOps({
   readJson: (...a) => readJson(...a),
   json: (...a) => json(...a),
   moneyView: (...a) => moneyView(...a),
-  playerById: (...a) => playerById(...a)
+  playerById: (...a) => playerById(...a),
+  adminPayouts: {
+    enabled: !!String(process.env.PAYSTACK_SECRET_KEY || '').trim(),
+    balance: (...a) => adminPayouts.balance(...a),
+    preview: (...a) => adminPayouts.preview(...a),
+    send: (...a) => adminPayouts.send(...a),
+    check: (...a) => adminPayouts.check(...a),
+    finalizeOtp: (...a) => adminPayouts.finalizeOtp(...a),
+    resendOtp: (...a) => adminPayouts.resendOtp(...a),
+    payoutView: (...a) => adminPayouts.payoutView(...a),
+    inFlight: (...a) => adminPayouts.inFlight(...a)
+  }
+});
+const adminPayouts = createAdminPayouts({
+  DATA_DIR, payMode, balancesStore, detailsStore, payouts,
+  bankDetailsFor, balanceOf, adjustFunded, ledgerMove, withBalanceLock,
+  appendAudit: (...a) => adminOps.appendAudit(...a), naira
 });
 function presenceList() {
   const out = [];
@@ -2778,7 +2795,8 @@ const server = http.createServer((req, res) => {
           if (rec.purpose === 'fund') settleFund(rec, outcome, 'webhook'); else settlePayment(rec, outcome, 'webhook');
         }
       } else if (/^(transfer|refund)\./.test(event)) {
-        payouts.onWebhook(event, body.data || {});
+        const handledByDesk = /^transfer\./.test(event) && adminPayouts.onWebhook(event, body.data || {});
+        if (!handledByDesk) payouts.onWebhook(event, body.data || {});
       }
       if (!res.headersSent) json(res, 200, { ok: true });
     }).catch(() => { if (!res.headersSent) json(res, 400, { ok: false }); });

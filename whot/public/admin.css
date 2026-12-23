@@ -402,3 +402,21 @@
 .adm-modal-backdrop { background: rgba(0,0,0,0.82); }
 .adm-sheet { background: #0d2c2a; opacity: 1; }
 .adm-recovery-list { background: #071d1b; color: #fff6e3; border: 1px solid rgba(255,255,255,0.18); font-weight: 700; }
+
+/* Paystack payouts */
+.adm-ps-balance { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.adm-ps-balance-main { min-width: 0; }
+.adm-ps-balance-val { display: block; font-size: 22px; font-weight: 800; color: var(--gold, #FFB800); line-height: 1.15; }
+.adm-ps-line { font-size: 12px; margin-top: 6px; color: var(--muted, #a7bbb6); line-height: 1.35; }
+.adm-ps-line-ok { color: #8ef5b8; }
+.adm-ps-line-warn { color: #ffc585; }
+.adm-ps-line-err { color: #ff9c9c; }
+.adm-ps-otp { margin-top: 8px; }
+.adm-ps-amount { font-size: 28px; font-weight: 800; color: var(--gold, #FFB800); margin: 2px 0 10px; }
+.adm-ps-dl { display: grid; grid-template-columns: minmax(0, 42%) minmax(0, 1fr); gap: 8px 10px; margin: 0 0 10px; font-size: 13px; }
+.adm-ps-dl dt { color: var(--muted, #a7bbb6); }
+.adm-ps-dl dd { margin: 0; color: var(--text, #f5f2e9); font-weight: 700; overflow-wrap: anywhere; }
+@media (max-width: 420px) {
+  .adm-ps-dl { grid-template-columns: minmax(0, 1fr); gap: 2px 0; }
+  .adm-ps-dl dd { margin-bottom: 6px; }
+}
