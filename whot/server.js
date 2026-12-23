@@ -3435,8 +3435,29 @@ wss.on('connection', (ws) => {
           return;
         }
         const id = crypto.randomBytes(6).toString('hex');
-        challenges.set(id, { id, fromId: rec.presenceId, fromName: meName, toId: targetId, expiresAt: Date.now() + 30000 });
-        presenceSend(targetId, { type: 'challenge_incoming', id, fromName: meName, stakeNaira: 0 });
+        // Game settings picked by the challenger. A staked challenge links to a table the challenger already created.
+        const maxPlayers = Math.min(6, Math.max(2, Math.round(Number(msg.maxPlayers) || 2)));
+        const rules = engine.normalizeRules(msg.rules && typeof msg.rules === 'object' ? msg.rules : { mode: 'standard' });
+        let code = null, stakeNaira = 0;
+        if (msg.code) {
+          const linked = rooms.get(String(msg.code).toUpperCase());
+          if (!linked || linked.hostId !== rec.presenceId || linked.status !== 'lobby') {
+            sendTo(rec, { type: 'error', message: 'That challenge table is not open.' });
+            return;
+          }
+          if (linked.stakeNaira > 0 && String(targetId).startsWith('g_')) {
+            sendTo(rec, { type: 'error', message: 'Guests cannot be challenged to a staked game. Send a free challenge instead.' });
+            return;
+          }
+          code = linked.code;
+          stakeNaira = linked.stakeNaira;
+          challenges.set(id, { id, fromId: rec.presenceId, fromName: meName, toId: targetId, expiresAt: Date.now() + 120000, code, stakeNaira, maxPlayers: linked.maxPlayers, rules: linked.rules });
+          presenceSend(targetId, { type: 'challenge_incoming', id, fromName: meName, stakeNaira, code, maxPlayers: linked.maxPlayers, rulesMode: linked.rules && linked.rules.mode === 'custom' ? 'custom' : 'standard' });
+          sendTo(rec, { type: 'challenge_sent', id, toName: target.name });
+          return;
+        }
+        challenges.set(id, { id, fromId: rec.presenceId, fromName: meName, toId: targetId, expiresAt: Date.now() + 30000, code: null, stakeNaira: 0, maxPlayers, rules });
+        presenceSend(targetId, { type: 'challenge_incoming', id, fromName: meName, stakeNaira: 0, maxPlayers, rulesMode: rules && rules.mode === 'custom' ? 'custom' : 'standard' });
         sendTo(rec, { type: 'challenge_sent', id, toName: target.name });
         return;
       }
@@ -3452,7 +3473,15 @@ wss.on('connection', (ws) => {
         if (!hostRec) { sendTo(rec, { type: 'error', message: 'The challenger went offline.' }); return; }
         const host = { id: ch.fromId, name: ch.fromName, email: null, account: !String(ch.fromId).startsWith('g_') };
         const guest = { id: rec.presenceId, name: rec.presenceName, email: null, account: !String(rec.presenceId).startsWith('g_') };
-        const made = createRoom(host, { stakeNaira: 0, maxPlayers: 2, isPrivate: true, rules: { mode: 'standard' } });
+        if (ch.code) {
+          // Staked (or linked) challenge: the table already exists. The challenged player joins it through the normal join path.
+          const linked = rooms.get(ch.code);
+          if (!linked || linked.status !== 'lobby') { sendTo(rec, { type: 'error', message: 'That challenge table is no longer open.' }); return; }
+          presenceSend(ch.fromId, { type: 'challenge_accepted', code: linked.code });
+          sendTo(rec, { type: 'challenge_accepted', code: linked.code });
+          return;
+        }
+        const made = createRoom(host, { stakeNaira: 0, maxPlayers: ch.maxPlayers || 2, isPrivate: true, rules: ch.rules || { mode: 'standard' } });
         if (!made.room) { sendTo(rec, { type: 'error', message: 'The table could not be created.' }); return; }
         const joined = joinRoom(made.room, guest);
         if (joined.status !== 200) { sendTo(rec, { type: 'error', message: joined.body.message }); return; }

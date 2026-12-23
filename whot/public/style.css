@@ -1604,3 +1604,29 @@ input,select{font-size:16px}
 .table-topbar .top-actions .btn-sm{min-height:40px;min-width:40px;padding:6px 9px}
 .table-topbar .top-actions .icon-btn{width:40px;height:40px}
 }
+
+/* Home Screen app (black-translucent status bar): keep every header below the status bar / notch */
+:root{--sat:env(safe-area-inset-top, 0px);--sab:env(safe-area-inset-bottom, 0px);--sal:env(safe-area-inset-left, 0px);--sar:env(safe-area-inset-right, 0px)}
+body{padding-top:0;padding-left:var(--sal);padding-right:var(--sar)}
+.topbar{margin-top:var(--sat)}
+.table-wrap{padding-left:calc(12px + var(--sal));padding-right:calc(12px + var(--sar))}
+.wrap{padding-left:calc(14px + var(--sal));padding-right:calc(14px + var(--sar))}
+.home-tabs{padding-left:var(--sal);padding-right:var(--sar)}
+
+/* Chat button sits inline at the right of the turn row, never over the turn bar or hand */
+.turn-line{display:flex;align-items:center;gap:10px}
+.turn-main{flex:1 1 auto;min-width:0}
+.turn-zone .tease-fab{position:static;right:auto;bottom:auto;flex:0 0 auto;width:48px;height:48px;min-width:44px;min-height:44px;font-size:22px;margin:0;padding:0}
+
+/* Short tables (small phones, or Home Screen app under the status bar): shrink the piles so they never spill onto the turn row */
+.table-centre{container-type:size}
+@container (max-height: 262px) {
+.pile .card{width:80px;height:114px}
+.pile-label{margin-top:10px}
+.table-centre{gap:6px}
+}
+@container (max-height: 222px) {
+.pile .card{width:68px;height:97px}
+.pile-label{margin-top:6px}
+.table-centre{gap:4px;padding:2px 0}
+}
