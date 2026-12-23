@@ -2227,6 +2227,7 @@ function contentType(file) {
   if (file.endsWith('.webmanifest')) return 'application/manifest+json; charset=utf-8';
   if (file.endsWith('.svg')) return 'image/svg+xml';
   if (file.endsWith('.json')) return 'application/json; charset=utf-8';
+  if (file.endsWith('.mp4')) return 'video/mp4';
   return 'application/octet-stream';
 }
 function sendFile(res, file, cache) {
@@ -3644,8 +3645,44 @@ const server = http.createServer((req, res) => {
     }
     return;
   }
-  if (pathname === '/style.css' || pathname === '/app.js' || pathname === '/gaps.css' || pathname === '/gaps.js' || pathname === '/voice.js' || pathname === '/voice.css') {
+  if (pathname === '/style.css' || pathname === '/app.js' || pathname === '/gaps.css' || pathname === '/gaps.js' || pathname === '/voice.js' || pathname === '/voice.css' || pathname === '/install-guide.css' || pathname === '/install-guide.js') {
     sendFile(res, path.join(PUBLIC, pathname.slice(1)), 'no-cache');
+    return;
+  }
+  if (pathname === '/install-guide.mp4') {
+    const file = path.join(PUBLIC, 'install-guide.mp4');
+    try {
+      const stat = fs.statSync(file);
+      const total = stat.size;
+      const range = req.headers.range;
+      const baseHeaders = {
+        'Content-Type': 'video/mp4',
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'public, max-age=86400',
+        'X-Content-Type': 'nosniff',
+      };
+      if (range && /^bytes=\d*-\d*$/.test(range)) {
+        const [sStr, eStr] = range.replace(/^bytes=/, '').split('-');
+        const start = sStr === '' ? Math.max(0, total - Number(eStr || 0)) : Number(sStr);
+        const end = eStr === '' ? total - 1 : Math.min(total - 1, Number(eStr));
+        if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= total) {
+          res.writeHead(416, { 'Content-Range': 'bytes */' + total });
+          res.end();
+          return;
+        }
+        res.writeHead(206, Object.assign({}, baseHeaders, {
+          'Content-Range': 'bytes ' + start + '-' + end + '/' + total,
+          'Content-Length': String(end - start + 1),
+        }));
+        fs.createReadStream(file, { start, end }).pipe(res);
+        return;
+      }
+      res.writeHead(200, Object.assign({}, baseHeaders, { 'Content-Length': String(total) }));
+      fs.createReadStream(file).pipe(res);
+    } catch (e) {
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('Not found');
+    }
     return;
   }
   if (pathname.startsWith('/vendor/')) {
