@@ -38,6 +38,10 @@
     withdrawals: [],
     wdFilter: 'all',
     legacyQueue: null,
+    psBalance: null,
+    psEnabled: false,
+    psConfirm: null, // { id, preview, balance, sending }
+    psOtp: {}, // withdrawalId -> typed otp
     rooms: [],
     roomFilter: 'all',
     selectedRoom: null,
@@ -130,6 +134,8 @@
           req('GET', '/api/admin/music').catch(() => null)
         ]);
         ui.dashboard = dash;
+        ui.psBalance = dash.paystackBalance || null;
+        ui.psEnabled = !!dash.paystackPayouts;
         ui.music = mus;
       } else if (t === 'cup') {
         ui.cup = await req('GET', '/api/admin/cup');
@@ -158,6 +164,8 @@
           req('GET', '/api/admin/queue').catch(() => null)
         ]);
         ui.withdrawals = wds.withdrawals || [];
+        ui.psBalance = wds.paystackBalance || null;
+        ui.psEnabled = !!wds.paystackPayouts;
         ui.legacyQueue = q;
       } else if (t === 'tables') {
         const qs = ui.roomFilter !== 'all' ? ('?status=' + encodeURIComponent(ui.roomFilter)) : '';
@@ -309,6 +317,21 @@
       '</div></div>';
   }
 
+  function psBalanceCard() {
+    const b = ui.psBalance;
+    let val = '—';
+    let sub = '';
+    if (!ui.psEnabled) { val = 'Not set up'; sub = 'Paystack key is not set on the server.'; }
+    else if (b && b.ok) { val = fmtKobo(b.balanceKobo); sub = 'Available for Paystack payouts'; }
+    else { val = 'Unavailable'; sub = (b && b.message) || 'Could not read the Paystack balance.'; }
+    return '<div class="adm-card adm-ps-balance">' +
+      '<div class="adm-ps-balance-main"><span class="adm-kpi-label">Paystack balance</span>' +
+      '<span class="adm-ps-balance-val">' + esc(val) + '</span>' +
+      '<span class="adm-kpi-sub">' + esc(sub) + '</span></div>' +
+      '<button type="button" class="adm-btn-sm" data-adm="ps-balance-refresh">Refresh</button>' +
+    '</div>';
+  }
+
   function renderDashboard() {
     const d = ui.dashboard;
     if (!d) return '<div class="adm-card"><div class="adm-empty">Loading dashboard…</div></div>';
@@ -320,6 +343,7 @@
       '<div class="adm-kpi"><span class="adm-kpi-label">Today house fees</span><span class="adm-kpi-val">' + fmtKobo(d.todayHouseFeesKobo) + '</span></div>' +
       '<div class="adm-kpi"><span class="adm-kpi-label">Pending withdrawals</span><span class="adm-kpi-val">' + esc(d.pendingWithdrawalsCount) + '</span><span class="adm-kpi-sub">' + fmtKobo(d.pendingWithdrawalsKobo) + '</span></div>' +
     '</div>' +
+    psBalanceCard() +
     '<div class="adm-card">' +
       '<h2>Desk Overview <span class="adm-pill adm-pill-gold">House fee ' + esc(d.housePercent) + '% (read-only)</span></h2>' +
       '<p class="adm-note">Payments: <b>' + esc(d.payMode) + '</b> · Payouts: <b>' + esc(d.payoutMode) + '</b> · Players: <b>' + esc(d.totalPlayers) + '</b> · Banned: <b>' + esc(d.bannedCount) + '</b></p>' +
@@ -451,31 +475,59 @@
       { id: 'requested', label: 'Requested' },
       { id: 'processing', label: 'Processing' },
       { id: 'paid', label: 'Paid' },
-      { id: 'returned', label: 'Returned' }
+      { id: 'returned', label: 'Returned' },
+      { id: 'failed', label: 'Failed' }
     ].map((c) => '<button type="button" class="adm-chip' + (ui.wdFilter === c.id ? ' active' : '') + '" data-adm="wd-filter" data-val="' + c.id + '">' + esc(c.label) + '</button>').join('');
 
-    const pillCls = (st) => st === 'paid' ? 'adm-pill-ok' : st === 'returned' ? 'adm-pill-danger' : st === 'processing' ? 'adm-pill-warn' : 'adm-pill-gold';
+    const pillCls = (st) => st === 'paid' ? 'adm-pill-ok' : (st === 'returned' || st === 'failed') ? 'adm-pill-danger' : st === 'processing' ? 'adm-pill-warn' : 'adm-pill-gold';
 
     const rows = ui.withdrawals.length
       ? ui.withdrawals.map((w) => {
           const bankStr = w.bank ? (w.bank.bankName + ' · ' + (w.bank.accountNumber || ('••••' + w.bank.last4)) + ' · ' + w.bank.accountName) : 'No bank details';
-          const canAct = w.status === 'requested' || w.status === 'processing';
+          const ps = w.paystack || null;
+          const psState = ps ? ps.state : null;
+          const inFlight = psState === 'sending' || psState === 'processing' || psState === 'otp';
+          const canAct = (w.status === 'requested' || w.status === 'processing') && !inFlight;
+          const canSend = canAct && !!w.bank;
+          let psLine = '';
+          if (psState === 'otp') psLine = '<div class="adm-ps-line adm-ps-line-warn">Paystack is waiting for the transfer OTP.</div>';
+          else if (inFlight) psLine = '<div class="adm-ps-line">Sent via Paystack · waiting for the bank to confirm.</div>';
+          else if (psState === 'paid') psLine = '<div class="adm-ps-line adm-ps-line-ok">Paid via Paystack.</div>';
+          else if (w.status === 'failed') psLine = '<div class="adm-ps-line adm-ps-line-err">' + esc(ps && ps.failReason ? ps.failReason : 'Paystack transfer failed.') + ' Returned to winnings.</div>';
+          else if (ps && ps.lastError) psLine = '<div class="adm-ps-line adm-ps-line-err">Last Paystack error: ' + esc(ps.lastError) + '</div>';
+          const pillText = psState === 'otp' && w.status === 'processing' ? 'OTP needed' : w.status;
+          let actions = '';
+          if (canAct) {
+            actions = '<div class="adm-row-actions">' +
+              (canSend ? '<button type="button" class="adm-btn-sm adm-btn-gold" data-adm="ps-send-ask" data-id="' + esc(w.id) + '">Send via Paystack</button>' : '') +
+              (w.status === 'requested' ? '<button type="button" class="adm-btn-sm" data-adm="wd-processing" data-id="' + esc(w.id) + '">Processing</button>' : '') +
+              '<button type="button" class="adm-btn-sm adm-btn-ok" data-adm="wd-paid-ask" data-id="' + esc(w.id) + '" data-label="' + esc(w.name + ' (' + fmtKobo(w.amountKobo) + ')') + '">Mark Paid</button>' +
+              '<button type="button" class="adm-btn-sm adm-btn-danger" data-adm="wd-return-ask" data-id="' + esc(w.id) + '" data-label="' + esc(w.name + ' (' + fmtKobo(w.amountKobo) + ')') + '">Return to wallet</button>' +
+            '</div>';
+          } else if (inFlight) {
+            actions = '<div class="adm-row-actions">' +
+              '<button type="button" class="adm-btn-sm" data-adm="ps-check" data-id="' + esc(w.id) + '">Check status</button>' +
+            '</div>';
+            if (psState === 'otp') {
+              actions += '<div class="adm-ps-otp">' +
+                '<input id="adm-ps-otp-' + esc(w.id) + '" class="adm-input" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="OTP from Paystack" value="' + esc(ui.psOtp[w.id] || '') + '" data-ps-otp="' + esc(w.id) + '">' +
+                '<div class="adm-row-actions">' +
+                  '<button type="button" class="adm-btn-sm adm-btn-gold" data-adm="ps-otp" data-id="' + esc(w.id) + '">Confirm OTP</button>' +
+                  '<button type="button" class="adm-btn-sm" data-adm="ps-resend-otp" data-id="' + esc(w.id) + '">Resend OTP</button>' +
+                '</div></div>';
+            }
+          }
           return '<div class="adm-row-card">' +
             '<div class="adm-row-top">' +
               '<div>' +
                 '<div class="adm-row-title">' + esc(w.name) + ' — ' + fmtKobo(w.amountKobo) + '</div>' +
                 '<div class="adm-row-meta">' + esc(bankStr) + '</div>' +
-                '<div class="adm-row-meta">Requested ' + esc(fmtWat(w.requestedAt)) + (w.paidAt ? ' · Paid ' + esc(fmtWat(w.paidAt)) : '') + (w.note ? ' · ' + esc(w.note) : '') + '</div>' +
+                '<div class="adm-row-meta">Requested ' + esc(fmtWat(w.requestedAt)) + (w.paidAt ? ' · Paid ' + esc(fmtWat(w.paidAt)) : '') + (w.note && w.status !== 'failed' ? ' · ' + esc(w.note) : '') + '</div>' +
               '</div>' +
-              '<span class="adm-pill ' + pillCls(w.status) + '">' + esc(w.status) + '</span>' +
+              '<span class="adm-pill ' + pillCls(w.status) + '">' + esc(pillText) + '</span>' +
             '</div>' +
-            (canAct
-              ? '<div class="adm-row-actions">' +
-                  (w.status === 'requested' ? '<button type="button" class="adm-btn-sm" data-adm="wd-processing" data-id="' + esc(w.id) + '">Processing</button>' : '') +
-                  '<button type="button" class="adm-btn-sm adm-btn-ok" data-adm="wd-paid-ask" data-id="' + esc(w.id) + '" data-label="' + esc(w.name + ' (' + fmtKobo(w.amountKobo) + ')') + '">Mark Paid</button>' +
-                  '<button type="button" class="adm-btn-sm adm-btn-danger" data-adm="wd-return-ask" data-id="' + esc(w.id) + '" data-label="' + esc(w.name + ' (' + fmtKobo(w.amountKobo) + ')') + '">Return to wallet</button>' +
-                '</div>'
-              : '') +
+            psLine +
+            actions +
           '</div>';
         }).join('')
       : '<div class="adm-empty">No withdrawals in this view.</div>';
@@ -498,7 +550,8 @@
           ).join('') + '</div>'
       : '';
 
-    return '<div class="adm-card">' +
+    return psBalanceCard() +
+    '<div class="adm-card">' +
       '<h2>Withdrawals</h2>' +
       '<div class="adm-chips">' + filters + '</div>' +
       rows +
@@ -791,6 +844,32 @@
       '</div></div>';
   }
 
+  function renderPsConfirmSheet() {
+    const c = ui.psConfirm;
+    if (!c) return '';
+    const p = c.preview || {};
+    const bal = c.balance;
+    const low = bal && bal.ok && bal.balanceKobo < p.amountKobo;
+    return '<div class="adm-modal-backdrop" style="z-index:985" data-adm-backdrop="ps-confirm">' +
+      '<div class="adm-sheet" role="dialog" aria-label="Send via Paystack">' +
+        '<div class="adm-sheet-head"><h3>Send via Paystack</h3>' +
+        '<button type="button" class="adm-btn-sm" data-adm="ps-cancel">Cancel</button></div>' +
+        '<div class="adm-ps-amount">' + fmtKobo(p.amountKobo) + '</div>' +
+        '<dl class="adm-ps-dl">' +
+          '<dt>Bank</dt><dd>' + esc(p.bankName) + ' · ' + esc(p.accountNumber) + '</dd>' +
+          '<dt>Name saved by player</dt><dd>' + esc(p.storedName) + '</dd>' +
+          '<dt>Name on bank account</dt><dd>' + esc(p.resolvedName) + ' ' + (p.nameMatch ? '<span class="adm-pill adm-pill-ok">Match</span>' : '<span class="adm-pill adm-pill-danger">Mismatch</span>') + '</dd>' +
+          '<dt>Paystack balance</dt><dd>' + (bal && bal.ok ? fmtKobo(bal.balanceKobo) : 'Unavailable') + '</dd>' +
+        '</dl>' +
+        (low ? '<div class="adm-banner adm-banner-err">The Paystack balance is lower than this payout. Top it up, or the send will be refused and nothing moves.</div>' : '') +
+        '<p class="adm-note">The money leaves the Paystack balance and goes to this bank account. It is only sent once.</p>' +
+        '<div class="adm-row-actions">' +
+          '<button type="button" class="adm-btn-sm" style="flex:1" data-adm="ps-cancel">Cancel</button>' +
+          '<button type="button" class="adm-btn-sm adm-btn-gold" style="flex:1" data-adm="ps-send-go"' + (c.sending ? ' disabled' : '') + '>' + (c.sending ? 'Sending…' : 'Send ' + fmtKobo(p.amountKobo)) + '</button>' +
+        '</div>' +
+      '</div></div>';
+  }
+
   function renderConfirmSheet() {
     const c = ui.confirm;
     if (!c) return '';
@@ -852,6 +931,7 @@
     renderPlayerSheet() +
     renderRoomSheet() +
     renderConfirmSheet() +
+    renderPsConfirmSheet() +
     renderResetSheet() +
     renderRecoveryCodes() +
     toastHtml();
@@ -880,6 +960,8 @@
         ui.auditQ = t.value;
         clearTimeout(searchTimer);
         searchTimer = setTimeout(() => loadTabData('audit'), 220);
+      } else if (t.hasAttribute && t.hasAttribute('data-ps-otp')) {
+        ui.psOtp[t.getAttribute('data-ps-otp')] = t.value;
       } else if (t.id === 'adm-confirm-reason' && ui.confirm) {
         ui.confirm.reasonValue = t.value;
       } else if (t.id === 'adm-confirm-code' && ui.confirm) {
@@ -1201,6 +1283,82 @@
               setFlash(true, 'Wallet adjustment recorded in ledger.');
             }
           });
+          return;
+        }
+
+        // Paystack payouts
+        if (act === 'ps-balance-refresh') {
+          await loadTabData(ui.tab);
+          const b = ui.psBalance;
+          if (b && b.ok) setFlash(true, 'Paystack balance: ' + fmtKobo(b.balanceKobo) + '.');
+          else setFlash(false, (b && b.message) || 'Could not read the Paystack balance.');
+          return;
+        }
+        if (act === 'ps-send-ask') {
+          const id = el.getAttribute('data-id');
+          try {
+            const out = await req('POST', '/api/admin/withdrawals/' + encodeURIComponent(id) + '/paystack/preview', {});
+            ui.psConfirm = { id, preview: out.preview, balance: out.balance, sending: false };
+            paint();
+          } catch (e) {
+            await loadTabData('withdrawals');
+            setFlash(false, e.message || 'Could not check this bank account.');
+          }
+          return;
+        }
+        if (act === 'ps-cancel') { if (ui.psConfirm && ui.psConfirm.sending) return; ui.psConfirm = null; paint(); return; }
+        if (act === 'ps-send-go' && ui.psConfirm) {
+          const c = ui.psConfirm;
+          if (c.sending) return;
+          c.sending = true;
+          paint();
+          let ok = false; let msg = '';
+          try {
+            const out = await req('POST', '/api/admin/withdrawals/' + encodeURIComponent(c.id) + '/paystack/send', {});
+            ok = true; msg = out.message || 'Sent to Paystack.';
+          } catch (e) {
+            msg = e.message || 'Paystack send failed.';
+          }
+          ui.psConfirm = null;
+          await loadTabData('withdrawals');
+          setFlash(ok, msg);
+          return;
+        }
+        if (act === 'ps-check') {
+          const id = el.getAttribute('data-id');
+          try {
+            const out = await req('POST', '/api/admin/withdrawals/' + encodeURIComponent(id) + '/paystack/check', {});
+            await loadTabData('withdrawals');
+            setFlash(true, out.message || 'Status checked.');
+          } catch (e) {
+            await loadTabData('withdrawals');
+            setFlash(false, e.message || 'Could not check status.');
+          }
+          return;
+        }
+        if (act === 'ps-otp') {
+          const id = el.getAttribute('data-id');
+          const inp = document.getElementById('adm-ps-otp-' + id);
+          const otp = ((inp ? inp.value : ui.psOtp[id]) || '').trim();
+          if (!/^[0-9]{4,8}$/.test(otp)) { setFlash(false, 'Enter the OTP Paystack sent.'); return; }
+          try {
+            const out = await req('POST', '/api/admin/withdrawals/' + encodeURIComponent(id) + '/paystack/otp', { otp });
+            delete ui.psOtp[id];
+            await loadTabData('withdrawals');
+            setFlash(true, out.message || 'OTP accepted.');
+          } catch (e) {
+            setFlash(false, e.message || 'OTP was not accepted.');
+          }
+          return;
+        }
+        if (act === 'ps-resend-otp') {
+          const id = el.getAttribute('data-id');
+          try {
+            const out = await req('POST', '/api/admin/withdrawals/' + encodeURIComponent(id) + '/paystack/resend-otp', {});
+            setFlash(true, out.message || 'Paystack sent a new OTP.');
+          } catch (e) {
+            setFlash(false, e.message || 'Could not resend the OTP.');
+          }
           return;
         }
 

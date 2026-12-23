@@ -93,7 +93,7 @@ function createAdminOps(deps) {
     voidStakedRoom, queueRefund, releaseBalanceStake, closeIdleFreeRoom,
     roomLastActivityAt, persistRooms, broadcast, auditRoom, announceRoom,
     adminToken, adminOk, clientIp, allow, readJson, json,
-    moneyView, playerById
+    moneyView, playerById, adminPayouts
   } = deps;
 
   const settingsFile = path.join(DATA_DIR, 'admin-settings.json');
@@ -490,6 +490,7 @@ function createAdminOps(deps) {
     const s = String(w && w.status || 'queued');
     if (s === 'paid' || s === 'paid-manual') return 'paid';
     if (s === 'rejected' || s === 'returned') return 'returned';
+    if (s === 'failed') return 'failed';
     if (s === 'processing' || s === 'sent' || s === 'sending') return 'processing';
     return 'requested';
   }
@@ -519,7 +520,9 @@ function createAdminOps(deps) {
       requestedAt: w.at || null,
       updatedAt: w.updatedAt || w.at || null,
       paidAt: w.paidAt || null,
-      rejectedAt: w.rejectedAt || null
+      rejectedAt: w.rejectedAt || null,
+      failedAt: w.failedAt || null,
+      paystack: adminPayouts ? adminPayouts.payoutView(w) : null
     };
   }
 
@@ -636,7 +639,22 @@ function createAdminOps(deps) {
     // 1. Dashboard
     if (pathname === '/api/admin/dashboard' && req.method === 'GET') {
       if (!requireAdminRead(req, res)) return true;
-      json(res, 200, computeDashboard());
+      const dash = computeDashboard();
+      if (!adminPayouts) { json(res, 200, dash); return true; }
+      guard(async () => {
+        dash.paystackBalance = await adminPayouts.balance(url.searchParams.get('fresh') === '1');
+        dash.paystackPayouts = adminPayouts.enabled;
+        json(res, 200, dash);
+      });
+      return true;
+    }
+
+    if (pathname === '/api/admin/paystack/balance' && req.method === 'GET') {
+      if (!requireAdminRead(req, res)) return true;
+      guard(async () => {
+        const b = adminPayouts ? await adminPayouts.balance(url.searchParams.get('fresh') === '1') : { ok: false, balanceKobo: null, message: 'Paystack payouts are not set up.' };
+        json(res, 200, Object.assign({ enabled: !!(adminPayouts && adminPayouts.enabled) }, b));
+      });
       return true;
     }
 
@@ -1006,6 +1024,32 @@ function createAdminOps(deps) {
       return true;
     }
 
+    // 5a. Paystack payouts for one withdrawal
+    const psMatch = pathname.match(/^\/api\/admin\/withdrawals\/([^/]+)\/paystack\/(preview|send|check|otp|resend-otp)$/);
+    if (psMatch && req.method === 'POST') {
+      if (!adminPayouts) { json(res, 503, { ok: false, message: 'Paystack payouts are not set up.' }); return true; }
+      if (!requireAdminWrite(req, res)) return true;
+      const wdId = decodeURIComponent(psMatch[1]);
+      const op = psMatch[2];
+      const ip = clientIp(req);
+      if (!allow('admin-paystack:' + ip, 30, 60 * 1000)) {
+        json(res, 429, { ok: false, error: 'rate', message: 'Too many Paystack payout actions. Wait a moment and try again.' });
+        return true;
+      }
+      guard(async () => {
+        let body = {};
+        try { body = (await readJson(req)) || {}; } catch (e) { body = {}; }
+        let out;
+        if (op === 'preview') out = await adminPayouts.preview(wdId, ip);
+        else if (op === 'send') out = await adminPayouts.send(wdId, ip);
+        else if (op === 'check') out = await adminPayouts.check(wdId, ip);
+        else if (op === 'otp') out = await adminPayouts.finalizeOtp(wdId, body.otp, ip);
+        else out = await adminPayouts.resendOtp(wdId, ip);
+        json(res, out.status, out.body);
+      });
+      return true;
+    }
+
     // 5. Withdrawals
     if (pathname === '/api/admin/withdrawals' && req.method === 'GET') {
       if (!requireAdminRead(req, res)) return true;
@@ -1016,7 +1060,11 @@ function createAdminOps(deps) {
       if (statusFilter !== 'all') {
         rows = rows.filter((r) => r.status === statusFilter);
       }
-      json(res, 200, { ok: true, withdrawals: rows });
+      if (!adminPayouts) { json(res, 200, { ok: true, withdrawals: rows }); return true; }
+      guard(async () => {
+        const bal = await adminPayouts.balance(url.searchParams.get('fresh') === '1');
+        json(res, 200, { ok: true, withdrawals: rows, paystackBalance: bal, paystackPayouts: adminPayouts.enabled });
+      });
       return true;
     }
 
@@ -1035,6 +1083,9 @@ function createAdminOps(deps) {
           const w = (balancesStore.doc.withdrawals || {})[wdId] ||
             Object.values(balancesStore.doc.withdrawals || {}).find((x) => x.payoutId === wdId);
           if (!w) return { status: 404, body: { ok: false, message: 'Withdrawal not found.' } };
+          if (adminPayouts && adminPayouts.inFlight(w)) {
+            return { status: 409, body: { ok: false, message: 'Paystack is handling this withdrawal (' + w.ps.state + '). Use Check status instead.' } };
+          }
           const cur = normalizedWithdrawalStatus(w);
           const before = { status: cur, rawStatus: w.status, paidAt: w.paidAt || null, note: w.note || null };
 
@@ -1075,6 +1126,9 @@ function createAdminOps(deps) {
           }
           if (cur === 'paid') {
             return { status: 409, body: { ok: false, message: 'This withdrawal was already paid and cannot be returned.' } };
+          }
+          if (cur === 'failed') {
+            return { status: 200, before, after: before, body: { ok: true, already: true, withdrawal: withdrawalRow(w), balanceKobo: balanceOf(w.accountId) } };
           }
           if (cur === 'returned') {
             return { status: 200, before, after: before, body: { ok: true, already: true, withdrawal: withdrawalRow(w), balanceKobo: balanceOf(w.accountId) } };
