@@ -1,3 +1,5 @@
+// Block iOS pinch zoom (Safari ignores user-scalable=no); double-tap zoom is off via touch-action.
+['gesturestart','gesturechange','gestureend'].forEach(function (t) { document.addEventListener(t, function (e) { e.preventDefault(); }, { passive: false }); });
 /* Research-gaps UI module for Kolopoly Whot.
    Self-contained helpers for items 6, 8, 9, 10, 11, 12, 13. */
 (function () {
