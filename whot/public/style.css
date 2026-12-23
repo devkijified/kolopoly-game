@@ -1107,6 +1107,7 @@ body[data-view='table'] .toast {
   font-size: 12.5px;
 }
 .toast {
+  pointer-events: none;
   background: rgba(16,32,28,.94); color: var(--cream);
   border: 2.5px solid var(--gold); border-radius: 999px;
   box-shadow: 0 8px 20px rgba(0,0,0,.45);
@@ -1545,7 +1546,11 @@ body { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inse
 .h2h-line{display:block;background:none;border:0;color:#8a6d00;font-size:13px;font-weight:700;padding:2px 0;margin-top:2px;min-height:0;white-space:nowrap}
 
 /* Compact home + Wallet */
-.wrap-home{padding-bottom:calc(92px + env(safe-area-inset-bottom))}
+.wrap-home{padding-bottom:calc(132px + env(safe-area-inset-bottom))}
+.music-banner{display:block;margin:-6px 0 10px;padding:0 6px;pointer-events:none;color:var(--gold);font-size:12px;font-weight:600;line-height:18px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:opacity .3s ease}
+body[data-view='table'] .music-banner{margin:-4px 0 4px}
+body[data-view='lobby'] .music-banner{margin:-2px 0 8px}
+.music-banner.out{opacity:0}
 .home-tabs{position:fixed;left:0;right:0;bottom:0;z-index:60;display:grid;grid-template-columns:repeat(4,1fr);background:#0b2a2a;border-top:3px solid #10201c;padding-bottom:env(safe-area-inset-bottom)}
 .home-tab{min-height:56px;background:transparent;border:0;color:#fff6e3;font:inherit;font-weight:700;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;cursor:pointer}
 .home-tab.on{background:#ffb800;color:#10201c}
@@ -1589,3 +1594,39 @@ input,select{font-size:16px}
 .result-overlay{padding-top:calc(96px + env(safe-area-inset-top))}
 .result-overlay .overlay-card{max-height:calc(100dvh - 112px - env(safe-area-inset-top) - env(safe-area-inset-bottom))}
 .tease-fab{bottom:calc(210px + env(safe-area-inset-bottom))}
+
+/* Narrow phones: keep every table header control on one line inside the screen */
+@media (max-width:430px){
+.table-topbar{gap:6px}
+.table-topbar .brand>span:not(.brand-mark){display:none}
+.table-topbar .brand{min-width:40px;min-height:40px;justify-content:center}
+.table-topbar .top-actions{gap:5px;flex-wrap:nowrap}
+.table-topbar .top-actions .btn-sm{min-height:40px;min-width:40px;padding:6px 9px}
+.table-topbar .top-actions .icon-btn{width:40px;height:40px}
+}
+
+/* Home Screen app (black-translucent status bar): keep every header below the status bar / notch */
+:root{--sat:env(safe-area-inset-top, 0px);--sab:env(safe-area-inset-bottom, 0px);--sal:env(safe-area-inset-left, 0px);--sar:env(safe-area-inset-right, 0px)}
+body{padding-top:0;padding-left:var(--sal);padding-right:var(--sar)}
+.topbar{margin-top:var(--sat)}
+.table-wrap{padding-left:calc(12px + var(--sal));padding-right:calc(12px + var(--sar))}
+.wrap{padding-left:calc(14px + var(--sal));padding-right:calc(14px + var(--sar))}
+.home-tabs{padding-left:var(--sal);padding-right:var(--sar)}
+
+/* Chat button sits inline at the right of the turn row, never over the turn bar or hand */
+.turn-line{display:flex;align-items:center;gap:10px}
+.turn-main{flex:1 1 auto;min-width:0}
+.turn-zone .tease-fab{position:static;right:auto;bottom:auto;flex:0 0 auto;width:48px;height:48px;min-width:44px;min-height:44px;font-size:22px;margin:0;padding:0}
+
+/* Short tables (small phones, or Home Screen app under the status bar): shrink the piles so they never spill onto the turn row */
+.table-centre{container-type:size}
+@container (max-height: 262px) {
+.pile .card{width:80px;height:114px}
+.pile-label{margin-top:10px}
+.table-centre{gap:6px}
+}
+@container (max-height: 222px) {
+.pile .card{width:68px;height:97px}
+.pile-label{margin-top:6px}
+.table-centre{gap:4px;padding:2px 0}
+}

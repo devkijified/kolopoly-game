@@ -398,7 +398,7 @@ function startCustomMusic(fadeSec) {
     gain.gain.linearRampToValueAtTime(target, ctx.currentTime + (fadeSec || 4));
   } else if (gain) { gain.gain.value = target; }
   else el.volume = target;
-  toast('Now playing: ' + (musicCustom.name || 'Custom track'), true);
+  showMusicBanner('Now playing: ' + (musicCustom.name || 'Custom track'));
   const started = el.play();
   if (started && started.catch) started.catch(() => { if (customSrc === el) { customSrc = null; customGain = null; } });
 }
@@ -499,6 +499,51 @@ function showTeaseBubble(from, text) {
   b.textContent = from + ': ' + text; root.appendChild(b);
   while (root.children.length > 3) root.firstChild.remove();
   setTimeout(() => b.remove(), 4500);
+}
+let musicBannerText = '';
+let musicBannerTimer = 0;
+let musicBannerOutTimer = 0;
+let musicBannerFading = false;
+function placeMusicBanner() {
+  // Lives in normal flow right under the header, so it never covers content.
+  const bar = document.querySelector('#app .topbar');
+  let el = document.getElementById('music-banner');
+  if (!musicBannerText || !bar) { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'music-banner';
+    el.className = 'music-banner';
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-live', 'polite');
+  }
+  if (el.textContent !== musicBannerText) el.textContent = musicBannerText;
+  el.classList.toggle('out', musicBannerFading);
+  if (bar.nextElementSibling !== el) bar.parentNode.insertBefore(el, bar.nextSibling);
+}
+function showMusicBanner(text) {
+  clearTimeout(musicBannerTimer);
+  clearTimeout(musicBannerOutTimer);
+  const old = document.getElementById('music-banner');
+  if (old) old.remove();
+  musicBannerText = text;
+  musicBannerFading = false;
+  placeMusicBanner();
+  const el = document.getElementById('music-banner');
+  if (el) el.classList.remove('out');
+  musicBannerTimer = setTimeout(() => {
+    musicBannerFading = true;
+    const cur = document.getElementById('music-banner');
+    if (cur) cur.classList.add('out');
+    musicBannerOutTimer = setTimeout(() => {
+      musicBannerText = '';
+      musicBannerFading = false;
+      const gone = document.getElementById('music-banner');
+      if (gone) gone.remove();
+    }, 320);
+  }, 3000);
+}
+if (window.MutationObserver) {
+  new MutationObserver(() => { if (musicBannerText) placeMusicBanner(); }).observe(document.getElementById('app'), { childList: true, subtree: true });
 }
 function toast(text, big) {
   if (document.querySelector('.sheet')) return;
@@ -677,7 +722,13 @@ function openSheet(html) {
   const first = $('.sheet input, .sheet button:not(.x-btn)');
   if (first && first.tagName === 'INPUT') { /* leave focus alone on phones */ }
 }
-function closeSheet() { $('#modal-root').innerHTML = ''; state.pendingWhotCardId = null; }
+function joinSheetHtml() {
+  return sheetHead('Join by code') + '<div class="sheet-body"><label class="field"><span>Table code</span>' +
+    '<input type="text" id="join-code" class="code-input" maxlength="8" placeholder="CODE" autocomplete="off" value="' + esc(state.joinCode || '') + '"></label>' +
+    (state.joinError ? '<div class="form-error" role="alert" id="join-error">' + esc(state.joinError) + '</div>' : '') +
+    '<button class="btn btn-green btn-block btn-big" data-action="join-code">Join</button></div>';
+}
+function closeSheet() { state.challengeSheet = false; $('#modal-root').innerHTML = ''; state.pendingWhotCardId = null; }
 function sheetHead(title) {
   return '<div class="sheet-head"><h2>' + esc(title) + '</h2>' +
     '<button class="x-btn" data-action="close-sheet" aria-label="Close">✕</button></div>';
@@ -695,7 +746,7 @@ function openRoomRowHtml(r) {
     '<span class="stake-pill' + (stake ? ' money' : '') + '">' + (stake ? fmtNaira(stake) : 'Free') + '</span></button>';
 }
 
-function onlinePanelHtml() {
+function onlinePanelHtml(inSheet) {
   const others = (state.onlinePlayers || []).filter((p) => p.id !== state.presenceId);
   const rows = others.length
     ? others.map((p) =>
@@ -707,7 +758,7 @@ function onlinePanelHtml() {
         : '<button class="btn btn-sm btn-gold" data-action="challenge" data-player-id="' + esc(p.id) + '">Challenge</button>') +
       '</div>').join('')
     : '<div class="empty-note">Nobody else is online right now. Share the link and challenge a friend when they arrive.</div>';
-  return '<div class="panel" id="online-panel"><h2>Online now</h2><div style="margin-top:10px">' + rows + '</div></div>';
+  return '<div class="panel" id="online-panel">' + (inSheet ? '' : '<h2>Online now</h2>') + '<div style="margin-top:' + (inSheet ? '0' : '10px') + '">' + rows + '</div></div>';
 }
 
 function lagosDateText(ts) {
@@ -865,7 +916,7 @@ function howtoPanelHtml() {
     '<div class="howto-item"><span class="num">14</span><b>General Market</b><br>Every other player picks 1. You play again.</div>' +
     '<div class="howto-item"><span class="num">20</span><b>Whot</b><br>Play it on anything and call the next shape.</div>' +
     '</div>' +
-    '<p class="muted" style="margin-top:10px">Down to 1 card? We shout <b>Last Card!</b> for you. Play it and it is <b>Check Up!</b> On staked tables the winner collects the pot after the house fee, straight to their bank.</p>' +
+    '<p class="muted" style="margin-top:10px">Down to 1 card? We shout <b>Last Card!</b> for you. Play it and it is <b>Check Up!</b> On staked tables the winner collects the pot after the house fee into their Whot wallet, and can withdraw to their bank from there.</p>' +
     '</div></div>' +
     (isStandalone ? '' : '<button class="btn btn-block" style="margin-top:10px;min-height:48px" data-action="get-app">Get the app</button>') +
     '</div>';
@@ -1055,7 +1106,7 @@ function renderHome() {
         '<button class="btn btn-sm" data-action="sign-out">Sign out</button></div>'
       : '<div class="signin-row"><span class="grow">Play free as a guest, or sign in.</span><button class="btn btn-sm btn-gold" data-action="open-auth">Sign in</button></div>') +
       streakPanelsHtml() + onlinePanelHtml() + howtoPanelHtml() +
-      '<p class="footer-note">Whot by <a href="https://kolopoly.fun">Kolopoly</a>. Free tables are for fun. Staked tables need sign in, and prizes are paid to your verified bank account.</p>';
+      '<p class="footer-note">Whot by <a href="https://kolopoly.fun">Kolopoly</a>. Free tables are for fun. Staked tables need sign in. Winnings go to your Whot wallet, and you can withdraw them to your bank from there.</p>';
   } else {
     body = (!signedIn
       ? '<section class="hero hero-short"><div class="hero-cards" aria-hidden="true">' + heroCards + '</div><h1 class="wordmark">WHOT</h1>' +
@@ -1172,7 +1223,7 @@ function createSheetHtml() {
       '<label class="field" style="margin-bottom:2px"><span>Or type your own stake (₦100 to ₦50,000)</span>' +
       '<input type="number" id="custom-stake" min="100" max="50000" step="50" inputmode="numeric" placeholder="e.g. 750" value="' + esc(c.customStake) + '"></label>';
     if (!state.player) {
-      body += '<div class="form-ok" style="margin-top:10px">Staked tables need sign in, so your prize can reach your bank. We will ask you to sign in when you create the table.</div>';
+      body += '<div class="form-ok" style="margin-top:10px">Staked tables need sign in so winnings can land in your Whot wallet, where you can withdraw them to your bank. We will ask you to sign in when you create the table.</div>';
     }
   }
 
@@ -1214,7 +1265,106 @@ function openCreate() {
   openSheet(createSheetHtml());
   bindCustomStake();
 }
+function challengeSheetHtml() {
+  const c = state.create;
+  const t = state.challengeTarget || {};
+  const stake = createStake();
+  const chips = [100, 200, 500, 1000, 2000, 5000].map((v) =>
+    '<button type="button" class="stake-chip' + (c.staked && c.customStake === '' && c.stake === v ? ' on' : '') +
+    '" data-action="stake-chip" data-value="' + v + '">' + fmtNaira(v) + '</button>').join('');
+  let body = '<p class="muted" style="margin-bottom:4px">Pick the game before you send the challenge to <b>' + esc(t.name || 'this player') + '</b>.</p>';
+  body += '<div class="seg-label">Table type</div><div class="seg" role="group" aria-label="Table type">' +
+    '<button type="button" class="' + (!c.staked ? 'on' : '') + '" data-action="create-type" data-value="free">Free</button>' +
+    '<button type="button" class="' + (c.staked ? 'on' : '') + '" data-action="create-type" data-value="staked">Staked ₦</button></div>';
+  if (c.staked) {
+    body += '<div class="seg-label">Stake per player</div><div class="stake-chips">' + chips + '</div>' +
+      '<label class="field" style="margin-bottom:2px"><span>Or type your own stake (₦100 to ₦50,000)</span>' +
+      '<input type="number" id="custom-stake" min="100" max="50000" step="50" inputmode="numeric" placeholder="e.g. 750" value="' + esc(c.customStake) + '"></label>';
+    if (!state.player) body += '<div class="form-ok" style="margin-top:10px">Staked games need sign in. Guests can only send free challenges.</div>';
+    else if (t.guest) body += '<div class="form-ok" style="margin-top:10px">' + esc(t.name || 'This player') + ' is a guest, and guests cannot play staked games. Send a free challenge instead.</div>';
+  }
+  body += '<div class="seg-label">Players</div><div class="row-flex">' +
+    '<div class="stepper"><button type="button" data-action="players-step" data-delta="-1" aria-label="Fewer players" ' + (c.maxPlayers <= 2 ? 'disabled' : '') + '>−</button>' +
+    '<span class="count">' + c.maxPlayers + '</span>' +
+    '<button type="button" data-action="players-step" data-delta="1" aria-label="More players" ' + (c.maxPlayers >= 6 ? 'disabled' : '') + '>+</button></div>' +
+    '<span class="muted grow">2 to 6 players.</span></div>';
+  body += '<div class="seg-label">Rules</div><div class="seg" role="group" aria-label="Rules">' +
+    '<button type="button" class="' + (c.mode === 'standard' ? 'on' : '') + '" data-action="create-mode" data-value="standard">Standard</button>' +
+    '<button type="button" class="' + (c.mode === 'custom' ? 'on' : '') + '" data-action="create-mode" data-value="custom">Custom</button></div>';
+  if (c.mode === 'custom') body += '<div style="margin-top:10px">' + RULE_TOGGLES.map((x) => toggleRowHtml(x, c[x.key], 'create-toggle')).join('') + '</div>';
+  const blocked = c.staked && (!state.player || t.guest);
+  return sheetHead('Challenge ' + (t.name || '')) +
+    '<div class="sheet-body" id="create-body">' + body + '</div>' +
+    '<div class="sheet-foot"><button class="btn btn-gold btn-block btn-big" data-action="challenge-send" ' + (blocked || state.challengeBusy ? 'disabled' : '') + '>' +
+    (state.challengeBusy ? 'Sending...' : 'Send challenge' + (c.staked ? ' · ' + fmtNaira(stake) + ' each' : ' · Free')) + '</button></div>';
+}
+function openChallengeOptions(id) {
+  const p = (state.onlinePlayers || []).find((x) => x.id === id) || {};
+  state.challengeTarget = { id, name: p.name || '', guest: String(id).startsWith('g_') };
+  state.challengeSheet = true;
+  state.create.isPrivate = true;
+  openSheet(challengeSheetHtml());
+  bindCustomStake();
+}
+function refreshChallenge() {
+  const sheet = $('.sheet');
+  if (!sheet) return;
+  const body = $('#create-body');
+  const scroll = body ? body.scrollTop : 0;
+  sheet.innerHTML = challengeSheetHtml();
+  const nb = $('#create-body');
+  if (nb) nb.scrollTop = scroll;
+  bindCustomStake();
+}
+function createRulesBody() {
+  const c = state.create;
+  return {
+    mode: c.mode,
+    noPick3: c.mode === 'custom' && c.noPick3,
+    noBlockPick2: c.mode === 'custom' && c.noBlockPick2,
+    eightHoldOn: c.mode === 'custom' && c.eightHoldOn,
+    noWhot20: c.mode === 'custom' && c.noWhot20,
+    noReshuffle: c.mode === 'custom' && c.noReshuffle,
+  };
+}
+async function sendChallenge() {
+  const t = state.challengeTarget;
+  if (!t || state.challengeBusy) return;
+  const c = state.create;
+  const stake = createStake();
+  sendPresence();
+  if (!c.staked) {
+    presenceSend({ type: 'challenge', targetId: t.id, maxPlayers: c.maxPlayers, rules: createRulesBody() });
+    state.challengeSheet = false;
+    closeSheet();
+    return;
+  }
+  if (stake < 100 || stake > 50000) { toast('Stake must be between ₦100 and ₦50,000.'); return; }
+  if (!state.player) { toast('Sign in first to send a staked challenge.'); return; }
+  if (t.guest) { toast('Guests cannot be challenged to a staked game.'); return; }
+  // Staked: create the table through the normal create path (same stake and payment flow), then invite them to it.
+  state.challengeBusy = true;
+  refreshChallenge();
+  try {
+    const data = await api('/api/rooms', {
+      body: { name: state.name || readName(), guestId: state.guestId, stakeNaira: stake, maxPlayers: c.maxPlayers, isPrivate: true, rules: createRulesBody() },
+    });
+    state.challengeBusy = false;
+    state.challengeSheet = false;
+    closeSheet();
+    await enterRoom(data.room);
+    presenceSend({ type: 'challenge', targetId: t.id, code: data.room.code });
+    if (data.paidFromBalance) loadBalance();
+  } catch (e) {
+    state.challengeBusy = false;
+    if (e.status === 401) { closeSheet(); openAuth(); }
+    else refreshChallenge();
+    toast(e.message);
+    sfx('error');
+  }
+}
 function refreshCreate() {
+  if (state.challengeSheet) { refreshChallenge(); return; }
   const sheet = $('.sheet');
   if (!sheet) return;
   const body = $('#create-body');
@@ -1231,7 +1381,7 @@ function bindCustomStake() {
     state.create.customStake = input.value.replace(/[^0-9]/g, '');
     const stake = createStake();
     const footBtn = $('.sheet-foot .btn');
-    if (footBtn) footBtn.textContent = 'Create staked table · ' + fmtNaira(stake) + ' each';
+    if (footBtn) footBtn.textContent = (state.challengeSheet ? 'Send challenge · ' : 'Create staked table · ') + fmtNaira(stake) + ' each';
     $$('.stake-chip').forEach((chip) => chip.classList.remove('on'));
   });
   input.addEventListener('change', refreshCreate);
@@ -1553,8 +1703,7 @@ function renderTable(room) {
     '<div class="table-feed" id="table-feed" role="log" aria-live="polite" data-action="feed-open" aria-label="Table feed, tap for full history">' +
     (state.feed || []).slice(window.innerHeight <= 700 ? -2 : -3).map((e, i, arr) =>
       '<div class="feed-line' + (i === arr.length - 1 ? ' newest' : '') + (e.seq === state.feedNewSeq ? ' feed-in' : '') + '">' + esc(e.text) + '</div>').join('') +
-    '</div><button class="tease-fab" data-action="tease-open" aria-label="Tease them">💬</button>' +
-    '<div class="table-centre">' +
+    '</div>' +    '<div class="table-centre">' +
     ruleChipsHtml(room.rules, true) +
     '<div class="piles">' +
     '<div class="pile"><button type="button" class="market-btn' + (myTurn ? ' can-draw' : '') + '" data-action="draw-card" ' +
@@ -1568,8 +1717,10 @@ function renderTable(room) {
 
     '<div class="turn-zone">' +
     (pending ? '<div class="pending-banner" role="alert">' + pending + '</div>' : '') +
+    '<div class="turn-line"><div class="turn-main">' +
     '<div class="turn-banner' + (myTurn ? ' yours' : '') + '">' + banner + '</div>' +
     '<div class="timer-track" aria-hidden="true"><div class="timer-fill" id="timer-fill"></div></div>' +
+    '</div><button type="button" class="tease-fab" data-action="tease-open" aria-label="Tease them">💬</button></div>' +
     '</div>' +
 
     '<div class="hand-zone">' +
@@ -2459,7 +2610,18 @@ async function shareWinCard(room) {
 }
 
 /* ---------------- Render dispatch ---------------- */
+let lastScreenKey = null;
+function screenKey() {
+  if (!state.room) return 'home:' + location.pathname + ':' + (state.homeTab || 'play');
+  const st = state.room.status;
+  const view = (st === 'lobby' || st === 'cancelled') ? 'lobby' : (st === 'finished' ? 'finished' : 'table');
+  return view + ':' + state.room.code;
+}
 function render() {
+  // One rule for every sheet: when the screen changes (navigation, joining, room update, reconnect), close any open sheet.
+  const key = screenKey();
+  if (lastScreenKey !== null && key !== lastScreenKey && $('#modal-root') && $('#modal-root').children.length) closeSheet();
+  lastScreenKey = key;
   document.body.dataset.view = state.room ? (state.room.status === 'lobby' ? 'lobby' : 'table') : 'page';
   if (location.pathname !== '/admin') stopAdminPreview();
   if (location.pathname === '/admin' && !state.demo) { renderAdmin(); return; }
@@ -2468,6 +2630,14 @@ function render() {
   if (room.status === 'lobby' || room.status === 'cancelled') renderRoomLobby(room);
   else renderTable(room);
   paintWinningsChip();
+}
+
+function challengeDesc(msg) {
+  const stake = Number(msg.stakeNaira) || 0;
+  const kind = stake ? 'a staked Whot game (' + fmtNaira(stake) + ' each)' : 'a free Whot game';
+  const rules = msg.rulesMode === 'custom' ? 'custom rules' : 'standard rules';
+  const n = Number(msg.maxPlayers) || 2;
+  return kind + ' with ' + rules + ', ' + n + ' players' + (stake ? '. You pay your own stake at the table before it starts' : '');
 }
 
 /* ---------------- Presence and challenges ---------------- */
@@ -2515,7 +2685,7 @@ function connectPresence() {
       openSheet(
         sheetHead('Play request') +
         '<div class="sheet-body"><p class="muted" style="margin-bottom:14px"><b>' + esc(msg.fromName) +
-        '</b> challenges you to a free Whot table. Accept and you both land in the table lobby together.</p>' +
+        '</b> challenges you to ' + challengeDesc(msg) + '. Accept and you both land in the table lobby together.</p>' +
         '<div class="btn-stack"><button class="btn btn-gold btn-big btn-block" data-action="challenge-accept">Accept</button>' +
         '<button class="btn btn-block" data-action="challenge-decline">Decline</button></div></div>'
       );
@@ -2766,10 +2936,14 @@ async function joinRoom(code) {
     const data = await api('/api/rooms/' + encodeURIComponent(code) + '/join', {
       body: { name, guestId: state.guestId },
     });
+    state.joinCode = '';
+    state.joinError = '';
+    if ($('#join-code')) closeSheet();
     await enterRoom(data.room);
     if (data.message) { toast(data.message); loadBalance(); }
   } catch (e) {
     if (e.status === 401) { sessionStorage.setItem('whot_pending_room', code); toast('Sign in first to join this staked table.'); openAuth(); }
+    else if ($('#join-code')) { state.joinError = e.message || 'Could not join that table.'; const sheet = $('#join-code').closest('.sheet'); if (sheet) sheet.innerHTML = joinSheetHtml(); }
     else toast(e.message);
     sfx('error');
   } finally { state.joinBusy = false; }
@@ -2932,11 +3106,10 @@ document.addEventListener('click', async (ev) => {
       (state.openRooms || []).map(openRoomRowHtml).join('') + '</div>');
     return;
   }
-  if (action === 'online-all') { openSheet(sheetHead('Online now') + '<div class="sheet-body">' + onlinePanelHtml() + '</div>'); return; }
+  if (action === 'online-all') { openSheet(sheetHead('Online now') + '<div class="sheet-body">' + onlinePanelHtml(true) + '</div>'); return; }
   if (action === 'open-join') {
-    openSheet(sheetHead('Join by code') + '<div class="sheet-body"><label class="field"><span>Table code</span>' +
-      '<input type="text" id="join-code" class="code-input" maxlength="8" placeholder="CODE" autocomplete="off" value="' + esc(state.joinCode || '') + '"></label>' +
-      '<button class="btn btn-green btn-block btn-big" data-action="join-code">Join</button></div>');
+    state.joinError = '';
+    openSheet(joinSheetHtml());
     return;
   }
   if (action === 'wallet-withdraw') {
@@ -3075,10 +3248,10 @@ document.addEventListener('click', async (ev) => {
   }
   if (action === 'challenge') {
     if (!requireName()) return;
-    sendPresence();
-    presenceSend({ type: 'challenge', targetId: el.dataset.playerId });
+    openChallengeOptions(el.dataset.playerId);
     return;
   }
+  if (action === 'challenge-send') { sendChallenge(); return; }
   if (action === 'challenge-accept') {
     if (state.incomingChallenge) presenceSend({ type: 'challenge_accept', id: state.incomingChallenge.id });
     return;
@@ -3499,7 +3672,7 @@ document.addEventListener('click', async (ev) => {
     return;
   }
   if (action === 'tease-open') {
-    const PRESETS = ['Market go humble you 😂','Pick two, no vex','Your cards dey fear me?','Last card! Run if you can','You don finish, just dey watch','Na so you go take lose?','Hold on, make I finish you','General Market don land','Check up! No escape','You dey play abi you dey pray?','This one don cast for you','Oya play, time no dey','I go show you pepper 🌶️','Your luck don expire','Whot! I don call am','Suspension for you, rest small','Pick three, enjoy yourself','Na me be king for this table 👑','You never see anything','Good game, but na me win'];
+    const PRESETS = ['The Market is about to humble you 😂','Pick two, no hard feelings','Are your cards scared of mine?','Last card! Catch me if you can','It is over for you, just watch','Is that really how you want to lose?','Hold on, let me finish this','General Market has arrived','Check up! No way out','Are you playing or just praying?','That move just sealed your fate','Your turn, clock is ticking','Bringing the heat now 🌶️','Your luck just ran out','Whot! Calling the next shape','Suspension for you, take a breather','Pick three and enjoy the view','I run this table 👑','You have not seen anything yet','Good game, better luck next round'];
     openSheet(sheetHead('Tease them') + '<div style="padding:0 18px 18px;display:grid;gap:10px">' +
       PRESETS.map((t, i) => '<button class="btn btn-block" style="min-height:52px;font-size:17px" data-action="tease-send" data-i="' + i + '">' + esc(t) + '</button>').join('') + '</div>');
     return;
