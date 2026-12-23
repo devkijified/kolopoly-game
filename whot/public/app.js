@@ -723,13 +723,83 @@ function showInBanner(name) {
   app.prepend(el);
   setTimeout(() => el.remove(), 4000);
 }
-function showTeaseBubble(from, text) {
-  let root = document.getElementById('tease-bubbles');
-  if (!root) { root = document.createElement('div'); root.id = 'tease-bubbles'; document.body.appendChild(root); }
-  const b = document.createElement('div'); b.className = 'tease-bubble';
-  b.textContent = from + ': ' + text; root.appendChild(b);
-  while (root.children.length > 3) root.firstChild.remove();
-  setTimeout(() => b.remove(), 4500);
+const TEASE_PRESETS = ['The Market is about to humble you 😂','Pick two, no hard feelings','Are your cards scared of mine?','Last card! Catch me if you can','It is over for you, just watch','Is that really how you want to lose?','Hold on, let me finish this','General Market has arrived','Check up! No way out','Are you playing or just praying?','That move just sealed your fate','Your turn, clock is ticking','Bringing the heat now 🌶️','Your luck just ran out','Whot! Calling the next shape','Suspension for you, take a breather','Pick three and enjoy the view','I run this table 👑','You have not seen anything yet','Good game, better luck next round'];
+const TEASE_EMOJIS = ['😂','🔥','👀','😤','👏'];
+let teaseOpen = false;
+function teaseMuted() { return store.get('whot_tease_mute') === '1'; }
+function teaseAnchor(fromId, from) {
+  if (fromId) {
+    const opp = document.querySelector('.opp[data-player-id="' + CSS.escape(fromId) + '"]');
+    if (opp) return opp.querySelector('.opp-fan') || opp;
+    if (state.room && state.room.youId === fromId) return document.querySelector('.you-row .avatar-dot');
+  }
+  const byName = [...document.querySelectorAll('.opp')].find((o) => { const n = o.querySelector('.opp-name'); return n && n.textContent.trim().endsWith(from); });
+  if (byName) return byName.querySelector('.opp-fan') || byName;
+  return null;
+}
+function showTeaseBubble(from, text, fromId, emoji) {
+  const mine = state.room && fromId && state.room.youId === fromId;
+  if (teaseMuted() && !mine) return;
+  if (document.body.dataset.view !== 'table') return;
+  const anchor = teaseAnchor(fromId, from);
+  const b = document.createElement('div');
+  b.className = 'tease-pop' + (emoji ? ' emoji' : '');
+  b.setAttribute('role', 'status');
+  b.textContent = text;
+  document.body.appendChild(b);
+  if (anchor) {
+    const r = anchor.getBoundingClientRect();
+    const bw = b.offsetWidth, bh = b.offsetHeight;
+    let left = r.left + r.width / 2 - bw / 2;
+    left = Math.max(6, Math.min(left, innerWidth - bw - 6));
+    let top = r.top - bh - 6;
+    const tb = document.querySelector('#app .topbar');
+    if (top < (tb ? tb.getBoundingClientRect().bottom + 4 : 4)) {
+      const opp = anchor.closest('.opp');
+      const orr = opp ? opp.getBoundingClientRect() : r;
+      const rightSpace = innerWidth - 6 - (orr.right + 6), leftSpace = orr.left - 6 - 6;
+      const side = Math.max(rightSpace, leftSpace);
+      if (side >= 110) {
+        b.style.maxWidth = Math.min(bw, side) + 'px';
+        const bw2 = b.offsetWidth, bh2 = b.offsetHeight;
+        left = rightSpace >= leftSpace ? orr.right + 6 : orr.left - 6 - bw2;
+        top = Math.max(tb ? tb.getBoundingClientRect().bottom + 4 : 4, orr.top + orr.height / 2 - bh2 / 2);
+      } else top = orr.bottom + 4;
+    }
+    if (mine) {
+      left = Math.max(6, r.left); top = r.top - bh - 4;
+      const tz = document.querySelector('.turn-zone');
+      if (tz && top < tz.getBoundingClientRect().bottom) {
+        const nm = document.querySelector('.you-row .you-name');
+        const nr = nm ? nm.getBoundingClientRect() : r;
+        left = nr.right + 8;
+        const chip = document.querySelector('.you-row .chip');
+        const limit = (chip ? chip.getBoundingClientRect().left : innerWidth - 6) - 6;
+        if (left + bw > limit) { b.style.maxWidth = Math.max(90, limit - left) + 'px'; }
+        const bh2 = b.offsetHeight;
+        top = r.top + r.height / 2 - bh2 / 2;
+      }
+    }
+    b.style.left = Math.round(left) + 'px';
+    b.style.top = Math.round(top) + 'px';
+  } else {
+    b.style.left = '50%'; b.style.top = '40%'; b.style.transform = 'translateX(-50%)';
+  }
+  setTimeout(() => b.classList.add('out'), 2200);
+  setTimeout(() => b.remove(), 2500);
+}
+function teaseStripHtml() {
+  if (!teaseOpen) return '';
+  const muted = teaseMuted();
+  return '<div class="tease-strip" id="tease-strip" role="toolbar" aria-label="Tease them">' +
+    '<div class="tease-strip-row tease-strip-top">' +
+    TEASE_EMOJIS.map((e, i) => '<button type="button" class="tease-pill tease-emoji" data-action="tease-emoji" data-i="' + i + '" aria-label="React ' + e + '">' + e + '</button>').join('') +
+    '<button type="button" class="tease-pill tease-mute' + (muted ? ' on' : '') + '" data-action="tease-mute" aria-pressed="' + muted + '" aria-label="' + (muted ? 'Unmute teases' : 'Mute teases') + '">' + (muted ? '🔕 Muted' : '🔔 Mute') + '</button>' +
+    '</div>' +
+    '<div class="tease-strip-row tease-strip-scroll">' +
+    TEASE_PRESETS.map((t, i) => '<button type="button" class="tease-pill" data-action="tease-send" data-i="' + i + '">' + esc(t) + '</button>').join('') +
+    '</div>' +
+    '</div>';
 }
 let musicBannerText = '';
 let musicBannerTimer = 0;
@@ -1943,7 +2013,7 @@ function renderTable(room) {
 
   const prevScroll = (() => { const el = $('.hand-scroll'); return el ? el.scrollLeft : null; })();
 
-  $('#app').innerHTML = '<div class="table-wrap">' +
+  $('#app').innerHTML = '<div class="table-wrap' + (teaseOpen ? ' tease-open' : '') + '">' +
     '<div class="topbar table-topbar' + (room.status === 'finished' ? ' finished-topbar' : '') + '">' + brandHtml() +
     '<div class="top-actions">' + (room.status === 'finished' ? streakChipHtml() + winningsChipHtml() : '') +
     '<span class="chip gold">' + esc(room.code) + '</span>' +
@@ -1976,9 +2046,10 @@ function renderTable(room) {
     '<div class="turn-line"><div class="turn-main">' +
     '<div class="turn-banner' + (myTurn ? ' yours' : '') + '">' + banner + '</div>' +
     '<div class="timer-track" aria-hidden="true"><div class="timer-fill" id="timer-fill"></div></div>' +
-    '</div><button type="button" class="tease-fab" data-action="tease-open" aria-label="Tease them">💬</button></div>' +
+    '</div><button type="button" class="tease-fab" data-action="tease-open" aria-label="Tease them" aria-expanded="' + (teaseOpen ? 'true' : 'false') + '">💬</button></div>' +
     '</div>' +
 
+    teaseStripHtml() +
     '<div class="hand-zone">' +
     '<div class="you-row"><span class="avatar-dot">' + esc(initials(mySeat ? mySeat.name : state.name)) + '</span>' +
     '<span class="you-name">' + (mySeat && mySeat.topBadge ? esc(mySeat.topBadge.icon) + ' ' : '') +
@@ -3006,7 +3077,7 @@ function connectWs(code) {
     let msg;
     try { msg = JSON.parse(ev.data); } catch (e) { return; }
     if (msg.type === 'music-changed') applyMusicInfo(msg);
-    if (msg.type === 'tease') { showTeaseBubble(msg.from, msg.text); return; }
+    if (msg.type === 'tease') { showTeaseBubble(msg.from, msg.text, msg.fromId, msg.emoji); return; }
     if (msg.type && msg.type.startsWith('voice_')) { if (window.WhotVoice) window.WhotVoice.onSignal(msg); return; }
     else if (msg.type === 'room' && msg.room) onRoomUpdate(msg.room);
     else if (msg.type === 'error') {
@@ -4060,12 +4131,20 @@ document.addEventListener('click', async (ev) => {
     return;
   }
   if (action === 'tease-open') {
-    const PRESETS = ['The Market is about to humble you 😂','Pick two, no hard feelings','Are your cards scared of mine?','Last card! Catch me if you can','It is over for you, just watch','Is that really how you want to lose?','Hold on, let me finish this','General Market has arrived','Check up! No way out','Are you playing or just praying?','That move just sealed your fate','Your turn, clock is ticking','Bringing the heat now 🌶️','Your luck just ran out','Whot! Calling the next shape','Suspension for you, take a breather','Pick three and enjoy the view','I run this table 👑','You have not seen anything yet','Good game, better luck next round'];
-    openSheet(sheetHead('Tease them') + '<div style="padding:0 18px 18px;display:grid;gap:10px">' +
-      PRESETS.map((t, i) => '<button class="btn btn-block" style="min-height:52px;font-size:17px" data-action="tease-send" data-i="' + i + '">' + esc(t) + '</button>').join('') + '</div>');
+    teaseOpen = !teaseOpen;
+    if (state.room) renderTable(state.room);
+    const fab = document.querySelector('.tease-fab');
+    if (fab) fab.setAttribute('aria-expanded', String(teaseOpen));
     return;
   }
-  if (action === 'tease-send') { wsSend({ type: 'tease', i: Number(el.dataset.i) }); closeSheet(); return; }
+  if (action === 'tease-send') { wsSend({ type: 'tease', i: Number(el.dataset.i) }); teaseOpen = false; if (state.room) renderTable(state.room); return; }
+  if (action === 'tease-emoji') { wsSend({ type: 'tease', e: Number(el.dataset.i) }); teaseOpen = false; if (state.room) renderTable(state.room); return; }
+  if (action === 'tease-mute') {
+    store.set('whot_tease_mute', teaseMuted() ? '0' : '1');
+    if (teaseMuted()) document.querySelectorAll('.tease-pop').forEach((b) => b.remove());
+    if (state.room) renderTable(state.room);
+    return;
+  }
   if (action === 'admin-credit') {
     const input = document.getElementById('credit-' + el.dataset.id); const amt = input ? input.value : '';
     if (!amt) return;
