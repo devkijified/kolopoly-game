@@ -1,0 +1,9 @@
+[Unit]
+Description=Re-sign Whot iOS .mobileconfig when Caddy renews whot.kolopoly.fun cert
+
+[Path]
+PathChanged=/var/lib/caddy/.local/share/caddy/certificates/acme-v02.api.letsencrypt.org-directory/whot.kolopoly.fun/whot.kolopoly.fun.crt
+Unit=whot-mobileconfig-sign.service
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily check to keep Whot iOS .mobileconfig signed with current cert
+
+[Timer]
+OnCalendar=*-*-* 04:15:00
+Persistent=true
+Unit=whot-mobileconfig-sign.service
+
+[Install]
+WantedBy=timers.target

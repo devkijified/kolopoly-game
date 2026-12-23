@@ -1,0 +1,7 @@
+[Unit]
+Description=Sign Whot iOS .mobileconfig profile with Caddy Let's Encrypt cert
+After=caddy.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/kolopoly/app/deploy/whot-mobileconfig/sign-mobileconfig.sh
