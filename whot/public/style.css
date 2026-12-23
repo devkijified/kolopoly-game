@@ -1637,7 +1637,7 @@ body{padding-top:0;padding-left:var(--sal);padding-right:var(--sar)}
   align-items: center;
   justify-content: center;
   gap: 6px;
-  margin: 0 auto 12px;
+  margin: 12px auto 12px;
   padding: 8px 16px;
   min-height: 38px;
   border-radius: 999px;
@@ -1690,3 +1690,9 @@ body{padding-top:0;padding-left:var(--sal);padding-right:var(--sar)}
 .ios-install-btn {
   border-color: rgba(255, 184, 0, 0.35);
 }
+
+/* Sheets stay clear of the notch / status bar and the home indicator */
+.sheet{max-height:min(93dvh, calc(100dvh - var(--sat) - 12px))}
+.sheet > .sheet-body:last-child{padding-bottom:calc(16px + var(--sab))}
+.modal-backdrop{padding-left:var(--sal);padding-right:var(--sar)}
+.paste-chip{min-height:44px}
