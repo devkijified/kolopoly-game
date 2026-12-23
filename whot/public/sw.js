@@ -6,12 +6,14 @@ const CACHE_NAME = CACHE_PREFIX + SW_VERSION;
 const PRECACHE_URLS = [
   '/',
   '/manifest.webmanifest',
-  '/style.css?v=20261223k',
-  '/gaps.css?v=20261223k',
-  '/voice.css?v=20261223k',
-  '/app.js?v=20261223k',
-  '/gaps.js?v=20261223k',
-  '/voice.js?v=20261223k',
+  '/style.css?v=20261223m',
+  '/gaps.css?v=20261223m',
+  '/voice.css?v=20261223m',
+  '/banners.css?v=20261223m',
+  '/app.js?v=20261223m',
+  '/gaps.js?v=20261223m',
+  '/voice.js?v=20261223m',
+  '/banners.js?v=20261223m',
   '/icons/icon-192.png',
   '/icons/apple-touch-icon-180.png',
   '/fonts/fredoka-variable.woff2',
@@ -33,7 +35,7 @@ function shouldBypass(url, req) {
   if (p === '/api' || p.startsWith('/api/')) return true;
   if (p === '/ws' || p.startsWith('/ws/')) return true;
   if (p === '/admin' || p.startsWith('/admin/')) return true;
-  if (p === '/admin.js' || p === '/admin.css') return true;
+  if (p === '/admin.js' || p === '/admin-banners.js' || p === '/admin.css') return true;
   if (p === '/install' || p.startsWith('/install/')) return true;
   if (p.startsWith('/pay') || p.startsWith('/callback') || p.startsWith('/webhook')) return true;
 

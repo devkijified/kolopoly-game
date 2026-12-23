@@ -24,13 +24,14 @@ const { buildMobileconfigXml, readSignedProfile } = require('./mobileconfig');
 const { createAdminOps } = require('./admin-ops');
 const { createAdminPayouts } = require('./admin-payouts');
 const { createDva, extractChannel } = require('./dva');
+const { createBannersStore } = require('./banners');
 
 const PUBLIC = path.join(__dirname, 'public');
 function computeSwVersion() {
   const hash = crypto.createHash('sha256');
   const files = [
-    'index.html', 'style.css', 'gaps.css', 'voice.css',
-    'app.js', 'gaps.js', 'voice.js', 'manifest.webmanifest', 'sw.js'
+    'index.html', 'style.css', 'gaps.css', 'voice.css', 'banners.css',
+    'app.js', 'gaps.js', 'voice.js', 'banners.js', 'manifest.webmanifest', 'sw.js'
   ];
   for (const f of files) {
     try {
@@ -423,6 +424,9 @@ const dva = createDva({
   balanceAccount, balanceOf, adjustFunded, ledgerMove, withBalanceLock,
   presenceSend: (...a) => presenceSend(...a),
   appendAudit: (...a) => adminOps.appendAudit(...a), naira
+});
+const bannersStore = createBannersStore({
+  DATA_DIR, adminOps, identity, readJson, json, naira, adminToken, adminOk, allow, clientIp
 });
 function presenceList() {
   const out = [];
@@ -3370,6 +3374,7 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
+  if (bannersStore.handleRequest(req, res, pathname, url, guard)) return;
   if (adminOps.handleRequest(req, res, pathname, url, guard)) return;
   if (pathname === '/api/admin/queue' && req.method === 'GET') {
     if (!adminToken()) { json(res, 503, { ok: false, error: 'locked', message: 'Admin is locked until KP_ADMIN_TOKEN is set.' }); return; }
@@ -3752,7 +3757,7 @@ const server = http.createServer((req, res) => {
     }
     return;
   }
-  if (pathname === '/style.css' || pathname === '/app.js' || pathname === '/gaps.css' || pathname === '/gaps.js' || pathname === '/voice.js' || pathname === '/voice.css' || pathname === '/install-guide.css' || pathname === '/install-guide.js' || pathname === '/admin.css' || pathname === '/admin.js') {
+  if (pathname === '/style.css' || pathname === '/app.js' || pathname === '/gaps.css' || pathname === '/gaps.js' || pathname === '/voice.js' || pathname === '/voice.css' || pathname === '/install-guide.css' || pathname === '/install-guide.js' || pathname === '/admin.css' || pathname === '/admin.js' || pathname === '/banners.css' || pathname === '/banners.js' || pathname === '/admin-banners.js') {
     sendFile(res, path.join(PUBLIC, pathname.slice(1)), 'no-cache');
     return;
   }

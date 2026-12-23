@@ -5,6 +5,7 @@
   const TABS = [
     { id: 'dashboard', label: 'Dashboard' },
     { id: 'cup', label: 'Weekly Cup' },
+    { id: 'banners', label: 'Banners' },
     { id: 'players', label: 'Players' },
     { id: 'withdrawals', label: 'Withdrawals' },
     { id: 'tables', label: 'Tables' },
@@ -202,6 +203,9 @@
           newEmoji: ''
         };
         ui.music = mus;
+      } else if (t === 'banners' && window.WhotAdminBanners) {
+        window.WhotAdminBanners.init({ req, paint, setFlash, esc });
+        await window.WhotAdminBanners.load();
       } else if (t === 'audit') {
         const qs = new URLSearchParams({ limit: '100' });
         if (ui.auditQ) qs.set('q', ui.auditQ);
@@ -1132,6 +1136,7 @@
     else if (ui.tab === 'tables') body = renderTables();
     else if (ui.tab === 'gifts') body = renderGifts();
     else if (ui.tab === 'settings') body = renderSettings();
+    else if (ui.tab === 'banners' && window.WhotAdminBanners) body = window.WhotAdminBanners.render();
     else if (ui.tab === 'audit') body = renderAudit();
 
     root.innerHTML = '<div class="adm-wrap">' +
@@ -1157,6 +1162,7 @@
     renderResetSheet() +
     renderRecoveryCodes() +
     toastHtml();
+    if (ui.tab === 'banners' && window.WhotAdminBanners) window.WhotAdminBanners.afterPaint();
   }
 
   /* ---------------- Event delegation ---------------- */
@@ -1170,6 +1176,7 @@
       if (location.pathname !== '/admin') return;
       const t = ev.target;
       if (!t) return;
+      if (ui.tab === 'banners' && window.WhotAdminBanners && window.WhotAdminBanners.handleInput(ev)) return;
       if (t.id === 'adm-player-q') {
         ui.playerQ = t.value;
         clearTimeout(searchTimer);
@@ -1232,6 +1239,7 @@
       if (location.pathname !== '/admin') return;
       const t = ev.target;
       if (!t) return;
+      if (ui.tab === 'banners' && window.WhotAdminBanners && await window.WhotAdminBanners.handleChange(ev)) return;
       if (t.id === 'adm-music-file') {
         const file = t.files && t.files[0];
         if (!file) return;
@@ -1273,6 +1281,7 @@
 
     document.addEventListener('click', async (ev) => {
       if (location.pathname !== '/admin') return;
+      if (ui.tab === 'banners' && window.WhotAdminBanners && await window.WhotAdminBanners.handleClick(ev)) return;
       const el = ev.target.closest('[data-adm]');
       if (!el) return;
       const act = el.getAttribute('data-adm');

@@ -1451,6 +1451,7 @@ function renderHome() {
       '<div class="quick-actions"><button class="btn btn-big" data-action="open-create">Create table</button>' +
       '<button class="btn btn-green btn-big" data-action="open-join">Join by code</button></div>' +
       (!state.clipboardGranted && !state.demo ? '<button id="paste-join-chip" class="paste-chip" data-action="paste-join-chip">Paste game code</button>' : '') +
+      '<div id="home-banners-slot" class="bnr-wrap" hidden></div>' +
       '<div class="panel compact-panel"><div class="row-flex"><h2 class="grow">Open tables</h2>' +
       '<button class="btn btn-sm" data-action="refresh-rooms" aria-label="Refresh open tables">↻ Refresh</button></div>' +
       '<div id="open-rooms">' + roomsHtml + '</div>' +
@@ -1460,6 +1461,7 @@ function renderHome() {
   }
   $('#app').innerHTML = '<div class="wrap wrap-home">' + topbarHtml() + body + '</div>' + homeTabsHtml();
   paintWinningsChip();
+  if (window.WhotBanners) window.WhotBanners.mountHome();
 }
 
 async function loadOpenRooms() {
@@ -2973,6 +2975,7 @@ function render() {
   if (location.pathname === '/fair-play' && window.WhotGaps) { $('#app').innerHTML = window.WhotGaps.renderFairPlay(topbarHtml(false)); return; }
   const room = state.room;
   if (!room) { renderHome(); return; }
+  if (window.WhotBanners) window.WhotBanners.stopAuto();
   if (room.status === 'lobby' || room.status === 'cancelled') {
     renderRoomLobby(room);
     if (window.WhotGaps && room.quickMatch && room.status === 'lobby' && (room.players || []).length < room.maxPlayers) {
@@ -4183,7 +4186,7 @@ document.addEventListener('click', async (ev) => {
       state.needsContinue = false;
       closeSheet();
       setTimeout(() => showInBanner(state.name || 'player'), 100);
-      renderHome(); loadBalance(); loadProfile(); loadLeaderboard();
+      renderHome(); loadBalance(); loadProfile(); loadLeaderboard(); if (window.WhotBanners) window.WhotBanners.load(true);
     } catch (e) {
       const err = $('#handoff-error');
       if (err) err.textContent = "That code didn't work. Get a new one in Safari.";
@@ -4809,3 +4812,40 @@ window.__whotVoiceHost = {
 };
 
 init();
+
+
+if (window.WhotBanners) {
+  window.WhotBanners.setNavHandler((dest) => {
+    if (dest === 'cup') {
+      state.homeTab = 'ranks';
+      state.leaderboardTab = 'week';
+      history.replaceState({}, '', '#ranks');
+      renderHome();
+      loadLeaderboard();
+      return;
+    }
+    if (dest === 'wallet' || dest === 'topup') {
+      state.homeTab = 'wallet';
+      history.replaceState({}, '', '#wallet');
+      loadBalance();
+      loadWalletHistory();
+      renderHome();
+      if (dest === 'topup' && state.player) {
+        state.fundError = '';
+        openSheet(fundSheetHtml());
+      }
+      return;
+    }
+    if (dest === 'quick-match' && window.WhotGaps) {
+      window.WhotGaps.qmState.error = '';
+      window.WhotGaps.qmState.busy = false;
+      openSheet(window.WhotGaps.quickMatchSheetHtml(state, { sheetHead }));
+      return;
+    }
+    if (dest && dest.startsWith('table:')) {
+      const code = dest.slice(6);
+      if (!requireName()) return;
+      joinRoom(code);
+    }
+  });
+}
