@@ -369,3 +369,36 @@
   font-size: 14px;
   color: var(--gold, #FFB800) !important;
 }
+
+.adm-toast {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  z-index: 3000;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.35;
+  box-shadow: 0 10px 30px rgba(0,0,0,0.45);
+  background: #0f2a22;
+  color: #eafff3;
+  border: 2px solid rgba(46,204,113,0.7);
+}
+.adm-toast span { flex: 1; overflow-wrap: anywhere; }
+.adm-toast-err { background: #2c1212; color: #ffe3e3; border-color: rgba(240,80,80,0.8); }
+.adm-toast-x { background: transparent; border: 0; color: inherit; font-size: 20px; line-height: 1; padding: 4px 6px; cursor: pointer; }
+.adm-link { display: block; width: 100%; margin-top: 10px; background: transparent; border: 0; color: #f3d27a; font: inherit; font-weight: 700; text-decoration: underline; min-height: 40px; cursor: pointer; }
+.adm-qr { display: flex; justify-content: center; margin: 10px 0; }
+.adm-qr svg { width: 200px; height: 200px; background: #fff; border-radius: 10px; padding: 6px; }
+.adm-recovery-list { background: rgba(255,255,255,0.08); border-radius: 10px; padding: 10px; font-size: 15px; letter-spacing: 1px; white-space: pre-wrap; }
+.adm-head-actions { flex-wrap: wrap; justify-content: flex-end; }
+.adm-header { flex-wrap: wrap; }
+.adm-title { white-space: nowrap; flex: 0 0 auto; }
+.adm-modal-backdrop { background: rgba(0,0,0,0.82); }
+.adm-sheet { background: #0d2c2a; opacity: 1; }
+.adm-recovery-list { background: #071d1b; color: #fff6e3; border: 1px solid rgba(255,255,255,0.18); font-weight: 700; }

@@ -50,7 +50,13 @@
     audit: [],
     auditQ: '',
     confirm: null, // { title, body, requireReason, confirmLabel, danger, onConfirm }
-    bound: false
+    bound: false,
+    lockMode: 'totp', // totp | recovery | setup-qr
+    setup: null,
+    resetSetup: null,
+    recoveryCodes: null,
+    musicUrl: '',
+    musicPreview: false
   };
 
   let appCtx = null;
@@ -102,9 +108,17 @@
     return data;
   }
 
+  let toastTimer = null;
   function setFlash(ok, text) {
     ui.flash = { ok, text };
+    clearTimeout(toastTimer);
     paint();
+    toastTimer = setTimeout(() => { ui.flash = null; const t = document.getElementById('adm-toast'); if (t) t.remove(); }, 4500);
+  }
+  function toastHtml() {
+    if (!ui.flash) return '';
+    return '<div id="adm-toast" class="adm-toast ' + (ui.flash.ok ? 'adm-toast-ok' : 'adm-toast-err') + '" role="' + (ui.flash.ok ? 'status' : 'alert') + '" aria-live="polite">' +
+      '<span>' + esc(ui.flash.text) + '</span><button type="button" class="adm-toast-x" data-adm="toast-close" aria-label="Dismiss">\u00d7</button></div>';
   }
 
   async function loadTabData(tab) {
@@ -181,6 +195,7 @@
         ui.audit = data.entries || [];
       }
       ui.unlocked = true;
+      if (!ui.totpStatus) await checkTotpStatus();
     } catch (e) {
       if (e && (e.status === 401 || e.status === 503)) {
         ui.unlocked = false;
@@ -230,21 +245,67 @@
 
   function renderUnlock() {
     const enrolled = ui.totpStatus && ui.totpStatus.enrolled;
-    return '<div class="adm-wrap">' +
+    const head = '<div class="adm-wrap">' +
       '<div class="adm-header"><h1 class="adm-title">Whot Desk</h1>' +
       '<a class="adm-btn-sm" href="/" data-action="go-home">Back to Whot</a></div>' +
-      (ui.flash ? '<div class="adm-banner ' + (ui.flash.ok ? 'adm-banner-ok' : 'adm-banner-err') + '">' + esc(ui.flash.text) + '</div>' : '') +
-      '<div class="adm-card">' +
-        '<h2>Unlock Admin Desk</h2>' +
-        (enrolled
-          ? '<p class="adm-note">Enter the 6-digit code from your Authenticator app.</p>' +
-            '<div class="adm-field"><label for="adm-totp-code">Authenticator code</label>' +
-            '<input id="adm-totp-code" class="adm-input" inputmode="numeric" autocomplete="one-time-code" placeholder="123456"></div>' +
-            '<button type="button" class="adm-btn-sm adm-btn-gold" style="width:100%" data-adm="totp-verify">Unlock with Authenticator</button>'
-          : '<p class="adm-note">Enter your Whot admin key to open the desk.</p>' +
-            '<div class="adm-field"><label for="adm-key-input">Admin key</label>' +
-            '<input id="adm-key-input" type="password" class="adm-input" placeholder="KP_ADMIN_TOKEN"></div>' +
-            '<button type="button" class="adm-btn-sm adm-btn-gold" style="width:100%" data-adm="unlock-key">Open Desk</button>') +
+      '<div class="adm-card"><h2>Unlock Admin Desk</h2>';
+    let body = '';
+    if (ui.lockMode === 'setup-qr' && ui.setup) {
+      body = setupQrHtml();
+    } else if (enrolled && ui.lockMode === 'recovery') {
+      body = '<p class="adm-note">Enter one of your recovery codes.</p>' +
+        '<div class="adm-field"><label for="adm-rec-code">Recovery code</label>' +
+        '<input id="adm-rec-code" class="adm-input" autocomplete="one-time-code" autocapitalize="characters" placeholder="ABCDE-12345"></div>' +
+        '<button type="button" class="adm-btn-sm adm-btn-gold" style="width:100%" data-adm="recovery-verify">Unlock with recovery code</button>' +
+        '<button type="button" class="adm-link" data-adm="lock-mode" data-val="totp">Use Authenticator code instead</button>';
+    } else if (enrolled) {
+      body = '<p class="adm-note">Enter the 6-digit code from your Authenticator app.</p>' +
+        '<div class="adm-field"><label for="adm-totp-code">Authenticator code</label>' +
+        '<input id="adm-totp-code" class="adm-input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456"></div>' +
+        '<button type="button" class="adm-btn-sm adm-btn-gold" style="width:100%" data-adm="totp-verify">Unlock with Authenticator</button>' +
+        '<button type="button" class="adm-link" data-adm="lock-mode" data-val="recovery">Use a recovery code</button>';
+    } else {
+      body = '<p class="adm-note">Enter your Whot admin key to open the desk.</p>' +
+        '<div class="adm-field"><label for="adm-key-input">Admin key</label>' +
+        '<input id="adm-key-input" type="password" class="adm-input" placeholder="Admin key"></div>' +
+        '<button type="button" class="adm-btn-sm adm-btn-gold" style="width:100%" data-adm="unlock-key">Open Desk</button>' +
+        '<button type="button" class="adm-btn-sm" style="width:100%;margin-top:8px" data-adm="setup-start">Set up Authenticator</button>';
+    }
+    return head + body + '</div></div>' + toastHtml();
+  }
+
+  function setupQrHtml() {
+    const d = ui.setup;
+    return '<h3>Scan with your Authenticator app</h3>' +
+      '<div class="adm-qr">' + (d.qr || '') + '</div>' +
+      '<p class="adm-note">Key: <b style="overflow-wrap:anywhere">' + esc(String(d.secret || '').replace(/(.{4})/g, '$1 ').trim()) + '</b></p>' +
+      '<div class="adm-field"><label for="adm-setup-code">6-digit code from the app</label>' +
+      '<input id="adm-setup-code" class="adm-input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456"></div>' +
+      '<button type="button" class="adm-btn-sm adm-btn-gold" style="width:100%" data-adm="setup-confirm">Confirm</button>' +
+      '<button type="button" class="adm-link" data-adm="lock-mode" data-val="totp">Cancel</button>';
+  }
+
+  function renderRecoveryCodes() {
+    if (!ui.recoveryCodes) return '';
+    return '<div class="adm-modal-backdrop" style="z-index:990">' +
+      '<div class="adm-sheet"><div class="adm-sheet-head"><h3>Save your recovery codes</h3></div>' +
+      '<p class="adm-note">Each code works once if you lose your Authenticator. Store them somewhere safe.</p>' +
+      '<pre class="adm-recovery-list">' + esc(ui.recoveryCodes.join('\n')) + '</pre>' +
+      '<button type="button" class="adm-btn-sm adm-btn-gold" style="width:100%" data-adm="recovery-done">I saved them</button>' +
+      '</div></div>';
+  }
+
+  function renderResetSheet() {
+    const d = ui.resetSetup;
+    if (!d) return '';
+    return '<div class="adm-modal-backdrop" style="z-index:985">' +
+      '<div class="adm-sheet"><div class="adm-sheet-head"><h3>Scan the new QR code</h3>' +
+      '<button type="button" class="adm-btn-sm" data-adm="reset-cancel">Cancel</button></div>' +
+      '<div class="adm-qr">' + (d.qr || '') + '</div>' +
+      '<p class="adm-note">Key: <b style="overflow-wrap:anywhere">' + esc(String(d.secret || '').replace(/(.{4})/g, '$1 ').trim()) + '</b></p>' +
+      '<div class="adm-field"><label for="adm-reset-code">6-digit code from the app</label>' +
+      '<input id="adm-reset-code" class="adm-input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456"></div>' +
+      '<button type="button" class="adm-btn-sm adm-btn-gold" style="width:100%" data-adm="reset-confirm">Confirm new Authenticator</button>' +
       '</div></div>';
   }
 
@@ -580,6 +641,46 @@
         '<button type="button" class="adm-btn-sm" data-adm="tease-add">Add</button>' +
       '</div>' +
       '<button type="button" class="adm-btn-sm adm-btn-gold" style="width:100%;margin-top:10px" data-adm="tease-save">Save Tease settings</button>' +
+    '</div>' +
+    renderMusic();
+  }
+
+  let previewAudio = null;
+  function stopMusicPreview() {
+    if (previewAudio) { try { previewAudio.pause(); } catch (e) {} previewAudio = null; }
+    ui.musicPreview = false;
+  }
+
+  async function musicPost(path, body) {
+    const out = await req('POST', path, body);
+    ui.music = out;
+    return out;
+  }
+
+  function renderMusic() {
+    const m = ui.music || { custom: false, name: 'Default', source: 'Built in', volume: 60 };
+    const size = m.sizeBytes ? (m.sizeBytes > 1048576 ? (m.sizeBytes / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(m.sizeBytes / 1024)) + ' KB') : '';
+    const len = m.durationSec ? Math.floor(m.durationSec / 60) + ':' + String(Math.round(m.durationSec % 60)).padStart(2, '0') : '';
+    const meta = [m.custom ? m.source : 'Built in', size, len].filter(Boolean).join(' \u00b7 ');
+    const vol = m.volume == null ? 60 : m.volume;
+    return '<div class="adm-card">' +
+      '<h2>Ambient Music</h2>' +
+      '<p class="adm-note">Replace the background track every player hears. It loops softly under the game.</p>' +
+      '<p style="margin:8px 0;overflow-wrap:anywhere"><b>' + esc(m.custom ? m.name : 'Default') + '</b> <span class="adm-note">' + esc(meta) + '</span></p>' +
+      '<div class="adm-row-actions" style="align-items:center">' +
+        '<button type="button" class="adm-btn-sm" data-adm="music-preview">' + (ui.musicPreview ? 'Stop preview' : 'Preview') + '</button>' +
+        '<label class="adm-note" style="display:inline-flex;align-items:center;gap:8px;margin:0">Volume' +
+        '<input id="adm-music-volume" type="range" min="10" max="100" step="5" value="' + esc(vol) + '" style="width:90px">' +
+        '<span id="adm-music-volume-val">' + esc(vol) + '%</span></label>' +
+      '</div>' +
+      '<div class="adm-field" style="margin-top:10px"><label for="adm-music-url">Paste audio link</label>' +
+        '<input id="adm-music-url" type="url" inputmode="url" class="adm-input" placeholder="https://example.com/track.mp3" autocomplete="off" value="' + esc(ui.musicUrl) + '"></div>' +
+      '<button type="button" class="adm-btn-sm adm-btn-gold" style="width:100%" data-adm="music-use">Use this track</button>' +
+      '<div class="adm-row-actions" style="margin-top:10px">' +
+        '<label class="adm-btn-sm" style="flex:1;display:inline-flex;align-items:center;justify-content:center;cursor:pointer">Upload file' +
+        '<input id="adm-music-file" type="file" accept=".mp3,.m4a,.aac,.wav,audio/mpeg,audio/mp4,audio/wav" hidden></label>' +
+        '<button type="button" class="adm-btn-sm" style="flex:1" data-adm="music-reset"' + (m.custom ? '' : ' disabled') + '>Back to default</button>' +
+      '</div>' +
     '</div>';
   }
 
@@ -702,6 +803,10 @@
           ? '<div class="adm-field"><label for="adm-confirm-reason">Reason (required)</label>' +
             '<input id="adm-confirm-reason" class="adm-input" value="' + esc(c.reasonValue || '') + '" placeholder="Enter reason…" maxlength="200"></div>'
           : '') +
+        (c.requireCode
+          ? '<div class="adm-field"><label for="adm-confirm-code">Authenticator code</label>' +
+            '<input id="adm-confirm-code" class="adm-input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456" value="' + esc(c.codeValue || '') + '"></div>'
+          : '') +
         '<div class="adm-row-actions">' +
           '<button type="button" class="adm-btn-sm" style="flex:1" data-adm="confirm-cancel">Cancel</button>' +
           '<button type="button" class="adm-btn-sm ' + (c.danger ? 'adm-btn-danger' : 'adm-btn-gold') + '" style="flex:1" data-adm="confirm-go">' + esc(c.confirmLabel || 'Confirm') + '</button>' +
@@ -735,17 +840,21 @@
         '<h1 class="adm-title">Whot Desk</h1>' +
         '<div class="adm-head-actions">' +
           '<button type="button" class="adm-btn-sm" data-adm="refresh">Refresh</button>' +
+          (ui.totpStatus && ui.totpStatus.enrolled ? '<button type="button" class="adm-btn-sm" data-adm="reset-totp-ask">Reset Authenticator</button>' : '') +
           '<button type="button" class="adm-btn-sm adm-btn-danger" data-adm="lock">Lock</button>' +
         '</div>' +
       '</div>' +
       tabBar +
-      (ui.flash ? '<div class="adm-banner ' + (ui.flash.ok ? 'adm-banner-ok' : 'adm-banner-err') + '">' + esc(ui.flash.text) + '</div>' : '') +
+      (ui.flash && ui.confirm ? '<div class="adm-banner ' + (ui.flash.ok ? 'adm-banner-ok' : 'adm-banner-err') + '">' + esc(ui.flash.text) + '</div>' : '') +
       body +
       '<p class="footer-note" style="margin-top:14px"><a href="/" data-action="go-home">Back to Whot</a></p>' +
     '</div>' +
     renderPlayerSheet() +
     renderRoomSheet() +
-    renderConfirmSheet();
+    renderConfirmSheet() +
+    renderResetSheet() +
+    renderRecoveryCodes() +
+    toastHtml();
   }
 
   /* ---------------- Event delegation ---------------- */
@@ -773,6 +882,8 @@
         searchTimer = setTimeout(() => loadTabData('audit'), 220);
       } else if (t.id === 'adm-confirm-reason' && ui.confirm) {
         ui.confirm.reasonValue = t.value;
+      } else if (t.id === 'adm-confirm-code' && ui.confirm) {
+        ui.confirm.codeValue = t.value;
       } else if (t.id === 'adm-w-amt') {
         ui.walletForm.amountNaira = t.value;
       } else if (t.id === 'adm-w-reason') {
@@ -781,6 +892,10 @@
         ui.qmForm.newStake = t.value;
       } else if (t.id === 'adm-new-emoji' && ui.teaseForm) {
         ui.teaseForm.newEmoji = t.value;
+      } else if (t.id === 'adm-music-url') {
+        ui.musicUrl = t.value;
+      } else if (t.id === 'adm-music-volume') {
+        const v = document.getElementById('adm-music-volume-val'); if (v) v.textContent = t.value + '%';
       } else if (t.id === 'adm-new-preset' && ui.teaseForm) {
         ui.teaseForm.newPreset = t.value;
       } else if (t.hasAttribute('data-adm-tease-idx') && ui.teaseForm) {
@@ -789,10 +904,43 @@
       }
     });
 
-    document.addEventListener('change', (ev) => {
+    document.addEventListener('keydown', (ev) => {
+      if (location.pathname !== '/admin' || ev.key !== 'Enter' || !ev.target) return;
+      const map = { 'adm-totp-code': 'totp-verify', 'adm-key-input': 'unlock-key', 'adm-rec-code': 'recovery-verify', 'adm-setup-code': 'setup-confirm', 'adm-reset-code': 'reset-confirm', 'adm-music-url': 'music-use' };
+      const a = map[ev.target.id];
+      if (!a) return;
+      const b = document.querySelector('[data-adm="' + a + '"]');
+      if (b) { ev.preventDefault(); b.click(); }
+    });
+
+    document.addEventListener('change', async (ev) => {
       if (location.pathname !== '/admin') return;
       const t = ev.target;
       if (!t) return;
+      if (t.id === 'adm-music-file') {
+        const file = t.files && t.files[0];
+        if (!file) return;
+        stopMusicPreview();
+        try {
+          const res = await fetch('/api/admin/music/upload', {
+            method: 'POST', credentials: 'same-origin',
+            headers: { 'Content-Type': file.type || 'application/octet-stream', 'x-file-name': encodeURIComponent(file.name) },
+            body: file
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || data.ok === false) throw new Error(data.message || 'That track could not be used.');
+          ui.music = data;
+          setFlash(true, 'Track is live. Players crossfade to it.');
+        } catch (e) { setFlash(false, e.message || 'That track could not be used.'); }
+        return;
+      }
+      if (t.id === 'adm-music-volume') {
+        try {
+          await musicPost('/api/admin/music/volume', { volume: Number(t.value) });
+          setFlash(true, 'Music volume set to ' + Number(t.value) + '%.');
+        } catch (e) { setFlash(false, e.message || 'Volume could not be changed.'); }
+        return;
+      }
       if (t.id === 'adm-w-dir') ui.walletForm.direction = t.value;
       else if (t.id === 'adm-w-bucket') ui.walletForm.bucket = t.value;
     });
@@ -814,11 +962,102 @@
         }
         if (act === 'totp-verify') {
           const inp = document.getElementById('adm-totp-code');
-          await req('POST', '/api/admin/totp/verify', { code: inp ? inp.value : '' });
+          await req('POST', '/api/admin/totp/login', { code: (inp ? inp.value : '').trim() });
           ui.unlocked = true;
           await loadTabData(ui.tab);
           return;
         }
+        if (act === 'music-preview') {
+          if (ui.musicPreview) { stopMusicPreview(); paint(); return; }
+          const m = ui.music;
+          if (m && m.custom && m.url) {
+            previewAudio = new Audio(m.url);
+            previewAudio.loop = true;
+            previewAudio.volume = ((m.volume == null ? 60 : m.volume) / 100) * 0.5;
+            try { await previewAudio.play(); } catch (e) { previewAudio = null; setFlash(false, 'Could not play the preview.'); return; }
+          }
+          ui.musicPreview = true;
+          setFlash(true, m && m.custom ? 'Playing preview.' : 'Players hear the built-in lounge music. Set a custom track to preview it here.');
+          return;
+        }
+        if (act === 'music-use') {
+          const url = (ui.musicUrl || '').trim();
+          if (!/^https?:\/\//i.test(url)) { setFlash(false, 'Paste a full audio link starting with https://'); return; }
+          stopMusicPreview();
+          await musicPost('/api/admin/music/url', { url });
+          ui.musicUrl = '';
+          setFlash(true, 'Track is live. Players crossfade to it.');
+          return;
+        }
+        if (act === 'music-reset') {
+          stopMusicPreview();
+          await musicPost('/api/admin/music/reset', {});
+          setFlash(true, 'Back to the built-in lounge music.');
+          return;
+        }
+        if (act === 'toast-close') { ui.flash = null; paint(); return; }
+        if (act === 'lock-mode') { ui.lockMode = el.getAttribute('data-val') || 'totp'; if (ui.lockMode !== 'setup-qr') ui.setup = null; paint(); return; }
+        if (act === 'recovery-verify') {
+          const inp = document.getElementById('adm-rec-code');
+          await req('POST', '/api/admin/totp/recovery', { code: (inp ? inp.value : '').trim() });
+          ui.lockMode = 'totp';
+          ui.unlocked = true;
+          await loadTabData(ui.tab);
+          setFlash(true, 'Desk unlocked with a recovery code.');
+          return;
+        }
+        if (act === 'setup-start') {
+          const inp = document.getElementById('adm-key-input');
+          const out = await req('POST', '/api/admin/totp/setup', { token: inp ? inp.value : '' });
+          ui.setup = { secret: out.secret, setupId: out.setupId, qr: out.qr };
+          ui.lockMode = 'setup-qr';
+          paint();
+          return;
+        }
+        if (act === 'setup-confirm') {
+          const inp = document.getElementById('adm-setup-code');
+          const out = await req('POST', '/api/admin/totp/confirm', { code: (inp ? inp.value : '').trim(), setupId: ui.setup && ui.setup.setupId });
+          ui.setup = null;
+          ui.lockMode = 'totp';
+          ui.recoveryCodes = out.recovery || [];
+          await checkTotpStatus();
+          ui.unlocked = true;
+          await loadTabData(ui.tab);
+          setFlash(true, 'Authenticator is set up. Desk unlocked.');
+          return;
+        }
+        if (act === 'recovery-done') {
+          ui.recoveryCodes = null;
+          paint();
+          return;
+        }
+        if (act === 'reset-totp-ask') {
+          openConfirm({
+            title: 'Reset Authenticator',
+            body: 'Enter the current 6-digit Authenticator code to get a new QR code.',
+            confirmLabel: 'Continue',
+            danger: false,
+            requireCode: true,
+            onConfirm: async (code) => {
+              const out = await req('POST', '/api/admin/totp/reset', { code });
+              ui.resetSetup = { secret: out.secret, setupId: out.setupId, qr: out.qr };
+              paint();
+            }
+          });
+          return;
+        }
+        if (act === 'reset-confirm') {
+          const inp = document.getElementById('adm-reset-code');
+          const out = await req('POST', '/api/admin/totp/confirm', { code: (inp ? inp.value : '').trim(), setupId: ui.resetSetup && ui.resetSetup.setupId });
+          ui.resetSetup = null;
+          ui.recoveryCodes = out.recovery || [];
+          await checkTotpStatus();
+          try { await req('GET', '/api/admin/dashboard'); ui.unlocked = true; } catch (e) { ui.unlocked = false; }
+          paint();
+          setFlash(true, ui.unlocked ? 'New Authenticator saved.' : 'New Authenticator saved. Unlock with the new code.');
+          return;
+        }
+        if (act === 'reset-cancel') { ui.resetSetup = null; paint(); return; }
         if (act === 'lock') {
           await req('POST', '/api/admin/lock', {});
           ui.unlocked = false;
@@ -829,7 +1068,7 @@
           paint();
           return;
         }
-        if (act === 'refresh') { await loadTabData(ui.tab); return; }
+        if (act === 'refresh') { await loadTabData(ui.tab); if (ui.unlocked) setFlash(true, 'Refreshed.'); return; }
         if (act === 'tab') {
           ui.tab = el.getAttribute('data-tab') || 'dashboard';
           await loadTabData(ui.tab);
@@ -1065,12 +1304,12 @@
           return;
         }
 
-        // Settings — Quick Match & Teases
+  // Settings — Quick Match & Teases
         if (act === 'qm-rm-stake' && ui.qmForm) {
           const v = Number(el.getAttribute('data-val'));
           if (ui.qmForm.stakes.length <= 1) { setFlash(false, 'Keep at least one stake.'); return; }
           ui.qmForm.stakes = ui.qmForm.stakes.filter((x) => x !== v);
-          paint(); return;
+          setFlash(true, 'Stake removed from the list. Tap Save Quick Match settings to apply.'); return;
         }
         if (act === 'qm-add-stake' && ui.qmForm) {
           const v = Number(ui.qmForm.newStake);
@@ -1080,7 +1319,7 @@
           if (!ui.qmForm.stakes.includes(v)) ui.qmForm.stakes.push(v);
           ui.qmForm.stakes.sort((a, b) => a - b);
           ui.qmForm.newStake = '';
-          paint(); return;
+          setFlash(true, 'Stake added to the list. Tap Save Quick Match settings to apply.'); return;
         }
         if (act === 'qm-toggle-count' && ui.qmForm) {
           const v = Number(el.getAttribute('data-val'));
@@ -1091,7 +1330,7 @@
             ui.qmForm.playerCounts.push(v);
             ui.qmForm.playerCounts.sort((a, b) => a - b);
           }
-          paint(); return;
+          setFlash(true, 'Player counts changed. Tap Save Quick Match settings to apply.'); return;
         }
         if (act === 'qm-save' && ui.qmForm) {
           await req('PUT', '/api/admin/settings/quick-match', {
@@ -1110,6 +1349,7 @@
         if (act === 'emoji-add' && ui.teaseForm) {
           const s = (ui.teaseForm.newEmoji || '').trim();
           if (!s || s.length > 8) { setFlash(false, 'Enter a valid emoji.'); return; }
+          if (ui.teaseForm.emojis.includes(s)) { setFlash(false, 'That emoji is already in the list.'); return; }
           ui.teaseForm.emojis.push(s);
           ui.teaseForm.newEmoji = '';
           paint(); return;
@@ -1133,6 +1373,7 @@
         if (act === 'tease-add' && ui.teaseForm) {
           const s = (ui.teaseForm.newPreset || '').trim();
           if (s.length < 2) { setFlash(false, 'Tease line must be at least 2 characters.'); return; }
+          if (ui.teaseForm.presets.includes(s)) { setFlash(false, 'That tease line is already in the list.'); return; }
           ui.teaseForm.presets.push(s);
           ui.teaseForm.newPreset = '';
           paint(); return;
@@ -1155,9 +1396,14 @@
             setFlash(false, 'Enter a reason (at least 3 characters).');
             return;
           }
+          const codeVal = (c.codeValue || '').trim();
+          if (c.requireCode && !/^[0-9]{6}$/.test(codeVal)) {
+            setFlash(false, 'Enter the 6-digit Authenticator code.');
+            return;
+          }
           ui.confirm = null;
           paint();
-          await c.onConfirm(reason);
+          await c.onConfirm(c.requireCode ? codeVal : reason);
           return;
         }
       } catch (e) {
