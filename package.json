@@ -12,7 +12,7 @@
     "test:worker": "vitest run --config vitest.worker.config.mjs",
     "vapid": "node scripts/generate-vapid.js",
     "test:p2e": "node test-paid.mjs && node test-p2e.mjs",
-    "test:whot": "node --test whot/test/engine.test.mjs whot/test/server.test.mjs"
+    "test:whot": "node --test whot/test/engine.test.mjs whot/test/server.test.mjs whot/test/admin-cup-unit.test.mjs whot/test/admin-upgrade.test.mjs"
   },
   "dependencies": {
     "ws": "^8.18.0"

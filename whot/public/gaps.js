@@ -187,8 +187,13 @@
   function quickMatchSheetHtml(appState, helpers) {
     const signedIn = !!appState.player;
     const house = Number(appState.config && appState.config.housePercent) || 10;
+    const qmCfg = (appState.config && appState.config.quickMatch) || {};
+    const stakes = Array.isArray(qmCfg.stakes) && qmCfg.stakes.length ? qmCfg.stakes : QM_STAKES;
+    const counts = Array.isArray(qmCfg.playerCounts) && qmCfg.playerCounts.length ? qmCfg.playerCounts : [2, 4];
+    if (!stakes.includes(qmState.stakeNaira)) qmState.stakeNaira = stakes[0];
+    if (!counts.includes(qmState.maxPlayers)) qmState.maxPlayers = counts[0];
     const money = payoutBreakdown(qmState.stakeNaira, qmState.maxPlayers, house);
-    const chips = QM_STAKES.map((v) =>
+    const chips = stakes.map((v) =>
       '<button type="button" class="stake-chip' + (qmState.stakeNaira === v ? ' on' : '') +
       '" data-action="gaps-qm-stake" data-value="' + v + '">' + (v === 0 ? 'Free' : fmtNaira(v)) + '</button>'
     ).join('');
@@ -200,8 +205,7 @@
         '<div class="stake-grid">' + chips + '</div>' +
         '<div class="seg-label" style="margin-top:12px">Players</div>' +
         '<div class="seg" role="group" aria-label="Players">' +
-          '<button type="button" class="seg-btn' + (qmState.maxPlayers === 2 ? ' on' : '') + '" data-action="gaps-qm-players" data-value="2">2 players</button>' +
-          '<button type="button" class="seg-btn' + (qmState.maxPlayers === 4 ? ' on' : '') + '" data-action="gaps-qm-players" data-value="4">4 players</button>' +
+          counts.map((c) => '<button type="button" class="seg-btn' + (qmState.maxPlayers === c ? ' on' : '') + '" data-action="gaps-qm-players" data-value="' + c + '">' + c + ' players</button>').join('') +
         '</div>' +
         (qmState.stakeNaira > 0
           ? '<div class="preview-money-grid" style="margin-top:12px">' +
@@ -391,12 +395,36 @@
     return buttons.length ? '<div class="lastcard-bar">' + buttons.join('') + '</div>' : '';
   }
 
-  /* ---- Item 13: Free weekly cup banner ---- */
+  /* ---- Item 13: Weekly cup banner (reads admin settings) ---- */
   function weeklyCupBannerHtml(meta) {
     const last = meta && meta.lastWinner;
+    const cup = (meta && meta.cup) || {};
+    const title = cup.name || 'Free Weekly Cup';
+    if (cup.enabled === false) {
+      return '<div class="cup-banner">' +
+        '<div class="cup-banner-title">🏆 ' + esc(title) + '</div>' +
+        '<p class="cup-banner-sub">The Weekly Cup is paused right now. Check back next week.</p>' +
+        (last ? '<div class="cup-last-winner">' + "Last week's winner: " + esc(last.name) + ' (' + esc(last.wins) + (last.wins === 1 ? ' win' : ' wins') + ')</div>' : '') +
+        '</div>';
+    }
+    const places = cup.placesShown || 10;
+    const winLabel = cup.windowLabel || 'Mon–Sun WAT';
+    const qual = cup.qualifyingGames === 'staked' ? 'staked games only'
+      : cup.qualifyingGames === 'all' ? 'all games (free and staked)'
+      : 'free games only';
+    const rw = cup.rewards && cup.rewards.enabled ? cup.rewards : null;
+    const rewardParts = [];
+    if (rw) {
+      if (rw.place1Kobo > 0) rewardParts.push('1st: ' + fmtKobo(rw.place1Kobo));
+      if (rw.place2Kobo > 0) rewardParts.push('2nd: ' + fmtKobo(rw.place2Kobo));
+      if (rw.place3Kobo > 0) rewardParts.push('3rd: ' + fmtKobo(rw.place3Kobo));
+    }
+    const prizeLine = rewardParts.length
+      ? 'Rewards: <b>' + esc(rewardParts.join(' · ')) + '</b> in playable wallet credit (not withdrawable), plus the Weekly Cup badge for #1.'
+      : 'No cash prizes — the #1 winner earns the Weekly Cup badge on their profile.';
     return '<div class="cup-banner">' +
-      '<div class="cup-banner-title">🏆 Free Weekly Cup</div>' +
-      '<p class="cup-banner-sub">Top 10 by wins in <b>free games only</b> (Mon–Sun WAT). Guests and bots excluded. No cash prizes — the #1 winner earns the Weekly Cup badge on their profile.</p>' +
+      '<div class="cup-banner-title">🏆 ' + esc(title) + '</div>' +
+      '<p class="cup-banner-sub">Top ' + esc(places) + ' by wins in <b>' + esc(qual) + '</b> (' + esc(winLabel) + '). Guests and bots excluded. ' + prizeLine + '</p>' +
       (last ? '<div class="cup-last-winner">' + "Last week's winner: " + esc(last.name) + ' (' + esc(last.wins) + (last.wins === 1 ? ' win' : ' wins') + ')</div>' : '') +
       '</div>';
   }
