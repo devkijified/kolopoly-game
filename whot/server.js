@@ -23,6 +23,7 @@ const voice = require('./voice');
 const { buildMobileconfigXml, readSignedProfile } = require('./mobileconfig');
 const { createAdminOps } = require('./admin-ops');
 const { createAdminPayouts } = require('./admin-payouts');
+const { createDva, extractChannel } = require('./dva');
 
 const PUBLIC = path.join(__dirname, 'public');
 function computeSwVersion() {
@@ -73,7 +74,7 @@ const GIFT_MIN_KOBO = 10000;
 const GIFT_MAX_KOBO = 2000000;
 const GIFT_SEND_DAY_KOBO = 5000000;
 const GIFT_RECV_DAY_KOBO = 5000000;
-const dvaEnabled = process.env.WHOT_DVA === '1';
+// DVA is enabled whenever Paystack is configured (unless explicitly disabled with WHOT_DVA=0).
 const BOT_NAMES = ['Ada Bot', 'Tunde Bot', 'Funmi Bot', 'Chidi Bot', 'Bola Bot'];
 
 function clampPercent(v) {
@@ -303,7 +304,8 @@ function balanceView(accountId) {
     fundedKobo: fundedOf(accountId),
     withdrawableKobo: Math.max(0, (acct.balanceKobo || 0) - fundedOf(accountId)),
     fundLimits: { minNaira: 100, maxNaira: 50000, presetsNaira: [500, 1000, 2000, 5000] },
-    dva: !!dvaEnabled,
+    dva: !!(dva && dva.enabled),
+    dvaAccount: dva ? dva.getForAccount(accountId) : null,
     referral: referralStats(accountId),
     ledger: acct.ledger.slice(-30).reverse(),
     bank: mine.bank ? { bankName: mine.bank.bankName, accountName: mine.bank.accountName, last4: mine.bank.last4 }
@@ -394,6 +396,11 @@ const adminOps = createAdminOps({
   json: (...a) => json(...a),
   moneyView: (...a) => moneyView(...a),
   playerById: (...a) => playerById(...a),
+  dva: {
+    getForAccount: (...a) => dva.getForAccount(...a),
+    recentSummary: (...a) => dva.recentSummary(...a),
+    reconcile: (...a) => dva.reconcile(...a)
+  },
   adminPayouts: {
     enabled: !!String(process.env.PAYSTACK_SECRET_KEY || '').trim(),
     balance: (...a) => adminPayouts.balance(...a),
@@ -409,6 +416,12 @@ const adminOps = createAdminOps({
 const adminPayouts = createAdminPayouts({
   DATA_DIR, payMode, balancesStore, detailsStore, payouts,
   bankDetailsFor, balanceOf, adjustFunded, ledgerMove, withBalanceLock,
+  appendAudit: (...a) => adminOps.appendAudit(...a), naira
+});
+const dva = createDva({
+  DATA_DIR, payments, namesStore,
+  balanceAccount, balanceOf, adjustFunded, ledgerMove, withBalanceLock,
+  presenceSend: (...a) => presenceSend(...a),
   appendAudit: (...a) => adminOps.appendAudit(...a), naira
 });
 function presenceList() {
@@ -2786,7 +2799,10 @@ const server = http.createServer((req, res) => {
       if (event === 'charge.success' && body.data && body.data.reference) {
         const reference = String(body.data.reference);
         const rec = payments.get(reference);
-        if (rec && rec.status !== 'paid') {
+        const ch = extractChannel(body.data);
+        if (ch === 'dedicated_nuban' || (rec && rec.purpose === 'dva')) {
+          await dva.processTransfer(body.data, 'webhook');
+        } else if (rec && rec.status !== 'paid') {
           let outcome = { status: body.data.status, amountKobo: Number(body.data.amount) || 0, currency: body.data.currency };
           if (paystack.enabled) {
             const v = await paystack.verify(reference);
@@ -2901,6 +2917,61 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  if (pathname === '/api/wallet/dva' && req.method === 'GET') {
+    const acct = accountOf(req);
+    if (!acct || String(acct.accountId).startsWith('g_') || String(acct.accountId).startsWith('bot_')) {
+      json(res, 401, { ok: false, error: 'auth', message: 'Sign in with a Kolopoly account to view your bank transfer account.' });
+      return;
+    }
+    const bal = balanceAccount(acct.accountId);
+    json(res, 200, {
+      ok: true,
+      enabled: dva.enabled,
+      dva: dva.getForAccount(acct.accountId),
+      email: acct.email || bal.email || null
+    });
+    return;
+  }
+  if (pathname === '/api/wallet/dva' && req.method === 'POST') {
+    guard(async () => {
+      const acct = accountOf(req);
+      if (!acct || String(acct.accountId).startsWith('g_') || String(acct.accountId).startsWith('bot_')) {
+        json(res, 401, { ok: false, error: 'auth', message: 'Sign in with a Kolopoly account to get a bank transfer account.' });
+        return;
+      }
+      if (adminOps.isBanned(acct.accountId)) {
+        json(res, 403, { ok: false, error: 'banned', message: 'This account cannot open a bank transfer account.' });
+        return;
+      }
+      const existingDva = dva.getForAccount(acct.accountId);
+      if (existingDva) {
+        json(res, 200, { ok: true, dva: existingDva, existing: true });
+        return;
+      }
+      if (!allow('dva:' + acct.accountId, 5, 10 * 60 * 1000) || !allow('dva-ip:' + clientIp(req), 12, 10 * 60 * 1000)) {
+        json(res, 429, { ok: false, error: 'rate', message: 'Too many tries. Wait a few minutes, then try again.' });
+        return;
+      }
+      let body = {};
+      try { body = await readJson(req); } catch (e) { body = {}; }
+      const bal = balanceAccount(acct.accountId);
+      const rawEmail = acct.email || bal.email || (body && body.email);
+      const email = cleanEmail(rawEmail);
+      if (!email) {
+        json(res, 400, { ok: false, error: 'email_required', message: 'Enter a valid email address to get your bank transfer account.' });
+        return;
+      }
+      if (!bal.email) { bal.email = email; balancesStore.save(); }
+      const playerName = namesStore.doc.names[acct.accountId] || bal.name || acct.name || 'Player';
+      const out = await dva.getOrCreateForAccount({ accountId: acct.accountId, name: playerName, email });
+      if (!out.ok) {
+        json(res, out.status || 502, { ok: false, error: out.error || 'dva', message: out.message });
+        return;
+      }
+      json(res, 200, { ok: true, dva: out.dva });
+    });
+    return;
+  }
   if (pathname === '/api/wallet/fund' && req.method === 'POST') {
     guard(async () => {
       const acct = accountOf(req);
@@ -4342,6 +4413,11 @@ const moneyTimer = setInterval(() => {
   payouts.sweep(Number(process.env.KP_SWEEP_AGE_MS) || 60000).catch(() => {});
 }, Number(process.env.KP_SWEEP_INTERVAL_MS) || 30000);
 if (moneyTimer.unref) moneyTimer.unref();
+const dvaTimer = setInterval(() => {
+  if (dva.enabled) dva.reconcile().catch(() => {});
+}, Number(process.env.WHOT_DVA_SWEEP_MS) || 10 * 60 * 1000);
+if (dvaTimer.unref) dvaTimer.unref();
+if (dva.enabled) dva.adoptKiji().catch(() => {});
 
 if (require.main === module) {
   server.listen(PORT, HOST, () => {

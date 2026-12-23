@@ -332,6 +332,27 @@
     '</div>';
   }
 
+  function renderDvaTopupsCard(info) {
+    const credits = (info && Array.isArray(info.credits)) ? info.credits : [];
+    const unmatched = (info && Array.isArray(info.unmatched)) ? info.unmatched : [];
+    const unmRows = unmatched.map((u) =>
+      '<div class="adm-row-card"><div class="adm-row-top"><div>' +
+        '<div class="adm-row-title">' + fmtKobo(u.amountKobo) + ' · ' + esc(u.email || u.customerCode || 'Unknown') + '</div>' +
+        '<div class="adm-row-meta">Ref: ' + esc(u.reference) + ' · ' + fmtTime(u.at) + '</div>' +
+      '</div><span class="adm-pill adm-pill-warn">Unmatched</span></div></div>'
+    ).join('');
+    const crRows = credits.map((c) =>
+      '<div class="adm-row-card"><div class="adm-row-top"><div>' +
+        '<div class="adm-row-title">' + esc(c.name) + ' · ' + fmtKobo(c.amountKobo) + '</div>' +
+        '<div class="adm-row-meta">Ref: ' + esc(c.reference) + ' · ' + fmtTime(c.at) + '</div>' +
+      '</div><span class="adm-pill adm-pill-ok">Credited</span></div></div>'
+    ).join('');
+    return '<div class="adm-card">' +
+      '<h2>Bank transfer top-ups' + (unmatched.length ? ' <span class="adm-pill adm-pill-warn">' + esc(unmatched.length) + ' unmatched</span>' : '') + '</h2>' +
+      ((unmRows || crRows) ? (unmRows + crRows) : '<div class="adm-empty">No bank transfer top-ups yet.</div>') +
+    '</div>';
+  }
+
   function renderDashboard() {
     const d = ui.dashboard;
     if (!d) return '<div class="adm-card"><div class="adm-empty">Loading dashboard…</div></div>';
@@ -356,7 +377,8 @@
         '<button type="button" class="adm-btn-sm adm-btn-gold" data-adm="tab" data-tab="cup">Weekly Cup settings</button>' +
         '<button type="button" class="adm-btn-sm" data-adm="tab" data-tab="withdrawals">Review withdrawals</button>' +
       '</div>' +
-    '</div>';
+    '</div>' +
+    renderDvaTopupsCard(d.dvaTopups);
   }
 
   function renderCup() {
@@ -451,6 +473,7 @@
                 '<div class="adm-row-title">' + esc(p.name) + (p.hasCupBadge ? ' 🏆' : '') + '</div>' +
                 '<div class="adm-row-meta">' + esc(p.email || p.accountId) + ' · ' + esc(p.wins) + 'W/' + esc(p.games) + 'G</div>' +
                 '<div class="adm-row-meta">Total <b>' + fmtKobo(p.balanceKobo) + '</b> (Funded ' + fmtKobo(p.fundedKobo) + ' · Winnings ' + fmtKobo(p.withdrawableKobo) + ')</div>' +
+                (p.dva && p.dva.accountNumber ? '<div class="adm-row-meta">Transfer acct: <b>' + esc(p.dva.bankName || 'Bank') + ' · ' + esc(p.dva.accountNumber) + '</b></div>' : '') +
               '</div>' +
               (p.banned ? '<span class="adm-pill adm-pill-danger">Banned</span>' : '<span class="adm-pill adm-pill-ok">Active</span>') +
             '</div>' +

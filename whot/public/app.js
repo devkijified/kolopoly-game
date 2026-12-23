@@ -1278,6 +1278,7 @@ async function loadBalance() {
 function walletHistoryLabel(e) {
   const code = e.roomCode && e.roomCode !== 'WALLET' ? ' · table ' + e.roomCode : '';
   if (e.kind === 'fund') return 'Funded';
+  if (e.kind === 'dva') return 'Bank transfer top-up';
   if (e.kind === 'stake') return 'Stake' + code;
   if (['win', 'prize', 'move-prize'].includes(e.kind)) return 'Win';
   if (e.kind === 'withdraw') return 'Withdrawal';
@@ -1301,9 +1302,10 @@ function walletTabHtml() {
     '<p class="muted">Can withdraw: ' + fmtKobo(withdrawable) + '</p>' +
     (funded > 0 ? '<p class="muted">Funded, for play only: ' + fmtKobo(funded) + '</p>' : '') +
     (state.fundMsg ? '<div class="fund-state">' + esc(state.fundMsg) + '</div>' : '') +
-    '<div class="quick-actions"><button class="btn btn-gold btn-big" data-action="open-fund">Fund account</button>' +
-    '<button class="btn btn-green btn-big" data-action="wallet-withdraw">Withdraw</button></div>' +
-    '<button class="btn btn-block" data-action="open-gift">Send a gift</button>' +
+    '<div class="quick-actions"><button class="btn btn-gold btn-big" data-action="open-fund">Top up by card</button>' +
+    '<button class="btn btn-big" data-action="open-dva">Top up by bank transfer</button></div>' +
+    '<div class="quick-actions"><button class="btn btn-green" data-action="wallet-withdraw">Withdraw</button>' +
+    '<button class="btn" data-action="open-gift">Send a gift</button></div>' +
     (bal.referral ? '<div class="panel" style="margin-top:10px"><h3>Invite friends, earn ₦200</h3><p class="muted">You get ₦200 when a friend finishes their first paid game. Invited: ' + bal.referral.count + ' · Earned: ' + fmtKobo(bal.referral.rewardKobo) + '</p><button class="btn btn-gold btn-block" data-action="copy-text" data-text="' + esc(bal.referral.link) + '">Copy invite link</button></div>' : '') +
     (funded > 0 ? '<button class="btn btn-sm" data-action="fund-refund">Refund unused funded money</button>' : '') + '</div>';
   html += winningsPanelHtml(false);
@@ -1328,15 +1330,44 @@ async function loadWalletHistory() {
   } catch (e) {}
 }
 function fundSheetHtml() {
+  const tab = state.fundTab === 'transfer' ? 'transfer' : 'card';
+  const tabsHtml = '<div class="fund-tabs">' +
+    '<button type="button" class="fund-tab' + (tab === 'card' ? ' active' : '') + '" data-action="fund-tab" data-tab="card">Card top-up</button>' +
+    '<button type="button" class="fund-tab' + (tab === 'transfer' ? ' active' : '') + '" data-action="fund-tab" data-tab="transfer">Bank transfer</button>' +
+    '</div>';
+
+  if (tab === 'transfer') {
+    const dva = state.dvaAccount || (state.balance && state.balance.dvaAccount) || null;
+    const hasEmail = !!((state.player && state.player.email) || state.dvaEmailOnFile);
+    if (dva && dva.accountNumber) {
+      return sheetHead('Top up wallet') + '<div class="sheet-body">' + tabsHtml +
+        '<div class="dva-card">' +
+          '<div class="dva-row"><span class="dva-lbl">Bank</span><span class="dva-val">' + esc(dva.bankName || 'Bank') + '</span></div>' +
+          '<div class="dva-row dva-num-row"><div class="dva-num-col"><span class="dva-lbl">Account number</span><span class="dva-num">' + esc(dva.accountNumber) + '</span></div>' +
+            '<button type="button" class="btn btn-gold btn-sm" data-action="copy-dva" data-text="' + esc(dva.accountNumber) + '">Copy</button></div>' +
+          '<div class="dva-row"><span class="dva-lbl">Account name</span><span class="dva-val">' + esc(dva.accountName || '') + '</span></div>' +
+        '</div>' +
+        '<p class="muted dva-note">Transfers to this account land in your Kolopoly wallet as game credit within a few minutes. Game credit can be played but not withdrawn.</p>' +
+        '</div><div class="sheet-foot"><button type="button" class="btn btn-block" data-action="close-sheet">Done</button></div>';
+    }
+    return sheetHead('Top up wallet') + '<div class="sheet-body">' + tabsHtml +
+      '<p class="muted" style="margin-bottom:12px">Get a dedicated bank account number linked to your Kolopoly wallet. Transfer from any Nigerian bank app anytime.</p>' +
+      (!hasEmail ? '<label class="field"><span>Email address</span><input type="email" id="dva-email" inputmode="email" autocomplete="email" placeholder="you@example.com" value="' + esc(state.dvaEmail || '') + '"></label>' : '') +
+      (state.dvaError ? '<div class="form-error">' + esc(state.dvaError) + '</div>' +
+        '<button type="button" class="btn btn-block" style="margin-top:8px" data-action="fund-tab" data-tab="card">Use card top-up instead</button>' : '') +
+      '<p class="muted dva-note">Transfers to this account land in your Kolopoly wallet as game credit within a few minutes. Game credit can be played but not withdrawn.</p>' +
+      '</div><div class="sheet-foot"><button type="button" class="btn btn-gold btn-block btn-big" data-action="dva-create"' + (state.dvaLoading ? ' disabled' : '') + '>' + (state.dvaLoading ? 'Opening your account…' : 'Get my account number') + '</button></div>';
+  }
+
   const amt = state.fundAmount || 1000;
   const off = state.config && state.config.payMode === 'off';
-  return sheetHead('Fund account') + '<div class="sheet-body">' +
+  return sheetHead('Top up wallet') + '<div class="sheet-body">' + tabsHtml +
     '<div class="fund-presets">' + [500, 1000, 2000, 5000].map((n) =>
       '<button class="btn fund-preset' + (amt === n ? ' btn-gold' : '') + '" data-action="fund-preset" data-value="' + n + '">' + fmtNaira(n) + '</button>').join('') + '</div>' +
     '<label class="field"><span>Other amount</span><input type="text" id="fund-custom" inputmode="numeric" placeholder="1000" value="' + esc(state.fundCustom || '') + '"></label>' +
     (state.fundError ? '<div class="form-error">' + esc(state.fundError) + '</div>' : '') +
-    '<p class="muted">Pay by card, bank transfer or USSD. Money lands in your wallet once payment is confirmed.</p>' +
-    (off ? '<p class="muted">Top-ups are not available right now.</p>' : '') +
+    '<p class="muted">Pay by card or USSD. Money lands in your wallet once payment is confirmed.</p>' +
+    (off ? '<p class="muted">Card top-ups are not available right now.</p>' : '') +
     (state.fundPending ? '<div class="fund-state">Waiting for your payment to confirm. Your wallet updates by itself.</div>' +
       (state.fundTest ? '<div class="quick-actions"><button class="btn btn-green" data-action="fund-simulate" data-value="success">Simulate success</button>' +
       '<button class="btn" data-action="fund-simulate" data-value="failed">Simulate failure</button></div>' : '') : '') +
@@ -2999,6 +3030,13 @@ function connectPresence() {
       toast(msg.fromName + ' sent you ' + fmtKobo(msg.amountKobo) + (msg.note ? '. ' + msg.note : ''));
       state.giftBadge += 1; loadBalance(); loadWalletHistory();
       if (!state.room) renderHome();
+    } else if (msg.type === 'wallet_credit') {
+      const m = msg.message || ('Bank transfer of ' + fmtKobo(msg.amountKobo) + ' added to your wallet.');
+      sfx('turn');
+      toast(m);
+      notifyBrowser('Wallet topped up', m);
+      loadBalance(); loadWalletHistory();
+      if (!state.room) renderHome();
     } else if (msg.type === 'challenge_incoming') {
       state.incomingChallenge = msg;
       sfx('turn');
@@ -3455,7 +3493,74 @@ document.addEventListener('click', async (ev) => {
   if (action === 'wallet-withdraw') {
     const t = document.getElementById('winnings-panel'); if (t) t.scrollIntoView({ behavior: 'smooth', block: 'center' }); return;
   }
-  if (action === 'open-fund') { state.fundError = ''; openSheet(fundSheetHtml()); return; }
+  if (action === 'open-fund') { state.fundTab = 'card'; state.fundError = ''; state.dvaError = ''; openSheet(fundSheetHtml()); return; }
+  if (action === 'open-dva') {
+    state.fundTab = 'transfer'; state.dvaError = ''; state.dvaLoading = false;
+    openSheet(fundSheetHtml());
+    api('/api/wallet/dva').then((d) => {
+      if (d && d.dva) { state.dvaAccount = d.dva; if (state.balance) state.balance.dvaAccount = d.dva; }
+      if (d && d.email) state.dvaEmailOnFile = d.email;
+      if (state.fundTab === 'transfer' && $('#modal-root') && $('#modal-root').innerHTML) openSheet(fundSheetHtml());
+    }).catch(() => {});
+    return;
+  }
+  if (action === 'fund-tab') {
+    state.fundTab = el.dataset.tab === 'transfer' ? 'transfer' : 'card';
+    state.fundError = ''; state.dvaError = '';
+    openSheet(fundSheetHtml());
+    if (state.fundTab === 'transfer' && !state.dvaAccount) {
+      api('/api/wallet/dva').then((d) => {
+        if (d && d.dva) { state.dvaAccount = d.dva; if (state.balance) state.balance.dvaAccount = d.dva; }
+        if (d && d.email) state.dvaEmailOnFile = d.email;
+        if (state.fundTab === 'transfer' && $('#modal-root') && $('#modal-root').innerHTML) openSheet(fundSheetHtml());
+      }).catch(() => {});
+    }
+    return;
+  }
+  if (action === 'dva-create') {
+    const emailInput = $('#dva-email');
+    const typedEmail = emailInput ? String(emailInput.value || '').trim() : '';
+    if (emailInput) {
+      state.dvaEmail = typedEmail;
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(typedEmail)) {
+        state.dvaError = 'Enter a valid email address.';
+        openSheet(fundSheetHtml());
+        return;
+      }
+    }
+    state.dvaError = ''; state.dvaLoading = true;
+    openSheet(fundSheetHtml());
+    try {
+      const d = await api('/api/wallet/dva', { body: typedEmail ? { email: typedEmail } : {} });
+      state.dvaLoading = false;
+      if (d && d.dva) {
+        state.dvaAccount = d.dva;
+        if (state.balance) state.balance.dvaAccount = d.dva;
+        toast('Your bank transfer account is ready.');
+      }
+      openSheet(fundSheetHtml());
+    } catch (e) {
+      state.dvaLoading = false;
+      state.dvaError = (e && e.message) || 'Could not create your bank transfer account right now. You can use card top-up instead.';
+      openSheet(fundSheetHtml());
+    }
+    return;
+  }
+  if (action === 'copy-dva') {
+    copyText(el.dataset.text, 'Account number copied.');
+    const btn = el;
+    btn.textContent = 'Copied!';
+    btn.classList.remove('btn-gold');
+    btn.classList.add('btn-green');
+    setTimeout(() => {
+      if (btn && btn.isConnected) {
+        btn.textContent = 'Copy';
+        btn.classList.remove('btn-green');
+        btn.classList.add('btn-gold');
+      }
+    }, 2000);
+    return;
+  }
   if (action === 'fund-preset') { state.fundAmount = Number(el.dataset.value); state.fundCustom = ''; openSheet(fundSheetHtml()); return; }
   if (action === 'fund-continue') {
     const custom = (($('#fund-custom') || {}).value || '').trim();

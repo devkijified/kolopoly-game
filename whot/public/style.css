@@ -1859,3 +1859,81 @@ body[data-view='table']:has(.table-wrap.tease-open .lastcard-bar) .music-banner{
 .table-wrap.tease-open:has(.lastcard-bar) .pile .card{width:46px;height:66px}
 .table-wrap.tease-open:has(.lastcard-bar) .pile-label{margin-top:3px;font-size:10px}
 }
+
+/* Bank transfer (DVA) top-up sheet */
+.fund-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 4px;
+  margin-bottom: 14px;
+  background: rgba(18, 22, 33, .08);
+  border-radius: 12px;
+}
+.fund-tab {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink-soft);
+  font: 600 14px/1.2 'Poppins', sans-serif;
+  padding: 10px 8px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+.fund-tab.active {
+  background: var(--gold, #eab308);
+  color: #16181f;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, .12);
+}
+.dva-card {
+  background: var(--cream, #f8f5ee);
+  border: 1px solid rgba(18, 22, 33, .12);
+  border-radius: 14px;
+  padding: 14px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.dva-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dva-num-row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.dva-num-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.dva-lbl {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  color: var(--ink-soft);
+}
+.dva-val {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+  word-break: break-word;
+}
+.dva-num {
+  font-family: 'Fredoka', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: .06em;
+  color: var(--ink);
+}
+.dva-note {
+  font-size: 13px;
+  line-height: 1.45;
+  margin-top: 8px;
+}
