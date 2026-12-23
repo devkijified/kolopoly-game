@@ -1763,3 +1763,96 @@ body[data-view='table'] .table-wrap{height:100vh;height:100dvh;max-height:100dvh
 
 /* Custom-rule chips: keep a clear gap above the Market count badge at every size */
 .table-centre > .table-rules{margin-bottom:6px}
+
+/* Centre stays top-aligned so tall rule rows never climb into the feed */
+.table-centre{justify-content:flex-start}
+.table-centre > .table-rules{margin-top:2px}
+.table-centre > *{flex-shrink:0}
+/* Rule chips always wrap onto full rows (never a cut-off scroll row); piles shrink to fit the centre */
+@container (max-height: 230px) {
+.pile .card{width:60px;height:86px}
+.pile-label{margin-top:4px}
+}
+@container (max-height: 170px) {
+.pile .card{width:52px;height:74px}
+.pile-label{margin-top:3px;font-size:10px}
+}
+@container (max-height: 140px) {
+.pile .card{width:46px;height:66px}
+.pile-label{margin-top:3px;font-size:10px}
+.table-centre .piles{padding-top:6px}
+}
+/* Tease strip open: keep pile labels above the turn row */
+@container (max-height: 185px) {
+.table-wrap.tease-open .table-centre .piles{padding-top:4px}
+.table-wrap.tease-open .pile .card{width:44px;height:63px}
+.table-wrap.tease-open .pile-label{margin-top:3px;font-size:10px}
+}
+/* Last card bar showing: keep pile labels above it */
+@container (max-height: 300px) {
+.table-wrap:has(.lastcard-bar) .pile .card{width:60px;height:86px}
+.table-wrap:has(.lastcard-bar) .pile-label{margin-top:4px}
+}
+@container (max-height: 200px) {
+.table-wrap:has(.lastcard-bar) .pile .card{width:52px;height:74px}
+.table-wrap:has(.lastcard-bar) .pile-label{margin-top:3px;font-size:10px}
+}
+@container (max-height: 140px) {
+.table-wrap:has(.lastcard-bar) .pile .card{width:46px;height:66px}
+}
+/* Last card bar + tease strip on the shortest phones: give the centre room by tightening the feed and opponents */
+@media (max-height: 700px) {
+.table-wrap.tease-open:has(.lastcard-bar) .table-feed{display:none}
+.table-wrap.tease-open:has(.lastcard-bar) .opp-fan{height:30px}
+.table-wrap.tease-open:has(.lastcard-bar) .opp-fan .card{width:20px;height:28px}
+}
+/* Last card bar on phones: free vertical room (feed shows one line, slimmer opponents) and keep piles small */
+@media (max-height: 900px) {
+.table-wrap:has(.lastcard-bar) .table-feed .feed-line:not(.newest){display:none}
+.table-wrap:has(.lastcard-bar) .opponents{padding-top:0;padding-bottom:0}
+.table-wrap:has(.lastcard-bar) .opp-fan{height:36px}
+.table-wrap:has(.lastcard-bar) .opp-fan .card{width:24px;height:34px}
+.table-wrap:has(.lastcard-bar) .opp{padding-top:2px;padding-bottom:1px}
+}
+@media (max-height: 800px) {
+.table-wrap:has(.lastcard-bar) .table-feed .feed-line:not(.newest){display:none}
+.table-wrap:has(.lastcard-bar) .opponents{padding-top:0;padding-bottom:0}
+.table-wrap:has(.lastcard-bar) .opp-fan{height:36px}
+.table-wrap:has(.lastcard-bar) .opp-fan .card{width:24px;height:34px}
+.table-wrap:has(.lastcard-bar) .opp{padding-top:2px;padding-bottom:1px}
+.table-wrap:has(.lastcard-bar) .pile .card{width:46px;height:66px}
+.table-wrap:has(.lastcard-bar) .pile-label{margin-top:3px;font-size:10px}
+.table-wrap:has(.lastcard-bar) .table-centre .piles{padding-top:4px}
+}
+/* Last card bar on the shortest phones (SE height): smaller chips so rules fit two rows, smaller piles */
+@media (max-height: 700px) {
+.table-wrap:has(.lastcard-bar) .table-centre > .table-rules{gap:3px}
+.table-wrap:has(.lastcard-bar) .table-centre > .table-rules .chip{font-size:9.5px;padding:1px 5px}
+.table-wrap:has(.lastcard-bar) .pile .card{width:40px;height:57px}
+.table-wrap:has(.lastcard-bar) .pile-label{margin-top:2px;font-size:9.5px}
+.table-wrap:has(.lastcard-bar) .table-centre .piles{padding-top:2px}
+}
+/* Last card bar + tease strip on short phones: a little more room (compact Last card buttons, tighter gaps, smaller piles) */
+@media (max-height: 800px) {
+.table-wrap.tease-open:has(.lastcard-bar) .lastcard-bar{margin:2px 0 0}
+.table-wrap.tease-open:has(.lastcard-bar) .lastcard-bar .btn{min-height:38px;padding-top:4px;padding-bottom:4px}
+.table-wrap.tease-open:has(.lastcard-bar) .turn-zone{margin-top:2px}
+}
+@media (max-height: 800px) and (min-height: 701px) {
+.table-wrap.tease-open:has(.lastcard-bar) .table-feed{display:none}
+.table-wrap.tease-open:has(.lastcard-bar) .table-centre > .table-rules{gap:3px}
+.table-wrap.tease-open:has(.lastcard-bar) .table-centre > .table-rules .chip{font-size:9.5px;padding:1px 5px}
+.table-wrap.tease-open:has(.lastcard-bar) .pile .card{width:40px;height:57px}
+.table-wrap.tease-open:has(.lastcard-bar) .pile-label{margin-top:2px;font-size:9.5px}
+}
+@media (max-height: 700px) {
+.table-wrap.tease-open:has(.lastcard-bar) .pile .card{width:36px;height:51px}
+}
+/* SE height with Last card bar + tease strip open: the 'Now playing' line steps aside for the moment */
+@media (max-height: 700px) {
+body[data-view='table']:has(.table-wrap.tease-open .lastcard-bar) .music-banner{display:none}
+}
+@media (max-height: 900px) and (min-height: 801px) {
+.table-wrap.tease-open:has(.lastcard-bar) .pile .card{width:46px;height:66px}
+.table-wrap.tease-open:has(.lastcard-bar) .pile-label{margin-top:3px;font-size:10px}
+}
