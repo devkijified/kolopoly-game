@@ -24,6 +24,7 @@ const { buildMobileconfigXml, readSignedProfile } = require('./mobileconfig');
 const { createAdminOps } = require('./admin-ops');
 const { createAdminPayouts } = require('./admin-payouts');
 const { createDva, extractChannel } = require('./dva');
+const { createPush } = require('./push');
 const { createBannersStore } = require('./banners');
 
 const PUBLIC = path.join(__dirname, 'public');
@@ -31,7 +32,7 @@ function computeSwVersion() {
   const hash = crypto.createHash('sha256');
   const files = [
     'index.html', 'style.css', 'gaps.css', 'voice.css', 'banners.css',
-    'app.js', 'gaps.js', 'voice.js', 'banners.js', 'manifest.webmanifest', 'sw.js'
+    'app.js', 'gaps.js', 'voice.js', 'banners.js', 'push.js', 'manifest.webmanifest', 'sw.js'
   ];
   for (const f of files) {
     try {
@@ -423,7 +424,8 @@ const dva = createDva({
   DATA_DIR, payments, namesStore,
   balanceAccount, balanceOf, adjustFunded, ledgerMove, withBalanceLock,
   presenceSend: (...a) => presenceSend(...a),
-  appendAudit: (...a) => adminOps.appendAudit(...a), naira
+  appendAudit: (...a) => adminOps.appendAudit(...a), naira,
+  notifyTopup: (info) => notifyTopup(info)
 });
 const bannersStore = createBannersStore({
   DATA_DIR, adminOps, identity, readJson, json, naira, adminToken, adminOk, allow, clientIp
@@ -450,6 +452,76 @@ function presenceSend(playerId, msg) {
   if (set) for (const rec of set) sendTo(rec, msg);
 }
 const adminMailOutbox = [];
+// General Whot mail (wallet alerts). Same transports as the other Whot
+// mail: Resend when RESEND_API_KEY is set, otherwise the test outbox.
+async function sendPlayerMail(to, subject, text) {
+  const key = String(process.env.RESEND_API_KEY || '').trim();
+  if (!key) {
+    adminMailOutbox.push({ to, subject, text, at: Date.now(), test: true });
+    if (TEST && process.env.WHOT_TEST_MAIL_FAIL === '1') throw new Error('mail down');
+    return { ok: TEST, test: true };
+  }
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: process.env.KP_MAIL_FROM || 'onboarding@resend.dev', to: [to], subject, text })
+    });
+    return { ok: !!res.ok };
+  } catch (e) { return { ok: false }; }
+}
+
+const pushStore = createPush({ DATA_DIR, test: TEST });
+const pushTestLog = TEST ? [] : null;
+if (!pushStore.enabled) console.log('Whot Web Push is off until VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT are set.');
+
+function lagosTime(ms) {
+  try {
+    return new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Lagos', day: 'numeric', month: 'short', year: 'numeric',
+      hour: 'numeric', minute: '2-digit', hour12: true }).format(new Date(ms || Date.now())).replace(/\b(am|pm)\b/i, (m) => m.toUpperCase()) + ' (Lagos time)';
+  } catch (e) { return new Date(ms || Date.now()).toISOString(); }
+}
+
+// Push + email for a newly credited wallet top-up. Fire-and-forget:
+// never throws, never delays or undoes the credit.
+function notifyTopup(info) {
+  try {
+    const acctId = info && info.accountId;
+    if (!acctId) return;
+    const amount = naira(info.amountKobo);
+    const method = info.method === 'card' ? 'card top-up' : 'bank transfer';
+    const bal = naira(info.balanceKobo);
+    const payload = {
+      title: 'Wallet topped up',
+      body: amount + ' ' + method + ' added. Balance ' + bal + '.',
+      url: '/',
+      tag: 'whot-topup-' + String(info.reference || '')
+    };
+    Promise.resolve().then(() => pushStore.sendToAccount(acctId, payload, pushTestLog))
+      .catch((e) => console.log('Whot top-up push failed: ' + (e && e.message)));
+    const email = String(info.email || ((balancesStore.doc.accounts || {})[acctId] || {}).email || '').trim();
+    if (email && email.includes('@')) {
+      const subject = amount + ' added to your Whot wallet';
+      const text = [
+        'Hi,',
+        '',
+        amount + ' was added to your Whot wallet by ' + method + '.',
+        '',
+        'New balance: ' + bal,
+        'Method: ' + (method === 'card' ? 'Card top-up' : 'Bank transfer'),
+        'Reference: ' + String(info.reference || ''),
+        'Time: ' + lagosTime(info.at),
+        '',
+        'Open your wallet: ' + PUBLIC_URL + '/',
+        '',
+        'Whot by Kolopoly'
+      ].join('\n');
+      Promise.resolve().then(() => sendPlayerMail(email, subject, text))
+        .then((r) => { if (r && !r.ok) console.log('Whot top-up email was not sent.'); })
+        .catch((e) => console.log('Whot top-up email failed: ' + (e && e.message)));
+    }
+  } catch (e) { console.log('Whot top-up alert failed: ' + (e && e.message)); }
+}
 
 function newCode() {
   const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -1747,6 +1819,10 @@ function settleFund(rec, outcome, via) {
     roomCode: 'WALLET', email: rec.email, why: 'Wallet top-up' });
   if (entry && !existed) adjustFunded(rec.accountId, rec.amountKobo);
   payments.update(rec.reference, { status: 'paid', seat: 'held' }, { kind: 'settled', via });
+  if (entry && !existed) {
+    notifyTopup({ accountId: rec.accountId, email: rec.email, amountKobo: rec.amountKobo, method: 'card',
+      reference: rec.reference, balanceKobo: balanceOf(rec.accountId), at: Date.now() });
+  }
   return { ok: true, paid: true, balanceKobo: balanceOf(rec.accountId) };
 }
 async function confirmReference(reference, via) {
@@ -2926,6 +3002,35 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  if (pathname === '/api/push/vapid' && req.method === 'GET') {
+    json(res, 200, { ok: true, enabled: pushStore.enabled, publicKey: pushStore.publicKey });
+    return;
+  }
+  if (pathname === '/api/push/subscribe' && req.method === 'POST') {
+    guard(async () => {
+      const acct = accountOf(req);
+      if (!acct) { json(res, 401, { ok: false, error: 'auth', message: 'Sign in first.' }); return; }
+      let body; try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false }); return; }
+      if (!allow('push:' + acct.accountId, 30, 60 * 60 * 1000)) { json(res, 429, { ok: false, error: 'rate' }); return; }
+      if (!pushStore.subscribe(acct.accountId, body && body.subscription)) { json(res, 400, { ok: false, error: 'subscription' }); return; }
+      json(res, 200, { ok: true, subscribed: true });
+    });
+    return;
+  }
+  if (pathname === '/api/push/unsubscribe' && req.method === 'POST') {
+    guard(async () => {
+      const acct = accountOf(req);
+      if (!acct) { json(res, 401, { ok: false, error: 'auth' }); return; }
+      let body; try { body = await readJson(req); } catch (e) { body = {}; }
+      pushStore.unsubscribe(acct.accountId, body && body.endpoint);
+      json(res, 200, { ok: true, subscribed: false });
+    });
+    return;
+  }
+  if (TEST && pathname === '/api/test/alerts' && req.method === 'GET') {
+    json(res, 200, { ok: true, pushes: pushTestLog, mail: adminMailOutbox.slice(-50) });
+    return;
+  }
   if (pathname === '/api/wallet/dva' && req.method === 'GET') {
     const acct = accountOf(req);
     if (!acct || String(acct.accountId).startsWith('g_') || String(acct.accountId).startsWith('bot_')) {
@@ -3792,7 +3897,7 @@ const server = http.createServer((req, res) => {
     }
     return;
   }
-  if (pathname === '/style.css' || pathname === '/app.js' || pathname === '/gaps.css' || pathname === '/gaps.js' || pathname === '/voice.js' || pathname === '/voice.css' || pathname === '/install-guide.css' || pathname === '/install-guide.js' || pathname === '/admin.css' || pathname === '/admin.js' || pathname === '/banners.css' || pathname === '/banners.js' || pathname === '/admin-banners.js') {
+  if (pathname === '/style.css' || pathname === '/app.js' || pathname === '/gaps.css' || pathname === '/gaps.js' || pathname === '/voice.js' || pathname === '/voice.css' || pathname === '/install-guide.css' || pathname === '/install-guide.js' || pathname === '/admin.css' || pathname === '/admin.js' || pathname === '/banners.css' || pathname === '/banners.js' || pathname === '/admin-banners.js' || pathname === '/push.js') {
     sendFile(res, path.join(PUBLIC, pathname.slice(1)), 'no-cache');
     return;
   }
