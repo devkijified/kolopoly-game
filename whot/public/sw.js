@@ -6,14 +6,14 @@ const CACHE_NAME = CACHE_PREFIX + SW_VERSION;
 const PRECACHE_URLS = [
   '/',
   '/manifest.webmanifest',
-  '/style.css?v=20261224a',
-  '/gaps.css?v=20261224a',
-  '/voice.css?v=20261224a',
-  '/banners.css?v=20261224a',
-  '/app.js?v=20261224a',
-  '/gaps.js?v=20261224a',
-  '/voice.js?v=20261224a',
-  '/banners.js?v=20261224a',
+  '/style.css?v=20261224b',
+  '/gaps.css?v=20261224b',
+  '/voice.css?v=20261224b',
+  '/banners.css?v=20261224b',
+  '/app.js?v=20261224b',
+  '/gaps.js?v=20261224b',
+  '/voice.js?v=20261224b',
+  '/banners.js?v=20261224b',
   '/icons/icon-192.png',
   '/icons/apple-touch-icon-180.png',
   '/fonts/fredoka-variable.woff2',
@@ -156,7 +156,14 @@ self.addEventListener('notificationclick', (event) => {
     const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const c of all) {
       try {
-        if (new URL(c.url).origin === self.location.origin && 'focus' in c) return await c.focus();
+        if (new URL(c.url).origin !== self.location.origin) continue;
+        // Go to the table the alert is about, unless a game is open on that screen.
+        const here = new URL(c.url).pathname;
+        const busy = /^\/r\//.test(here) && here !== new URL(target).pathname;
+        if ('navigate' in c && !busy && here !== new URL(target).pathname) {
+          try { const n = await c.navigate(target); if (n && 'focus' in n) return await n.focus(); } catch (e) {}
+        }
+        if ('focus' in c) return await c.focus();
       } catch (e) {}
     }
     if (self.clients.openWindow) return self.clients.openWindow(target);

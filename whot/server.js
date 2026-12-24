@@ -472,6 +472,57 @@ async function sendPlayerMail(to, subject, text) {
 }
 
 const pushStore = createPush({ DATA_DIR, test: TEST });
+function pushEvent(accountId, key, payload) {
+  try { return pushStore.notify(accountId, key, payload, pushTestLog); } catch (e) { return false; }
+}
+// Withdrawal status watcher: catches every path that marks a winnings
+// withdrawal paid, failed or rejected (desk, Paystack send, webhook, check).
+function withdrawalOutcome(status) {
+  const s = String(status || '');
+  if (s === 'paid' || s === 'paid-manual') return 'paid';
+  if (s === 'failed' || s === 'rejected' || s === 'returned') return 'failed';
+  return null;
+}
+function isWinningsWithdrawal(w) {
+  if (!w || !w.id) return false;
+  if (w.payoutId) {
+    try { const row = payouts.get(w.payoutId); if (row && String(row.gameKey || '').startsWith('fund-refund-')) return false; } catch (e) {}
+  }
+  return !String(w.id).startsWith('fr');
+}
+function withdrawalReturned(w) {
+  try {
+    const a = (balancesStore.doc.accounts || {})[w.accountId];
+    return !!(a && (a.ledger || []).some((e) => e.id === 'withdraw-reject:' + w.id));
+  } catch (e) { return false; }
+}
+function watchWithdrawals() {
+  try {
+    const all = balancesStore.doc.withdrawals || {};
+    const prev = pushStore.wdState();
+    const next = {};
+    for (const w of Object.values(all)) if (w && w.id) next[w.id] = String(w.status || 'queued');
+    if (!prev) { pushStore.setWdState(next); return; } // first run: learn, never alert old rows
+    for (const w of Object.values(all)) {
+      if (!w || !w.id) continue;
+      const outcome = withdrawalOutcome(w.status);
+      if (!outcome || withdrawalOutcome(prev[w.id]) === outcome) continue;
+      if (prev[w.id] === undefined && withdrawalOutcome(w.status) && w.at && Date.now() - w.at > 7 * 24 * 3600 * 1000) continue;
+      if (!isWinningsWithdrawal(w)) continue;
+      const amount = naira(w.amountKobo);
+      if (outcome === 'paid') {
+        pushEvent(w.accountId, 'wd-paid:' + w.id, { title: 'Withdrawal paid', body: amount + ' sent to your bank', url: '/', tag: 'whot-wd-' + w.id });
+      } else {
+        pushEvent(w.accountId, 'wd-failed:' + w.id, {
+          title: 'Withdrawal not completed',
+          body: 'Your ' + amount + " withdrawal didn't go through. " + (withdrawalReturned(w) ? 'The money is back in your wallet.' : 'Check your wallet.'),
+          url: '/', tag: 'whot-wd-' + w.id
+        });
+      }
+    }
+    pushStore.setWdState(next);
+  } catch (e) { /* never affects payouts */ }
+}
 const pushTestLog = TEST ? [] : null;
 if (!pushStore.enabled) console.log('Whot Web Push is off until VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT are set.');
 
@@ -2137,6 +2188,12 @@ function notifyStakedAlert(room, targets, kind) {
         stakeNaira: room.stakeNaira,
         message: 'Table ' + room.code + ' (' + naira(stakeKobo(room)) + ') has started. Your cards are dealt.'
       });
+      pushEvent(p.id, 'started:' + (room.gameKey || room.code) + ':' + p.id, {
+        title: 'Your table has started',
+        body: 'Table ' + room.code + ' (' + naira(stakeKobo(room)) + ') has started. Your cards are dealt.',
+        url: '/r/' + room.code,
+        tag: 'whot-table-' + room.code
+      });
     }
     return;
   }
@@ -2149,6 +2206,12 @@ function notifyStakedAlert(room, targets, kind) {
   for (const p of list) {
     if (p.readyNotifiedAt && now - p.readyNotifiedAt < 2 * 60 * 1000) continue;
     p.readyNotifiedAt = now;
+    pushEvent(p.id, 'ready:' + alertKey + ':' + p.id + ':' + now, {
+      title: 'Everyone has paid',
+      body: 'Everyone has paid on table ' + room.code + '. Open it and tap Ready.',
+      url: '/r/' + room.code,
+      tag: 'whot-table-' + room.code
+    });
     presenceSend(p.id, {
       type: 'staked_ready',
       code: room.code,
@@ -2339,6 +2402,9 @@ function reconcileBalances() {
 }
 reconcileBalances();
 setInterval(() => { try { reconcileBalances(); } catch (e) {} }, 5 * 60 * 1000);
+watchWithdrawals();
+const wdWatchTimer = setInterval(watchWithdrawals, 5000);
+if (wdWatchTimer.unref) wdWatchTimer.unref();
 setInterval(() => { try { for (const r of rooms.values()) maybeAutoStart(r); } catch (e) {} }, 10000);
 
 // ---- HTTP --------------------------------------------------------------
@@ -3245,6 +3311,12 @@ const server = http.createServer((req, res) => {
         giftAuditPush({ kind: 'gift', from: acct.accountId, to, amountKobo, giftId, note });
         balancesStore.save();
         presenceSend(to, { type: 'gift', fromName, amountKobo, note });
+        pushEvent(to, 'gift:' + acct.accountId + ':' + giftId, {
+          title: 'Gift received',
+          body: fromName + ' sent you ' + naira(amountKobo),
+          url: '/',
+          tag: 'whot-gift-' + acct.accountId + '-' + giftId
+        });
         return { status: 200, body: { ok: true, amountKobo, balanceKobo: balanceOf(acct.accountId), message: 'You sent ' + naira(amountKobo) + ' to ' + toName + '. Balance: ' + naira(balanceOf(acct.accountId)) + '.' } };
       });
       if (out.status !== 200) giftAuditPush({ kind: 'gift', refused: true, from: acct.accountId, to, amountKobo, giftId, note, reason: out.body.message });

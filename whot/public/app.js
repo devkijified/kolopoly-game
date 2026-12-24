@@ -1307,7 +1307,7 @@ function walletTabHtml() {
     '<div class="quick-actions"><button class="btn btn-green" data-action="wallet-withdraw">Withdraw</button>' +
     '<button class="btn" data-action="open-gift">Send a gift</button></div>' +
     (bal.referral ? '<div class="panel" style="margin-top:10px"><h3>Invite friends, earn ₦200</h3><p class="muted">You get ₦200 when a friend finishes their first paid game. Invited: ' + bal.referral.count + ' · Earned: ' + fmtKobo(bal.referral.rewardKobo) + '</p><button class="btn btn-gold btn-block" data-action="copy-text" data-text="' + esc(bal.referral.link) + '">Copy invite link</button></div>' : '') +
-    (window.WhotPush ? window.WhotPush.offerHtml() : '') +
+    (window.WhotPush ? window.WhotPush.toggleHtml() : '') +
     (funded > 0 ? '<button class="btn btn-sm" data-action="fund-refund">Refund unused funded money</button>' : '') + '</div>';
   html += winningsPanelHtml(false);
   if (window.WhotGaps) html += window.WhotGaps.withdrawalsPanelHtml(state.balance);
@@ -1453,6 +1453,7 @@ function renderHome() {
       '<button class="btn btn-green btn-big" data-action="open-join">Join by code</button></div>' +
       (!state.clipboardGranted && !state.demo ? '<button id="paste-join-chip" class="paste-chip" data-action="paste-join-chip">Paste game code</button>' : '') +
       '<div id="home-banners-slot" class="bnr-wrap" hidden></div>' +
+      (window.WhotPush ? window.WhotPush.cardHtml() : '') +
       '<div class="panel compact-panel"><div class="row-flex"><h2 class="grow">Open tables</h2>' +
       '<button class="btn btn-sm" data-action="refresh-rooms" aria-label="Refresh open tables">↻ Refresh</button></div>' +
       '<div id="open-rooms">' + roomsHtml + '</div>' +
@@ -3497,8 +3498,9 @@ document.addEventListener('click', async (ev) => {
   if (action === 'wallet-withdraw') {
     const t = document.getElementById('winnings-panel'); if (t) t.scrollIntoView({ behavior: 'smooth', block: 'center' }); return;
   }
-  if (action === 'push-enable') { if (window.WhotPush) window.WhotPush.subscribe(false).then(function (ok) { if (ok) toast('Phone alerts are on for wallet top-ups.'); }); return; }
-  if (action === 'open-fund' || action === 'open-dva') { try { if (window.WhotPush) window.WhotPush.subscribe(false); } catch (e) {} }
+  if (action === 'push-enable') { if (window.WhotPush) window.WhotPush.subscribe(false).then(function (ok) { if (ok) toast('Phone alerts are on.'); if (!state.room) renderHome(); }); return; }
+  if (action === 'push-dismiss') { if (window.WhotPush) window.WhotPush.dismiss(); return; }
+  if (action === 'push-off') { if (window.WhotPush) window.WhotPush.turnOff().then(function () { toast('Phone alerts are off on this device.'); if (!state.room) renderHome(); }); return; }
   if (action === 'open-fund') { state.fundTab = 'card'; state.fundError = ''; state.dvaError = ''; openSheet(fundSheetHtml()); return; }
   if (action === 'open-dva') {
     state.fundTab = 'transfer'; state.dvaError = ''; state.dvaLoading = false;
@@ -4877,3 +4879,4 @@ if (window.WhotBanners) {
     }
   });
 }
+window.WhotPushRerender = function () { try { if (!state.room && !state.demo && (!state.homeTab || state.homeTab === 'play')) renderHome(); } catch (e) {} };

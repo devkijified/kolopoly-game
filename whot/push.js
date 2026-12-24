@@ -23,11 +23,29 @@ function createPush(opts) {
   const vapid = opts.vapid || loadVapid(process.env, !!opts.test);
   const send = opts.sendWebPush || sendWebPush;
   const file = path.join(opts.DATA_DIR, 'push.json');
-  let doc = { accounts: {} };
+  let doc = { accounts: {}, sent: {}, wdSeen: null };
   try {
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (parsed && parsed.accounts && typeof parsed.accounts === 'object') doc.accounts = parsed.accounts;
+    if (parsed && parsed.sent && typeof parsed.sent === 'object') doc.sent = parsed.sent;
+    if (parsed && parsed.wdSeen && typeof parsed.wdSeen === 'object') doc.wdSeen = parsed.wdSeen;
   } catch (e) { /* first boot */ }
+  // Records an event key once. Returns true the first time only.
+  function claim(key) {
+    if (!key) return true;
+    if (doc.sent[key]) return false;
+    doc.sent[key] = Date.now();
+    const keys = Object.keys(doc.sent);
+    if (keys.length > 3000) {
+      keys.sort((a, b) => doc.sent[a] - doc.sent[b]).slice(0, keys.length - 2500).forEach((k) => delete doc.sent[k]);
+    }
+    save();
+    return true;
+  }
+  function isHuman(id) {
+    id = String(id || '');
+    return !!id && !id.startsWith('bot_') && !id.startsWith('g_');
+  }
   function save() {
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -80,7 +98,20 @@ function createPush(opts) {
     if (changed) save();
     return { sent };
   }
-  return { enabled: !!vapid.enabled, publicKey: vapid.enabled ? vapid.publicKey : null, subscribe, unsubscribe, count, sendToAccount };
+  // Fire-and-forget event push to one human account, once per key.
+  function notify(accountId, key, payload, log) {
+    try {
+      if (!isHuman(accountId)) return false;
+      if (!count(accountId)) return false;
+      if (!claim(key)) return false;
+      Promise.resolve().then(() => sendToAccount(accountId, payload, log))
+        .catch((e) => console.log('Whot push failed: ' + (e && e.message)));
+      return true;
+    } catch (e) { return false; }
+  }
+  function wdState() { return doc.wdSeen; }
+  function setWdState(map) { doc.wdSeen = map; save(); }
+  return { enabled: !!vapid.enabled, publicKey: vapid.enabled ? vapid.publicKey : null, subscribe, unsubscribe, count, sendToAccount, notify, claim, wdState, setWdState };
 }
 
 module.exports = { createPush, normalizeSub };
