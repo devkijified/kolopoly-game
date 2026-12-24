@@ -79,7 +79,8 @@ function createDva(deps) {
     withBalanceLock,
     presenceSend,
     appendAudit,
-    naira
+    naira,
+    notifyTopup
   } = deps;
 
   const secret = String(process.env.PAYSTACK_SECRET_KEY || '').trim();
@@ -452,6 +453,12 @@ function createDva(deps) {
           balanceKobo: balKobo,
           message: 'Bank transfer of ' + (naira ? naira(v.amountKobo) : ('₦' + Math.floor(v.amountKobo / 100))) + ' added to your wallet.'
         });
+      }
+      if (!existed && notifyTopup) {
+        try {
+          notifyTopup({ accountId: acctId, email: match.email, amountKobo: v.amountKobo, method: 'transfer',
+            reference, balanceKobo: balKobo, at: Date.now() });
+        } catch (e) { /* alerts never block the credit */ }
       }
       return { ok: true, paid: true, accountId: acctId, amountKobo: v.amountKobo, balanceKobo: balKobo };
     });

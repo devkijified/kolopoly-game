@@ -6,14 +6,14 @@ const CACHE_NAME = CACHE_PREFIX + SW_VERSION;
 const PRECACHE_URLS = [
   '/',
   '/manifest.webmanifest',
-  '/style.css?v=20261223o',
-  '/gaps.css?v=20261223o',
-  '/voice.css?v=20261223o',
-  '/banners.css?v=20261223o',
-  '/app.js?v=20261223o',
-  '/gaps.js?v=20261223o',
-  '/voice.js?v=20261223o',
-  '/banners.js?v=20261223o',
+  '/style.css?v=20261224a',
+  '/gaps.css?v=20261224a',
+  '/voice.css?v=20261224a',
+  '/banners.css?v=20261224a',
+  '/app.js?v=20261224a',
+  '/gaps.js?v=20261224a',
+  '/voice.js?v=20261224a',
+  '/banners.js?v=20261224a',
   '/icons/icon-192.png',
   '/icons/apple-touch-icon-180.png',
   '/fonts/fredoka-variable.woff2',
@@ -133,4 +133,32 @@ self.addEventListener('fetch', (event) => {
       return fetch(req);
     })());
   }
+});
+
+// Web Push: wallet top-up alerts arrive even when the app is closed.
+self.addEventListener('push', (event) => {
+  let data = {};
+  try { data = event.data ? event.data.json() : {}; } catch (e) { data = { body: event.data ? event.data.text() : '' }; }
+  const title = data.title || 'Whot';
+  event.waitUntil(self.registration.showNotification(title, {
+    body: data.body || '',
+    icon: '/icons/icon-192.png',
+    badge: '/icons/icon-192.png',
+    tag: data.tag || 'whot-wallet',
+    data: { url: data.url || '/' }
+  }));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const target = new URL((event.notification.data && event.notification.data.url) || '/', self.location.origin).href;
+  event.waitUntil((async () => {
+    const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const c of all) {
+      try {
+        if (new URL(c.url).origin === self.location.origin && 'focus' in c) return await c.focus();
+      } catch (e) {}
+    }
+    if (self.clients.openWindow) return self.clients.openWindow(target);
+  })());
 });
