@@ -1199,6 +1199,17 @@ function cookies(req) {
   }
   return out;
 }
+function accountCandidates(req, token) {
+  const seen = [];
+  const out = [];
+  for (const c of [token, bearerOf(req), cookies(req).whot_session]) {
+    if (!c || seen.includes(c)) continue;
+    seen.push(c);
+    const acct = auth.verifyToken(c);
+    if (acct && !out.some((a) => a.accountId === acct.accountId)) out.push(acct);
+  }
+  return out;
+}
 function accountOf(req, token) {
   // Try every credential the request carries. A stale Bearer token left in
   // localStorage must not hide a still-valid HttpOnly session cookie.
@@ -1989,7 +2000,12 @@ async function initializePayment(room, who, useBalance) {
   if (useBalance) {
     reserved = await withBalanceLock(() => reserveBalanceStake(room, player));
     if (!reserved) {
-      return { status: 400, body: { ok: false, error: 'balance', message: 'Your winnings balance is empty. Pay the full stake by card.' } };
+      const bal = balanceOf(player.id);
+      return { status: 400, body: { ok: false, error: 'balance', balanceKobo: bal,
+        message: bal > 0
+          ? 'Your balance is ' + naira(bal) + ', but it could not be used for this seat. Refresh the table and try again.'
+          : 'Your balance is empty. Pay the full stake by card.',
+        room: roomView(room, who.id) } };
     }
     if (reserved.paid) {
       return { status: 200, body: {
@@ -2612,7 +2628,9 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === '/api/rooms/open' && req.method === 'GET') {
     const open = [...rooms.values()]
-      .filter((r) => r.status === 'lobby' && !r.isPrivate && r.players.length < r.maxPlayers)
+      .filter((r) => r.status === 'lobby' && !r.isPrivate && r.players.length < r.maxPlayers
+        && r.players.some((p) => !p.isBot)
+        && Date.now() - (Number(r.createdAt) || 0) <= 12 * 60 * 60 * 1000)
       .sort((a, b) => b.createdAt - a.createdAt)
       .slice(0, 30)
       .map((r) => ({
@@ -2849,13 +2867,21 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === '/api/payments/initialize' && req.method === 'POST') {
     guard(async () => {
-      const acct = accountOf(req);
-      if (!acct) { json(res, 401, { ok: false, error: 'auth', message: 'Sign in with your email to pay a stake.' }); return; }
-      if (!allow('pay:' + acct.accountId, 20, 60 * 60 * 1000)) { json(res, 429, { ok: false, error: 'rate', message: 'Too many payment attempts. Wait a bit.' }); return; }
       let body;
       try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body', message: 'That request was not valid.' }); return; }
+      const candidates = accountCandidates(req, body.token);
+      if (!candidates.length) { json(res, 401, { ok: false, error: 'auth', message: 'Sign in with your email to pay a stake.' }); return; }
       const room = rooms.get(String(body.code || '').toUpperCase());
       if (!room) { json(res, 404, { ok: false, error: 'unknown', message: 'No table with that code.' }); return; }
+      // Pay the seat on screen. A request can carry two valid sign-ins
+      // (saved token + session cookie); the first one is not always the
+      // seated account with the balance, and picking it made a funded
+      // lobby say "balance empty". Every candidate is credential-proven.
+      const seated = candidates.filter((a) => playerById(room, a.accountId));
+      const acct = seated.find((a) => a.accountId === body.playerId)
+        || seated.find((a) => balanceOf(a.accountId) > 0)
+        || seated[0] || candidates[0];
+      if (!allow('pay:' + acct.accountId, 20, 60 * 60 * 1000)) { json(res, 429, { ok: false, error: 'rate', message: 'Too many payment attempts. Wait a bit.' }); return; }
       const who = { id: acct.accountId, email: acct.email, name: namesStore.doc.names[acct.accountId] || '', account: true };
       const out = await initializePayment(room, who, body.useBalance === true);
       json(res, out.status, out.body);
@@ -4472,9 +4498,13 @@ function tickRoom(room) {
       return;
     }
     // A staked lobby nobody finished after 2 hours closes and refunds.
+    // Any lobby older than 12 hours closes too, paid or not, so the open
+    // list only ever shows tables that are really open. Refunds below
+    // run the same either way; no money is dropped by the cleanup.
     const holdsMoney = paidHumans(room).length > 0 ||
       room.players.some((p) => !p.paid && p.balanceStakeRef && p.balanceStakeKobo > 0);
-    if (room.stakeNaira > 0 && now - room.createdAt > 2 * 60 * 60 * 1000 && holdsMoney) {
+    if (room.stakeNaira > 0 && ((now - room.createdAt > 2 * 60 * 60 * 1000 && holdsMoney)
+      || now - room.createdAt > 12 * 60 * 60 * 1000)) {
       for (const p of room.players) {
         if (p.paid && p.paymentRef) queueRefund(room, p, p.paymentRef, 'Table did not start in time');
         else releaseBalanceStake(room, p, 'Table did not start in time, winnings part returned');
