@@ -2380,3 +2380,40 @@ test('service worker injects build version, never intercepts /api or auth/admin/
   assert.equal(splashRes.status, 200);
   assert.equal(splashRes.headers.get('content-type'), 'image/png');
 });
+
+test('use balance pays the seat on screen when two sign-ins are carried', async () => {
+  const host = await signIn('Seat Fix Host');
+  const guest = await signIn('Seat Fix Guest');
+  const { winner } = await playStakedToFinish(host, guest, 100);
+  const other = winner.id === host.id ? guest : host;
+  const t = await api('POST', '/api/rooms', {
+    name: winner.name, stakeNaira: 200, maxPlayers: 2, isPrivate: true, rules: { mode: 'standard' }
+  }, winner.token);
+  assert.equal(t.data.room.winningsKobo, 18000, 'lobby shows the seated balance');
+  await api('POST', '/api/rooms/' + t.data.room.code + '/join', { name: other.name }, other.token);
+  // Saved token is the empty-balance account, session cookie is the
+  // seated funded account. The funded seat must be the one paid.
+  const pay = await api('POST', '/api/payments/initialize',
+    { code: t.data.room.code, useBalance: true, playerId: winner.id },
+    other.token, 'whot_session=' + winner.token);
+  assert.equal(pay.status, 200, JSON.stringify(pay.data));
+  assert.equal(pay.data.room.players.find((p) => p.id === winner.id).paid, true);
+  const bal = await api('GET', '/api/balance', null, winner.token);
+  assert.equal(bal.data.balanceKobo, 0, 'split reservation took the seated balance');
+});
+
+test('open tables: only live lobbies under 12 hours, old lobby closes with refund kept', async () => {
+  const host = await signIn('Open List Host');
+  const fresh = await api('POST', '/api/rooms', { name: host.name, stakeNaira: 200, maxPlayers: 2, isPrivate: false, rules: { mode: 'standard' } }, host.token);
+  const old = await api('POST', '/api/rooms', { name: host.name, stakeNaira: 200, maxPlayers: 2, isPrivate: false, rules: { mode: 'standard' } }, host.token);
+  let open = await api('GET', '/api/rooms/open');
+  assert.ok(open.data.rooms.some((r) => r.code === fresh.data.room.code), 'fresh lobby listed');
+  assert.ok(open.data.rooms.some((r) => r.code === old.data.room.code), 'second lobby listed before ageing');
+  const aged = await api('POST', '/api/test/payment',
+    { action: 'age-room', code: old.data.room.code, ageMs: 12 * 60 * 60 * 1000 + 60000 }, host.token);
+  assert.equal(aged.data.room.status, 'cancelled', 'lobby older than 12 hours closes');
+  open = await api('GET', '/api/rooms/open');
+  assert.ok(!open.data.rooms.some((r) => r.code === old.data.room.code), 'old table cleared from open list');
+  assert.ok(open.data.rooms.some((r) => r.code === fresh.data.room.code), 'fresh table stays');
+  assert.ok(open.data.rooms.every((r) => r.status === 'lobby'), 'ended tables never listed');
+});

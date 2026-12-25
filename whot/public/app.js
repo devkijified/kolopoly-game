@@ -3370,7 +3370,7 @@ async function payStake(useBalance) {
   state.payBusy = true;
   render();
   try {
-    const data = await api('/api/payments/initialize', { body: { code: room.code, useBalance: !!useBalance } });
+    const data = await api('/api/payments/initialize', { body: { code: room.code, useBalance: !!useBalance, playerId: room.youId, token: state.token || undefined } });
     if (data.authorizationUrl) { location.href = data.authorizationUrl; return; }
     if (data.room) onRoomUpdate(data.room);
     // Paid from winnings or split: the green lobby banner already
@@ -3381,6 +3381,8 @@ async function payStake(useBalance) {
     if (data.paidFromBalance) loadBalance();
     sfx('play');
   } catch (e) {
+    if (e.data && e.data.room) onRoomUpdate(e.data.room);
+    loadBalance();
     toast(e.message);
     sfx('error');
   } finally {
