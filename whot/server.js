@@ -4703,26 +4703,6 @@ const moneyTimer = setInterval(() => {
     .catch(() => {});
 }, Number(process.env.KP_SWEEP_INTERVAL_MS) || 30000);
 try { reconcileWithdrawalRows(); } catch (e) { /* first timer tick retries */ }
-// Owner order 2026-12-27: credit Kiji ₦300 once. The ledger id is the
-// lock: ledgerMove refuses a second entry with the same id, so boots,
-// deploys and retries can never credit twice. Remove after it lands.
-if (payMode === 'redirect') {
-  try {
-    const ids = Object.keys(namesStore.doc.names || {}).filter((id) => namesStore.doc.names[id] === 'Kiji');
-    const already = ids.length === 1 && ((balancesStore.doc.accounts[ids[0]] || {}).ledger || [])
-      .some((e) => e.id === 'admin-credit:kiji-300-20261227');
-    if (ids.length === 1 && !already) {
-      const before = balanceOf(ids[0]);
-      const entry = ledgerMove(ids[0], {
-        id: 'admin-credit:kiji-300-20261227', kind: 'admin-credit', deltaKobo: 30000,
-        roomCode: 'WALLET', gameKey: 'admin-credit-kiji-300-20261227', name: 'Kiji',
-        why: 'Owner credit ₦300'
-      });
-      if (entry) sendHouseMail('Whot: Kiji credited ₦300',
-        ['Kiji balance before: ' + naira(before) + '.', 'Kiji balance after: ' + naira(balanceOf(ids[0])) + '.']).catch(() => {});
-    }
-  } catch (e) { console.log('Kiji credit check failed.'); }
-}
 if (moneyTimer.unref) moneyTimer.unref();
 const dvaTimer = setInterval(() => {
   if (dva.enabled) dva.reconcile().catch(() => {});
