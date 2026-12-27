@@ -60,6 +60,9 @@
     confirm: null, // { title, body, requireReason, confirmLabel, danger, onConfirm }
     bound: false,
     lockMode: 'totp', // totp | recovery | setup-qr
+    lockCode: '',
+    lockBusy: false,
+    lockNote: null, // { ok: boolean, text: string }
     setup: null,
     resetSetup: null,
     recoveryCodes: null,
@@ -277,10 +280,11 @@
         '<button type="button" class="adm-btn-sm adm-btn-gold" style="width:100%" data-adm="recovery-verify">Unlock with recovery code</button>' +
         '<button type="button" class="adm-link" data-adm="lock-mode" data-val="totp">Use Authenticator code instead</button>';
     } else if (enrolled) {
-      body = '<p class="adm-note">Enter the 6-digit code from your Authenticator app.</p>' +
+      body = '<p class="adm-note">Enter the 6-digit code from your Authenticator app. It opens by itself at 6 digits.</p>' +
         '<div class="adm-field"><label for="adm-totp-code">Authenticator code</label>' +
-        '<input id="adm-totp-code" class="adm-input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456"></div>' +
-        '<button type="button" class="adm-btn-sm adm-btn-gold" style="width:100%" data-adm="totp-verify">Unlock with Authenticator</button>' +
+        '<input id="adm-totp-code" class="adm-input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456" value="' + esc(ui.lockCode) + '"' + (ui.lockBusy ? ' disabled' : '') + '></div>' +
+        (ui.lockNote ? '<p class="adm-note" role="status" style="color:' + (ui.lockNote.ok ? '#7ee2a8' : '#ffb3ab') + '">' + esc(ui.lockNote.text) + '</p>' : '') +
+        '<button type="button" class="adm-btn-sm adm-btn-gold" style="width:100%" data-adm="totp-verify"' + (ui.lockBusy ? ' disabled' : '') + '>' + (ui.lockBusy ? 'Checking code...' : 'Unlock with Authenticator') + '</button>' +
         '<button type="button" class="adm-link" data-adm="lock-mode" data-val="recovery">Use a recovery code</button>';
     } else {
       body = '<p class="adm-note">Enter your Whot admin key to open the desk.</p>' +
@@ -1165,6 +1169,39 @@
     if (ui.tab === 'banners' && window.WhotAdminBanners) window.WhotAdminBanners.afterPaint();
   }
 
+  async function submitTotp() {
+    if (ui.lockBusy || ui.unlocked) return;
+    const code = String(ui.lockCode || '').replace(/\D/g, '').slice(0, 6);
+    if (code.length !== 6) {
+      ui.lockNote = { ok: false, text: 'Enter the 6-digit code from your Authenticator app.' };
+      paint();
+      return;
+    }
+    ui.lockBusy = true;
+    ui.lockNote = { ok: true, text: 'Checking code...' };
+    paint();
+    try {
+      await req('POST', '/api/admin/totp/login', { code });
+      ui.lockNote = { ok: true, text: 'Welcome back.' };
+      ui.unlocked = true;
+      await loadTabData(ui.tab);
+      if (!ui.unlocked) {
+        ui.lockCode = '';
+        ui.lockNote = { ok: false, text: 'Code worked, but this phone did not keep the sign-in. Open whot.kolopoly.fun/admin direct and try the next code.' };
+        paint();
+      }
+    } catch (e) {
+      ui.lockCode = '';
+      ui.lockNote = { ok: false, text: (e && e.message) || 'That code did not work. Try the next code.' };
+      paint();
+      const inp = document.getElementById('adm-totp-code');
+      if (inp) inp.focus();
+    } finally {
+      ui.lockBusy = false;
+      if (!ui.unlocked) paint();
+    }
+  }
+
   /* ---------------- Event delegation ---------------- */
 
   function bindEvents() {
@@ -1177,7 +1214,11 @@
       const t = ev.target;
       if (!t) return;
       if (ui.tab === 'banners' && window.WhotAdminBanners && window.WhotAdminBanners.handleInput(ev)) return;
-      if (t.id === 'adm-player-q') {
+      if (t.id === 'adm-totp-code') {
+        ui.lockCode = String(t.value || '').replace(/\D/g, '').slice(0, 6);
+        if (t.value !== ui.lockCode) t.value = ui.lockCode;
+        if (ui.lockCode.length === 6) submitTotp();
+      } else if (t.id === 'adm-player-q') {
         ui.playerQ = t.value;
         clearTimeout(searchTimer);
         searchTimer = setTimeout(() => loadTabData('players'), 220);
@@ -1297,9 +1338,8 @@
         }
         if (act === 'totp-verify') {
           const inp = document.getElementById('adm-totp-code');
-          await req('POST', '/api/admin/totp/login', { code: (inp ? inp.value : '').trim() });
-          ui.unlocked = true;
-          await loadTabData(ui.tab);
+          if (inp) ui.lockCode = String(inp.value || '').replace(/\D/g, '').slice(0, 6);
+          await submitTotp();
           return;
         }
         if (act === 'music-preview') {

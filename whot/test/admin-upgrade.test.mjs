@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import crypto from 'node:crypto';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const PORT = 4571;
@@ -293,4 +294,45 @@ test('weekly cup settings, idempotent award with funded credit, and badge revoke
   const aud = await api('GET', '/api/admin/audit?limit=50', null, { cookie: adminCookie });
   assert.equal(aud.status, 200);
   assert.ok(aud.data.entries.length >= 6, 'audit log must record admin writes');
+});
+
+function totpCodeAt(secret, step) {
+  const alpha = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = 0, val = 0;
+  const bytes = [];
+  for (const c of secret) {
+    val = (val << 5) | alpha.indexOf(c); bits += 5;
+    if (bits >= 8) { bytes.push((val >>> (bits - 8)) & 255); bits -= 8; }
+  }
+  const buf = Buffer.alloc(8);
+  buf.writeBigUInt64BE(BigInt(step));
+  const h = crypto.createHmac('sha1', Buffer.from(bytes)).update(buf).digest();
+  const o = h[19] & 15;
+  const n = ((h[o] & 127) << 24) | ((h[o + 1] & 255) << 16) | ((h[o + 2] & 255) << 8) | (h[o + 3] & 255);
+  return String(n % 1000000).padStart(6, '0');
+}
+
+test('authenticator gate: enroll, login opens dashboard and withdrawals, gate auto-submits', async () => {
+  const adminJs = fs.readFileSync(path.join(root, 'whot', 'public', 'admin.js'), 'utf8');
+  assert.ok(adminJs.includes("if (ui.lockCode.length === 6) submitTotp();"), 'gate must auto-submit at 6 digits');
+  assert.ok(adminJs.includes('Checking code...'), 'gate must show checking feedback');
+  assert.ok(adminJs.includes('value="\' + esc(ui.lockCode)'), 'typed code must survive repaint');
+
+  const setup = await api('POST', '/api/admin/totp/setup', { token: 'whot-admin-test-token' });
+  assert.equal(setup.status, 200);
+  const step = Math.floor(Date.now() / 30000);
+  const confirm = await api('POST', '/api/admin/totp/confirm', {
+    code: totpCodeAt(setup.data.secret, step), setupId: setup.data.setupId
+  });
+  assert.equal(confirm.status, 200);
+  assert.ok(confirm.setCookie.includes('whot_admin='));
+
+  const status = await api('GET', '/api/admin/totp/status');
+  assert.equal(status.data.enrolled, true);
+
+  const login = await api('POST', '/api/admin/totp/login', { code: totpCodeAt(setup.data.secret, step + 1) });
+  assert.equal(login.status, 200);
+  const cookie = login.setCookie.split(';')[0];
+  assert.equal((await api('GET', '/api/admin/dashboard', null, { cookie })).status, 200);
+  assert.equal((await api('GET', '/api/admin/withdrawals', null, { cookie })).status, 200);
 });
