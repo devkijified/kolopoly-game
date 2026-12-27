@@ -1302,7 +1302,7 @@ function adminOk(req) {
   try { const p = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')); return p.exp > Date.now() && p.g === ((adminTotp.load() || {}).adminGen || 0); } catch (e) { return false; }
 }
 function adminSetCookie() {
-  return 'whot_admin=' + adminCookie() + '; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200' + (PUBLIC_URL.startsWith('https://') ? '; Secure' : '');
+  return 'whot_admin=' + adminCookie() + '; HttpOnly; SameSite=Lax; Path=/; Max-Age=43200' + (PUBLIC_URL.startsWith('https://') ? '; Secure' : '');
 }
 
 // ---- rate limits -------------------------------------------------------
@@ -3488,9 +3488,15 @@ const server = http.createServer((req, res) => {
       if (out.status === 200 && out.payoutId && payMode !== 'test') {
         try {
           const sent = await payouts.send(out.payoutId, 'auto-withdraw');
+          reconcileWithdrawalRows();
           const w = balancesStore.doc.withdrawals[out.withdrawalId];
-          if (w && ['paid','paid-manual','sent','ongoing','pending'].includes(sent.status)) { w.status = sent.status === 'pending' || sent.status === 'ongoing' ? 'sent' : 'paid'; w.updatedAt = Date.now(); if (w.status === 'paid') w.paidAt = w.updatedAt; balancesStore.save(); }
-          if (sent.ok) out.body.message = 'Withdrawal sent to your bank. Balance left: ' + naira(out.body.balanceKobo) + '.';
+          // Truth only: 'sent to your bank' means Paystack said success.
+          // Pending is still moving, OTP has not moved at all, and a
+          // failure puts the money back in the balance (reconcile did).
+          if (w && w.status === 'paid') out.body.message = 'Withdrawal sent to your bank. Balance left: ' + naira(out.body.balanceKobo) + '.';
+          else if (w && w.ps && w.ps.state === 'otp') out.body.message = 'Withdrawal is waiting for the house to approve it at Paystack. It has not reached your bank yet. Balance left: ' + naira(out.body.balanceKobo) + '.';
+          else if (w && w.status === 'failed') { out.body.balanceKobo = balanceOf(acct.accountId); out.body.message = 'That withdrawal failed at Paystack, so the money is back in your balance: ' + naira(out.body.balanceKobo) + '.'; }
+          else if (sent.ok) out.body.message = 'Withdrawal is on its way. Paystack is still processing it, so it may not show in your bank yet. Balance left: ' + naira(out.body.balanceKobo) + '.';
         } catch (e) { /* stays queued, house mail already sent */ }
       }
       if (out.status === 200 && acct.email) sendMailTo(acct.email, 'Whot withdrawal: ' + naira(out.body.amountKobo), [out.body.message, 'Table balance left: ' + naira(out.body.balanceKobo) + '.', PUBLIC_URL]).catch(() => {});
@@ -3588,7 +3594,7 @@ const server = http.createServer((req, res) => {
       if (!host || host.toLowerCase() !== expected.toLowerCase()) { json(res, 403, { ok: false, error: 'origin' }); return; }
     }
     if (adminOk(req)) { try { adminTotp.bumpGen(); } catch (e) { console.error('totp lock failed'); } }
-    json(res, 200, { ok: true }, { 'Set-Cookie': 'whot_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' + (PUBLIC_URL.startsWith('https://') ? '; Secure' : '') });
+    json(res, 200, { ok: true }, { 'Set-Cookie': 'whot_admin=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0' + (PUBLIC_URL.startsWith('https://') ? '; Secure' : '') });
     return;
   }
   if (pathname === '/api/admin/unlock' && req.method === 'POST') {
@@ -4047,7 +4053,7 @@ const server = http.createServer((req, res) => {
   }
   if (pathname.startsWith('/api/')) { json(res, 404, { ok: false, error: 'unknown' }); return; }
   const headers = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Content-Type': 'nosniff' };
-  if (pathname === '/admin') headers['X-Robots-Tag'] = 'noindex';
+  if (pathname === '/admin') { headers['X-Robots-Tag'] = 'noindex'; headers['Cache-Control'] = 'no-store'; }
   res.writeHead(200, headers);
   res.end(fs.readFileSync(path.join(PUBLIC, 'index.html')));
 });
@@ -4612,6 +4618,70 @@ function tickRoom(room) {
     }
   }
 }
+// One truth for a withdrawal: the payout row Paystack was actually
+// called on. Auto-withdraw sends through the payout queue (reference
+// kpw_...), while the admin desk sends through admin-payouts
+// (reference kpwd_...). Without this sync the withdrawal record knew
+// nothing of the auto transfer, the admin Check status had nothing to
+// check, and an admin Send could pay the same withdrawal a second
+// time under the other reference. Syncing w.ps from the queue row
+// makes Check status verify the real reference and blocks admin Send
+// while Paystack holds it. A failed transfer returns the money to the
+// balance once (same ledger id as manual return, so never twice).
+function reconcileWithdrawalRows() {
+  const all = balancesStore.doc.withdrawals || {};
+  let changed = false;
+  for (const w of Object.values(all)) {
+    if (!w || !w.payoutId) continue;
+    const row = payouts.get(w.payoutId);
+    if (!row || !row.transferRef) continue;
+    const attempted = (row.attempts || 0) > 0 || ['sending', 'otp', 'paid', 'failed'].includes(row.status);
+    if (!attempted) continue;
+    if (!w.ps || w.ps.reference !== row.transferRef) {
+      w.ps = Object.assign({}, w.ps || {}, { reference: row.transferRef, attempts: row.attempts || 1 });
+      changed = true;
+    }
+    const before = w.status + '/' + (w.ps.state || '');
+    if (row.status === 'paid' || row.status === 'paid-manual') {
+      if (w.status !== 'paid') { w.status = 'paid'; w.paidAt = w.paidAt || Date.now(); }
+      w.ps.state = 'paid';
+    } else if (row.status === 'otp') {
+      if (!['paid', 'returned', 'failed'].includes(w.status)) w.status = 'processing';
+      w.ps.state = 'otp';
+      if (!w.otpMailedAt) {
+        w.otpMailedAt = Date.now();
+        sendHouseMail('Whot: withdrawal waiting for Paystack OTP · ' + naira(w.amountKobo),
+          ['Paystack is holding a withdrawal of ' + naira(w.amountKobo) + ' for a transfer OTP. It has not reached the bank.',
+           'Finish it in Paystack, or turn off transfer OTP there, then use Check status in the desk.',
+           'Open the Whot desk: ' + PUBLIC_URL + '/admin']).catch(() => {});
+      }
+    } else if (row.status === 'sending') {
+      if (!['paid', 'returned', 'failed'].includes(w.status)) w.status = 'processing';
+      if (w.ps.state !== 'otp') w.ps.state = 'processing';
+    } else if (row.status === 'failed') {
+      if (!['paid', 'returned'].includes(w.status)) {
+        w.status = 'failed'; w.failedAt = w.failedAt || Date.now();
+        w.note = row.lastError || w.note || 'Transfer failed at Paystack.';
+        w.ps.state = 'failed'; w.ps.failReason = w.note;
+        if (!w.refundedAt) {
+          ledgerMove(w.accountId, {
+            id: 'withdraw-reject:' + w.id, kind: 'withdraw-rejected',
+            deltaKobo: w.amountKobo, roomCode: 'WALLET', gameKey: 'withdraw-' + w.id,
+            why: 'Withdrawal returned to winnings: ' + w.note
+          });
+          w.refundedAt = Date.now();
+          const acct = (balancesStore.doc.accounts || {})[w.accountId];
+          if (acct && acct.email) sendMailTo(acct.email, 'Whot withdrawal returned: ' + naira(w.amountKobo),
+            ['That withdrawal failed at Paystack, so ' + naira(w.amountKobo) + ' is back in your Whot balance.',
+             'Balance: ' + naira(balanceOf(w.accountId)) + '.', PUBLIC_URL]).catch(() => {});
+        }
+      }
+    }
+    if (w.status + '/' + (w.ps.state || '') !== before) { w.updatedAt = Date.now(); changed = true; }
+  }
+  if (changed) balancesStore.save();
+  return changed;
+}
 function sweep() {
   for (const room of rooms.values()) {
     try { tickRoom(room); } catch (e) { console.log('Whot tick failed for ' + room.code + '.'); }
@@ -4623,12 +4693,36 @@ function sweep() {
 const tickTimer = setInterval(sweep, 400);
 if (tickTimer.unref) tickTimer.unref();
 const moneyTimer = setInterval(() => {
+  try { reconcileWithdrawalRows(); } catch (e) { /* next tick */ }
   if (!paystack.enabled) return;
   payments.pendingOlderThan(Number(process.env.KP_SWEEP_AGE_MS) || 60000).slice(0, 5).forEach((rec) => {
     confirmReference(rec.reference, 'sweep').catch(() => {});
   });
-  payouts.sweep(Number(process.env.KP_SWEEP_AGE_MS) || 60000).catch(() => {});
+  payouts.sweep(Number(process.env.KP_SWEEP_AGE_MS) || 60000)
+    .then(() => { try { reconcileWithdrawalRows(); } catch (e) { /* next tick */ } })
+    .catch(() => {});
 }, Number(process.env.KP_SWEEP_INTERVAL_MS) || 30000);
+try { reconcileWithdrawalRows(); } catch (e) { /* first timer tick retries */ }
+// Owner order 2026-12-27: credit Kiji ₦300 once. The ledger id is the
+// lock: ledgerMove refuses a second entry with the same id, so boots,
+// deploys and retries can never credit twice. Remove after it lands.
+if (payMode === 'redirect') {
+  try {
+    const ids = Object.keys(namesStore.doc.names || {}).filter((id) => namesStore.doc.names[id] === 'Kiji');
+    const already = ids.length === 1 && ((balancesStore.doc.accounts[ids[0]] || {}).ledger || [])
+      .some((e) => e.id === 'admin-credit:kiji-300-20261227');
+    if (ids.length === 1 && !already) {
+      const before = balanceOf(ids[0]);
+      const entry = ledgerMove(ids[0], {
+        id: 'admin-credit:kiji-300-20261227', kind: 'admin-credit', deltaKobo: 30000,
+        roomCode: 'WALLET', gameKey: 'admin-credit-kiji-300-20261227', name: 'Kiji',
+        why: 'Owner credit ₦300'
+      });
+      if (entry) sendHouseMail('Whot: Kiji credited ₦300',
+        ['Kiji balance before: ' + naira(before) + '.', 'Kiji balance after: ' + naira(balanceOf(ids[0])) + '.']).catch(() => {});
+    }
+  } catch (e) { console.log('Kiji credit check failed.'); }
+}
 if (moneyTimer.unref) moneyTimer.unref();
 const dvaTimer = setInterval(() => {
   if (dva.enabled) dva.reconcile().catch(() => {});

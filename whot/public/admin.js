@@ -229,11 +229,20 @@
   }
 
   async function checkTotpStatus() {
-    try {
-      ui.totpStatus = await req('GET', '/api/admin/totp/status');
-    } catch (e) {
-      ui.totpStatus = { enrolled: false };
+    // A failed status check is not 'not enrolled'. On a phone the first
+    // fetch can die while the radio wakes; falling back to the admin-key
+    // gate then reads as stuck. Retry, and keep status unknown (null)
+    // so the gate shows Checking with a retry, never the wrong gate.
+    for (let i = 0; i < 3; i++) {
+      try {
+        ui.totpStatus = await req('GET', '/api/admin/totp/status');
+        return;
+      } catch (e) {
+        if (i < 2) await new Promise((r) => setTimeout(r, 600 * (i + 1)));
+      }
     }
+    ui.totpStatus = null;
+    ui.lockNote = { ok: false, text: 'Could not reach the desk. Check your connection, then tap Try again.' };
   }
 
   async function openPlayerDetail(id) {
@@ -271,7 +280,11 @@
       '<a class="adm-btn-sm" href="/" data-action="go-home">Back to Whot</a></div>' +
       '<div class="adm-card"><h2>Unlock Admin Desk</h2>';
     let body = '';
-    if (ui.lockMode === 'setup-qr' && ui.setup) {
+    if (!ui.totpStatus) {
+      body = '<p class="adm-note">Checking the desk...</p>' +
+        (ui.lockNote ? '<p class="adm-note" role="status" style="color:#ffb3ab">' + esc(ui.lockNote.text) + '</p>' : '') +
+        '<button type="button" class="adm-btn-sm adm-btn-gold" style="width:100%" data-adm="totp-retry">Try again</button>';
+    } else if (ui.lockMode === 'setup-qr' && ui.setup) {
       body = setupQrHtml();
     } else if (enrolled && ui.lockMode === 'recovery') {
       body = '<p class="adm-note">Enter one of your recovery codes.</p>' +
@@ -1125,6 +1138,10 @@
     const root = document.getElementById('app');
     if (!root || location.pathname !== '/admin') return;
     if (!ui.unlocked) {
+      // Never repaint under the owner's thumbs: a background paint while
+      // the code box is focused drops focus and the keyboard on iOS.
+      const active = document.activeElement;
+      if (active && active.id === 'adm-totp-code' && !ui.lockBusy && ui.lockCode.length < 6) return;
       root.innerHTML = renderUnlock();
       return;
     }
@@ -1371,6 +1388,7 @@
           return;
         }
         if (act === 'toast-close') { ui.flash = null; paint(); return; }
+        if (act === 'totp-retry') { ui.lockNote = null; paint(); await checkTotpStatus(); if (ui.totpStatus) ui.lockNote = null; paint(); return; }
         if (act === 'lock-mode') { ui.lockMode = el.getAttribute('data-val') || 'totp'; if (ui.lockMode !== 'setup-qr') ui.setup = null; paint(); return; }
         if (act === 'recovery-verify') {
           const inp = document.getElementById('adm-rec-code');

@@ -317,6 +317,12 @@ test('authenticator gate: enroll, login opens dashboard and withdrawals, gate au
   assert.ok(adminJs.includes("if (ui.lockCode.length === 6) submitTotp();"), 'gate must auto-submit at 6 digits');
   assert.ok(adminJs.includes('Checking code...'), 'gate must show checking feedback');
   assert.ok(adminJs.includes('value="\' + esc(ui.lockCode)'), 'typed code must survive repaint');
+  assert.ok(adminJs.includes("data-adm=\"totp-retry\""), 'failed status check must offer retry, not the key gate');
+  assert.ok(!adminJs.includes('ui.totpStatus = { enrolled: false }'), 'status failure must not read as not enrolled');
+  const serverJs = fs.readFileSync(path.join(root, 'whot', 'server.js'), 'utf8');
+  assert.ok(serverJs.includes('SameSite=Lax; Path=/; Max-Age=43200'), 'admin cookie must survive arriving from a chat link');
+  assert.ok(serverJs.includes('reconcileWithdrawalRows'), 'withdrawal record must sync from the payout row Paystack was called on');
+  assert.ok(serverJs.includes('waiting for the house to approve it at Paystack'), 'OTP withdrawal must not claim sent');
 
   const setup = await api('POST', '/api/admin/totp/setup', { token: 'whot-admin-test-token' });
   assert.equal(setup.status, 200);
