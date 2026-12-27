@@ -149,7 +149,7 @@ function createPaystack(opts) {
     try {
       const out = await call('POST', '/transfer', {
         source: 'balance', amount: info.amountKobo, recipient: info.recipientCode,
-        reference: info.reference, reason: info.reason || 'Kolopoly prize', currency: 'NGN'
+        reference: info.reference, reason: 'Kolopoly', currency: 'NGN'
       });
       const d = out.data && out.data.data;
       if (!out.httpOk || !out.data || out.data.status !== true || !d) {

@@ -412,7 +412,7 @@ function createAdminPayouts(deps) {
       const amountKobo = Math.round(Number(w.amountKobo));
       const r = await call('POST', '/transfer', {
         source: 'balance', amount: amountKobo, recipient: rc.code, reference: ps.reference,
-        reason: 'Whot winnings withdrawal', currency: 'NGN'
+        reason: 'Kolopoly', currency: 'NGN'
       });
       const d = r.data && r.data.data;
       if (d && d.transfer_code) ps.transferCode = String(d.transfer_code);

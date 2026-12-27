@@ -220,7 +220,7 @@ function createPayouts(opts) {
       save();
       const r = await paystack.transfer({
         amountKobo: p.amountKobo, recipientCode: bank.recipientCode, reference: p.transferRef,
-        reason: 'Kolopoly prize, table ' + p.roomCode
+        reason: 'Kolopoly'
       });
       if (r.ok) {
         const st = r.status;
