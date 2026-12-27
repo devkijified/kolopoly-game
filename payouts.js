@@ -338,11 +338,15 @@ function createPayouts(opts) {
       save();
     }
   }
-  async function sweep(ageMs) {
-    if (!paystack.enabled) return;
-    await checkRefunds(ageMs || 30000);
-    const cut = Date.now() - (ageMs || 30000);
-    for (const p of doc.payouts.filter((x) => x.kind === 'prize' && (x.status === 'sending' || x.status === 'otp') && x.updatedAt <= cut).slice(0, 5)) {
+  async function check(id) {
+    const p = get(id);
+    if (!p || !paystack.enabled || p.kind !== 'prize' || !['sending', 'otp'].includes(p.status)) {
+      return { ok: false, status: p ? p.status : null };
+    }
+    await checkRow(p);
+    return { ok: true, status: p.status };
+  }
+  async function checkRow(p) {
       const v = await paystack.verifyTransfer(p.transferRef);
       if (v.ok) {
         if (v.transferCode) p.transferCode = v.transferCode;
@@ -361,6 +365,13 @@ function createPayouts(opts) {
         setStatus(p, 'failed', { via: 'sweep' });
       } else p.updatedAt = Date.now();
       save();
+  }
+  async function sweep(ageMs) {
+    if (!paystack.enabled) return;
+    await checkRefunds(ageMs || 30000);
+    const cut = Date.now() - (ageMs || 30000);
+    for (const p of doc.payouts.filter((x) => x.kind === 'prize' && (x.status === 'sending' || x.status === 'otp') && x.updatedAt <= cut).slice(0, 5)) {
+      await checkRow(p);
     }
   }
 
@@ -449,7 +460,7 @@ function createPayouts(opts) {
     }));
   }
 
-  return { fromLedger, setBank, mine, collect, send, approve, markManual, onWebhook, sweep, checkRefunds, view, list, openRows, hydrate, get, OPEN, DONE };
+  return { fromLedger, setBank, mine, collect, send, check, approve, markManual, onWebhook, sweep, checkRefunds, view, list, openRows, hydrate, get, OPEN, DONE };
 }
 
 module.exports = { createPayouts, isHouseHoldError, HOUSE_HOLD_MESSAGE, CLAIMED_MESSAGE };

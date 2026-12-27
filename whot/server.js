@@ -2593,7 +2593,7 @@ const server = http.createServer((req, res) => {
       const sent = await mailer.sendCode(out.email, out.code, { product: 'Whot' });
       if (!sent.ok) { json(res, mailer.testMode ? 503 : 502, { ok: false, error: 'mail', message: 'The code did not send. Nothing was sent. Try again.' }); return; }
       const reply = { ok: true };
-      if (TEST && mailer.testMode && payMode === 'test') reply.devCode = out.code;
+      if (TEST && mailer.testMode) reply.devCode = out.code;
       json(res, 200, reply);
     });
     return;
@@ -2990,6 +2990,7 @@ const server = http.createServer((req, res) => {
       } else if (/^(transfer|refund)\./.test(event)) {
         const handledByDesk = /^transfer\./.test(event) && adminPayouts.onWebhook(event, body.data || {});
         if (!handledByDesk) payouts.onWebhook(event, body.data || {});
+        try { reconcileWithdrawalRows(); } catch (e) { /* sweep retries */ }
       }
       if (!res.headersSent) json(res, 200, { ok: true });
     }).catch(() => { if (!res.headersSent) json(res, 400, { ok: false }); });
@@ -3487,13 +3488,19 @@ const server = http.createServer((req, res) => {
         });
         balancesStore.doc.withdrawals[withdrawalId] = {
           id: withdrawalId, accountId: acct.accountId, amountKobo,
-          payoutId: row ? row.id : null, status: 'queued', at: Date.now()
+          payoutId: row ? row.id : null, status: 'queued', at: Date.now(),
+          // Auto path: one final player mail only, sent by reconcile
+          // when Paystack reaches paid/failed. No queued mail.
+          finalMailPending: payMode !== 'test' && !!(row && row.id),
+          finalMailOwned: payMode !== 'test' && !!(row && row.id)
         };
         balancesStore.save();
-        sendHouseMail('Whot: withdrawal queued · ' + naira(amountKobo),
-          ['A winnings withdrawal of ' + naira(amountKobo) + ' is queued.',
-           'Player: ' + (namesStore.doc.names[acct.accountId] || 'Player'),
-           'Open the Whot desk: ' + PUBLIC_URL + '/admin']).catch(() => {});
+        if (payMode === 'test' || !(row && row.id)) {
+          sendHouseMail('Whot: withdrawal queued · ' + naira(amountKobo),
+            ['A winnings withdrawal of ' + naira(amountKobo) + ' is queued.',
+             'Player: ' + (namesStore.doc.names[acct.accountId] || 'Player'),
+             'Open the Whot desk: ' + PUBLIC_URL + '/admin']).catch(() => {});
+        }
         return { status: 200, payoutId: row ? row.id : null, withdrawalId, body: {
           ok: true, withdrawalId, amountKobo,
           balanceKobo: entry.balanceAfterKobo,
@@ -3503,6 +3510,16 @@ const server = http.createServer((req, res) => {
       if (out.status === 200 && out.payoutId && payMode !== 'test') {
         try {
           const sent = await payouts.send(out.payoutId, 'auto-withdraw');
+          // Paystack often answers pending, then success seconds
+          // later. Verify a few times before answering or mailing,
+          // so an instant transfer never gets a processing mail.
+          for (const waitMs of [0, 600, 1200, 2400]) {
+            reconcileWithdrawalRows();
+            const cur = balancesStore.doc.withdrawals[out.withdrawalId];
+            if (!cur || ['paid', 'failed', 'returned'].includes(cur.status)) break;
+            if (waitMs) await new Promise((r) => setTimeout(r, waitMs));
+            await payouts.check(out.payoutId).catch(() => null);
+          }
           reconcileWithdrawalRows();
           const w = balancesStore.doc.withdrawals[out.withdrawalId];
           // Truth only: 'sent to your bank' means Paystack said success.
@@ -3511,10 +3528,11 @@ const server = http.createServer((req, res) => {
           if (w && w.status === 'paid') out.body.message = 'Withdrawal sent to your bank. Balance left: ' + naira(out.body.balanceKobo) + '.';
           else if (w && w.ps && w.ps.state === 'otp') out.body.message = 'Withdrawal is being released to your bank automatically. It has not reached your bank yet. Balance left: ' + naira(out.body.balanceKobo) + '.';
           else if (w && w.status === 'failed') { out.body.balanceKobo = balanceOf(acct.accountId); out.body.message = 'That withdrawal failed at Paystack, so the money is back in your balance: ' + naira(out.body.balanceKobo) + '.'; }
-          else if (sent.ok) out.body.message = 'Withdrawal is on its way. Paystack is still processing it, so it may not show in your bank yet. Balance left: ' + naira(out.body.balanceKobo) + '.';
+          else if (sent.ok) out.body.message = 'Withdrawal is processing at Paystack. We will email you when it reaches your bank. Balance left: ' + naira(out.body.balanceKobo) + '.';
         } catch (e) { /* stays queued, house mail already sent */ }
       }
-      if (out.status === 200 && acct.email) sendMailTo(acct.email, 'Whot withdrawal: ' + naira(out.body.amountKobo), [out.body.message, 'Table balance left: ' + naira(out.body.balanceKobo) + '.', PUBLIC_URL]).catch(() => {});
+      const finalW = out.withdrawalId ? balancesStore.doc.withdrawals[out.withdrawalId] : null;
+      if (out.status === 200 && acct.email && !(finalW && finalW.finalMailOwned)) sendMailTo(acct.email, 'Whot withdrawal: ' + naira(out.body.amountKobo), [out.body.message, 'Table balance left: ' + naira(out.body.balanceKobo) + '.', PUBLIC_URL]).catch(() => {});
       json(res, out.status, out.body);
     });
     return;
@@ -4652,6 +4670,10 @@ function reconcileWithdrawalRows() {
     if (!row || !row.transferRef) continue;
     const attempted = (row.attempts || 0) > 0 || ['sending', 'otp', 'paid', 'failed'].includes(row.status);
     if (!attempted) continue;
+    // Admin-desk transfers carry their own reference (kpwd_...). The
+    // queue row is only a mirror then; never overwrite that reference
+    // or drive status from the mirror, or later webhooks stop matching.
+    if (w.ps && w.ps.reference && w.ps.reference !== row.transferRef) continue;
     if (!w.ps || w.ps.reference !== row.transferRef) {
       w.ps = Object.assign({}, w.ps || {}, { reference: row.transferRef, attempts: row.attempts || 1 });
       changed = true;
@@ -4660,6 +4682,13 @@ function reconcileWithdrawalRows() {
     if (row.status === 'paid' || row.status === 'paid-manual') {
       if (w.status !== 'paid') { w.status = 'paid'; w.paidAt = w.paidAt || Date.now(); }
       w.ps.state = 'paid';
+      if (w.finalMailPending && !w.finalMailedAt) {
+        w.finalMailedAt = Date.now(); w.finalMailPending = false; changed = true;
+        const acct = (balancesStore.doc.accounts || {})[w.accountId];
+        if (acct && acct.email) sendMailTo(acct.email, 'Whot withdrawal sent: ' + naira(w.amountKobo),
+          ['Withdrawal sent to your bank: ' + naira(w.amountKobo) + '.',
+           'Balance left: ' + naira(balanceOf(w.accountId)) + '.', PUBLIC_URL]).catch(() => {});
+      }
     } else if (row.status === 'otp') {
       if (!['paid', 'returned', 'failed'].includes(w.status)) w.status = 'processing';
       w.ps.state = 'otp';
@@ -4685,6 +4714,11 @@ function reconcileWithdrawalRows() {
             why: 'Withdrawal returned to winnings: ' + w.note
           });
           w.refundedAt = Date.now();
+          if (w.finalMailPending) { w.finalMailedAt = Date.now(); w.finalMailPending = false; }
+          sendHouseMail('Whot: withdrawal failed · ' + naira(w.amountKobo),
+            ['A withdrawal of ' + naira(w.amountKobo) + ' failed at Paystack and returned to the player balance.',
+             'Reason: ' + w.note,
+             'Open the Whot desk: ' + PUBLIC_URL + '/admin']).catch(() => {});
           const acct = (balancesStore.doc.accounts || {})[w.accountId];
           if (acct && acct.email) sendMailTo(acct.email, 'Whot withdrawal returned: ' + naira(w.amountKobo),
             ['That withdrawal failed at Paystack, so ' + naira(w.amountKobo) + ' is back in your Whot balance.',

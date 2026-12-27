@@ -11,6 +11,7 @@ export function startFakePaystack(port) {
     recipients: 0,
     resolveNames: {}, // accountNumber -> name
     transferDelayMs: 0,
+    successOnVerify: false, // pending at transfer, success when verified
     otp: '123456',
     savedRecipients: [
       { recipient_code: 'RCP_existing_opay', type: 'nuban', active: true, is_deleted: false, currency: 'NGN', details: { account_number: '0999888777', bank_code: '999001', bank_name: 'OPay Digital Services Limited (OPay)' } }
@@ -69,6 +70,7 @@ export function startFakePaystack(port) {
         const ref = decodeURIComponent(url.pathname.slice('/transfer/verify/'.length));
         const t = state.transfers.get(ref);
         if (!t) return send(404, { status: false, message: 'Transfer not found' });
+        if (state.successOnVerify && t.status === 'pending') t.status = 'success';
         return send(200, { status: true, data: t });
       }
       if (url.pathname === '/transfer/finalize_transfer') {
