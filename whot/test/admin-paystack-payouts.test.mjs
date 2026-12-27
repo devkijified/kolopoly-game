@@ -332,3 +332,34 @@ test('audit log records payout attempts and results, never the key', async () =>
   const text = fs.readFileSync(path.join(dataDir, 'admin-audit.jsonl'), 'utf8');
   assert.ok(!text.includes(SECRET));
 });
+
+test('no-OTP auto release: otp-parked transfer finalizes itself on send and on check', async () => {
+  fake.state.otpMode = true;
+  fake.state.otpOffFinalize = true;
+  const p = await player('Auto Release');
+  const id = await withdraw(p, 600);
+  const s = await adm('POST', '/api/admin/withdrawals/' + id + '/paystack/send', {});
+  fake.state.otpMode = false;
+  assert.equal(s.status, 200, JSON.stringify(s.data));
+  assert.equal(s.data.state, 'processing', 'released without any OTP');
+  const fin = fake.state.calls.filter((c) => c.path === '/transfer/finalize_transfer' && c.body.otp == null);
+  assert.ok(fin.length >= 1, 'finalize called with no otp field');
+  await webhook('transfer.success', { reference: referenceOf(id), amount: 60000 });
+  assert.equal((await wdRow(id)).status, 'paid');
+
+  // Held row from before the fix: parked at otp, Check status releases it.
+  fake.state.otpMode = true;
+  fake.state.otpOffFinalize = false;
+  const p2 = await player('Held Row');
+  const id2 = await withdraw(p2, 500);
+  const s2 = await adm('POST', '/api/admin/withdrawals/' + id2 + '/paystack/send', {});
+  assert.equal(s2.data.state, 'otp', 'still held while Paystack refuses no-otp finalize');
+  fake.state.otpMode = false;
+  fake.state.otpOffFinalize = true;
+  const chk = await adm('POST', '/api/admin/withdrawals/' + id2 + '/paystack/check', {});
+  fake.state.otpOffFinalize = false;
+  assert.equal(chk.status, 200, JSON.stringify(chk.data));
+  assert.equal(chk.data.state, 'processing', 'check status auto-released the held transfer');
+  await webhook('transfer.success', { reference: referenceOf(id2), amount: 50000 });
+  assert.equal((await wdRow(id2)).status, 'paid');
+});

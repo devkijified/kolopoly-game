@@ -420,7 +420,7 @@ function createAdminPayouts(deps) {
         const st = String(d.status || 'pending').toLowerCase();
         ps.lastError = null;
         if (st === 'success') markPaid(w, 'transfer');
-        else if (st === 'otp') { ps.state = 'otp'; save(); }
+        else if (st === 'otp') { ps.state = 'otp'; save(); await tryFinalizeNoOtp(w); }
         else if (st === 'failed' || st === 'reversed') markFailed(w, 'Paystack transfer ' + st + '.', 'transfer');
         else { ps.state = 'processing'; save(); }
         appendAudit({ action: 'withdrawal.paystack.result', target: w.id, reason: 'Paystack answered ' + st, after: { state: ps.state, reference: ps.reference }, ip });
@@ -458,6 +458,24 @@ function createAdminPayouts(deps) {
     return 'Sent to Paystack. Waiting for the bank to confirm.';
   }
 
+  // No-OTP auto release: dashboard OTP confirmation is off, so a
+  // transfer parked at 'otp' is finalized with no code. Refusal
+  // moves nothing and the row stays 'otp'.
+  async function tryFinalizeNoOtp(w) {
+    const ps = w.ps;
+    if (!ps || !ps.transferCode) return false;
+    const r = await call('POST', '/transfer/finalize_transfer', { transfer_code: ps.transferCode });
+    const d = r.data && r.data.data;
+    if (!r.ok || !d) { appendAudit({ action: 'withdrawal.paystack.otp', target: w.id, reason: 'Auto release without OTP refused: ' + r.message }); return false; }
+    const answered = String(d.status || 'pending').toLowerCase();
+    if (answered === 'otp') return false;
+    applyTransferStatus(w, answered, 'finalize-no-otp');
+    if (ps.state === 'otp') { ps.state = 'processing'; w.status = 'processing'; w.updatedAt = Date.now(); }
+    save();
+    appendAudit({ action: 'withdrawal.paystack.otp', target: w.id, reason: 'Auto released without OTP, Paystack status ' + answered, after: { state: ps.state } });
+    return true;
+  }
+
   async function check(id, ip) {
     return withLock(id, async () => {
       const w = findWithdrawal(id);
@@ -486,11 +504,12 @@ function createAdminPayouts(deps) {
         return { status: 409, body: { ok: false, message: 'Paystack reports a different amount for this transfer. Check it in the Paystack dashboard.' } };
       }
       const before = ps.state;
-      const st = applyTransferStatus(w, d.status, 'check' + (String(d.status).toLowerCase() === 'reversed' ? '-reversed' : ''));
+      let st = applyTransferStatus(w, d.status, 'check' + (String(d.status).toLowerCase() === 'reversed' ? '-reversed' : ''));
+      if (st === 'otp' && await tryFinalizeNoOtp(w)) st = ps.state === 'paid' ? 'paid' : 'processing';
       save();
       appendAudit({ action: 'withdrawal.paystack.check', target: w.id, reason: 'Paystack status ' + d.status, after: { before, state: st }, ip });
       const msg = st === 'paid' ? 'Paid by Paystack.' : st === 'failed' ? 'Transfer ' + d.status + '. The money went back to the player\'s winnings.'
-        : st === 'otp' ? 'Paystack is waiting for the transfer OTP.' : 'Still ' + d.status + ' at Paystack.';
+        : st === 'otp' ? 'Paystack is still holding this transfer. Auto release was tried; it has not reached the bank.' : 'Still ' + d.status + ' at Paystack.';
       return { status: 200, body: { ok: true, state: st, paystack: payoutView(w), message: msg } };
     });
   }

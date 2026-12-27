@@ -166,9 +166,27 @@ function createPaystack(opts) {
       const out = await call('GET', '/transfer/verify/' + encodeURIComponent(reference));
       const d = out.data && out.data.data;
       if (!out.httpOk || !d) return { ok: false, error: 'verify', notFound: !!(out.data && out.data.status === false) };
-      return { ok: true, status: String(d.status || '') };
+      return { ok: true, status: String(d.status || ''), transferCode: d.transfer_code || null, amountKobo: Number(d.amount) || 0 };
     } catch (e) {
       return { ok: false, error: 'verify' };
+    }
+  }
+  // Release an OTP-held transfer. With OTP confirmation off in the
+  // dashboard Paystack may accept finalize with no otp field; with it
+  // on, Paystack refuses and nothing moves. Never invents a code.
+  async function finalizeTransfer(transferCode, otp) {
+    if (!enabled) return { ok: false, error: 'not-set-up' };
+    try {
+      const body = { transfer_code: transferCode };
+      if (otp) body.otp = String(otp);
+      const out = await call('POST', '/transfer/finalize_transfer', body);
+      const d = out.data && out.data.data;
+      if (!out.httpOk || !out.data || out.data.status !== true || !d) {
+        return { ok: false, error: 'finalize', message: (out.data && out.data.message) || 'Paystack refuse to release the transfer.' };
+      }
+      return { ok: true, status: String(d.status || 'pending'), transferCode: d.transfer_code || transferCode };
+    } catch (e) {
+      return { ok: false, error: 'finalize', unsure: true, message: 'Paystack no answer on release.' };
     }
   }
   async function refund(info) {
@@ -213,7 +231,7 @@ function createPaystack(opts) {
     return a.length === b.length && crypto.timingSafeEqual(a, b);
   }
 
-  return { enabled, initialize, verify, verifySignature, listBanks, resolveAccount, createRecipient, transfer, verifyTransfer, refund, refundStatus };
+  return { enabled, initialize, verify, verifySignature, listBanks, resolveAccount, createRecipient, transfer, verifyTransfer, finalizeTransfer, refund, refundStatus };
 }
 
 // The payment records: one row per seat payment attempt, keyed by the

@@ -5,6 +5,7 @@ export function startFakePaystack(port) {
   const state = {
     balanceKobo: 5000000,
     otpMode: false,
+    otpOffFinalize: false, // dashboard OTP confirmation off: finalize with no otp works
     transfers: new Map(), // reference -> { amount, status, transfer_code, recipient }
     calls: [],
     recipients: 0,
@@ -73,6 +74,7 @@ export function startFakePaystack(port) {
       if (url.pathname === '/transfer/finalize_transfer') {
         const t = [...state.transfers.values()].find((x) => x.transfer_code === body.transfer_code);
         if (!t) return send(404, { status: false, message: 'Transfer not found' });
+        if (body.otp == null && state.otpOffFinalize) { t.status = 'pending'; return send(200, { status: true, data: t }); }
         if (String(body.otp) !== state.otp) return send(400, { status: false, message: 'OTP is invalid' });
         t.status = 'pending';
         return send(200, { status: true, data: t });

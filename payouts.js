@@ -192,6 +192,20 @@ function createPayouts(opts) {
     };
   }
 
+  // OTP confirmation is off in the Paystack dashboard (owner ruling
+  // 2026-12-27: auto transfer, no OTP). A transfer Paystack still
+  // parks at 'otp' gets released with no code, here and in the sweep.
+  // If Paystack refuses, nothing moved and the row stays 'otp' truth.
+  async function tryFinalizeNoOtp(p) {
+    if (!p.transferCode || typeof paystack.finalizeTransfer !== 'function') return false;
+    p.finalizeTryAt = Date.now();
+    const f = await paystack.finalizeTransfer(p.transferCode);
+    if (f.ok && f.status === 'success') { p.lastError = null; setStatus(p, 'paid', { via: 'finalize-no-otp' }); return true; }
+    if (f.ok && f.status !== 'otp') { p.lastError = null; setStatus(p, 'sending', { via: 'finalize-no-otp', detail: f.status }); return true; }
+    p.lastError = 'Paystack is still holding this transfer for OTP confirmation.';
+    return false;
+  }
+
   async function send(id, by) {
     const p = get(id);
     if (!p) return { ok: false, error: 'unknown', message: 'That payout no dey.' };
@@ -211,7 +225,10 @@ function createPayouts(opts) {
       if (r.ok) {
         const st = r.status;
         if (st === 'success') setStatus(p, 'paid', { via: 'transfer' });
-        else if (st === 'otp') { p.lastError = 'Paystack is asking for an OTP on transfers. Turn off transfer OTP in the Paystack dashboard, or finish it there.'; setStatus(p, 'otp', { via: 'transfer' }); }
+        else if (st === 'otp') {
+          p.transferCode = r.transferCode || p.transferCode || null;
+          if (!(await tryFinalizeNoOtp(p))) setStatus(p, 'otp', { via: 'transfer' });
+        }
         else if (st === 'failed' || st === 'reversed') { p.lastError = 'Transfer ' + st + '.'; setStatus(p, 'failed', { via: 'transfer' }); }
         else { /* pending or processing: stays sending, the webhook or sweep finishes it */ p.events.push({ at: Date.now(), status: 'sending', via: 'transfer', detail: st }); }
       } else if (r.unsure) {
@@ -325,13 +342,20 @@ function createPayouts(opts) {
     if (!paystack.enabled) return;
     await checkRefunds(ageMs || 30000);
     const cut = Date.now() - (ageMs || 30000);
-    for (const p of doc.payouts.filter((x) => x.kind === 'prize' && x.status === 'sending' && x.updatedAt <= cut).slice(0, 5)) {
+    for (const p of doc.payouts.filter((x) => x.kind === 'prize' && (x.status === 'sending' || x.status === 'otp') && x.updatedAt <= cut).slice(0, 5)) {
       const v = await paystack.verifyTransfer(p.transferRef);
       if (v.ok) {
+        if (v.transferCode) p.transferCode = v.transferCode;
         if (v.status === 'success') setStatus(p, 'paid', { via: 'sweep' });
-        else if (v.status === 'failed' || v.status === 'reversed') { p.lastError = 'Transfer ' + v.status + '.'; setStatus(p, 'failed', { via: 'sweep' }); }
-        else if (v.status === 'otp') setStatus(p, 'otp', { via: 'sweep' });
-        else p.updatedAt = Date.now();
+        else if (['failed', 'reversed', 'abandoned', 'blocked', 'rejected'].includes(v.status)) { p.lastError = 'Transfer ' + v.status + ' at Paystack.'; setStatus(p, 'failed', { via: 'sweep' }); }
+        else if (v.status === 'otp') {
+          // OTP confirmation off in the dashboard: try releasing with
+          // no code. Paystack refusing moves nothing and stays truth.
+          // Throttled so a still-held row is not hammered.
+          const due = !p.finalizeTryAt || Date.now() - p.finalizeTryAt > 10 * 60 * 1000;
+          if (!(due && await tryFinalizeNoOtp(p))) setStatus(p, 'otp', { via: 'sweep' });
+        }
+        else { if (p.status === 'otp') setStatus(p, 'sending', { via: 'sweep', detail: v.status }); else p.updatedAt = Date.now(); }
       } else if (v.notFound) {
         p.lastError = 'Paystack has no transfer with this reference; it is safe to send again.';
         setStatus(p, 'failed', { via: 'sweep' });

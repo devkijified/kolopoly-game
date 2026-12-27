@@ -3427,6 +3427,21 @@ const server = http.createServer((req, res) => {
       if (adminOps.isBanned(acct.accountId)) { json(res, 403, { ok: false, error: 'banned', message: 'Your account is suspended and cannot withdraw.' }); return; }
       let body;
       try { body = await readJson(req); } catch (e) { json(res, 400, { ok: false, error: 'body', message: 'That request was not valid.' }); return; }
+      // Check well before withdrawal (owner ruling 2026-12-27): bank
+      // saved, amount inside withdrawable balance, and Paystack float
+      // enough, all BEFORE any debit. A failed check moves nothing.
+      if (payMode !== 'test') {
+        const pre = balanceView(acct.accountId);
+        const preBank = payouts.mine(acct.accountId).bank;
+        if (!pre.bank || !preBank) { json(res, 409, { ok: false, error: 'bank', message: 'Add your bank first, then withdraw. Your money stays in your balance.' }); return; }
+        const preFull = body.amountNaira == null || body.amountNaira === '';
+        const preAmount = preFull ? pre.withdrawableKobo : Math.round(Number(body.amountNaira) * 100);
+        if (Number.isFinite(preAmount) && preAmount > 0 && preAmount <= pre.withdrawableKobo) {
+          const float = await adminPayouts.balance(true).catch(() => null);
+          if (!float || !float.ok) { json(res, 503, { ok: false, error: 'float', message: 'We could not check the payout account just now. Nothing was taken from your balance. Try again in a minute.' }); return; }
+          if (float.balanceKobo < preAmount) { json(res, 409, { ok: false, error: 'float', message: 'Payouts are paused for a short top-up. Nothing was taken from your balance. Try again soon.' }); return; }
+        }
+      }
       const out = await withBalanceLock(() => {
         const view = balanceView(acct.accountId);
         const queueBank = payouts.mine(acct.accountId).bank;
@@ -3494,7 +3509,7 @@ const server = http.createServer((req, res) => {
           // Pending is still moving, OTP has not moved at all, and a
           // failure puts the money back in the balance (reconcile did).
           if (w && w.status === 'paid') out.body.message = 'Withdrawal sent to your bank. Balance left: ' + naira(out.body.balanceKobo) + '.';
-          else if (w && w.ps && w.ps.state === 'otp') out.body.message = 'Withdrawal is waiting for the house to approve it at Paystack. It has not reached your bank yet. Balance left: ' + naira(out.body.balanceKobo) + '.';
+          else if (w && w.ps && w.ps.state === 'otp') out.body.message = 'Withdrawal is being released to your bank automatically. It has not reached your bank yet. Balance left: ' + naira(out.body.balanceKobo) + '.';
           else if (w && w.status === 'failed') { out.body.balanceKobo = balanceOf(acct.accountId); out.body.message = 'That withdrawal failed at Paystack, so the money is back in your balance: ' + naira(out.body.balanceKobo) + '.'; }
           else if (sent.ok) out.body.message = 'Withdrawal is on its way. Paystack is still processing it, so it may not show in your bank yet. Balance left: ' + naira(out.body.balanceKobo) + '.';
         } catch (e) { /* stays queued, house mail already sent */ }
@@ -4650,9 +4665,9 @@ function reconcileWithdrawalRows() {
       w.ps.state = 'otp';
       if (!w.otpMailedAt) {
         w.otpMailedAt = Date.now();
-        sendHouseMail('Whot: withdrawal waiting for Paystack OTP · ' + naira(w.amountKobo),
-          ['Paystack is holding a withdrawal of ' + naira(w.amountKobo) + ' for a transfer OTP. It has not reached the bank.',
-           'Finish it in Paystack, or turn off transfer OTP there, then use Check status in the desk.',
+        sendHouseMail('Whot: withdrawal held at Paystack · ' + naira(w.amountKobo),
+          ['Paystack is holding a withdrawal of ' + naira(w.amountKobo) + '. It has not reached the bank.',
+           'Auto release without OTP is being tried by the sweep. Use Check status in the desk to see the truth.',
            'Open the Whot desk: ' + PUBLIC_URL + '/admin']).catch(() => {});
       }
     } else if (row.status === 'sending') {
