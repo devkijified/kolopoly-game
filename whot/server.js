@@ -23,6 +23,7 @@ const voice = require('./voice');
 const { buildMobileconfigXml, readSignedProfile } = require('./mobileconfig');
 const { createAdminOps } = require('./admin-ops');
 const { createAdminPayouts } = require('./admin-payouts');
+const { MIN_WITHDRAWAL_KOBO, transferFeeKobo, withdrawalLimitResponse } = require('./withdrawal-limit');
 const { createDva, extractChannel } = require('./dva');
 const { createPush } = require('./push');
 const { createBannersStore } = require('./banners');
@@ -3440,7 +3441,11 @@ const server = http.createServer((req, res) => {
         if (Number.isFinite(preAmount) && preAmount > 0 && preAmount <= pre.withdrawableKobo) {
           const float = await adminPayouts.balance(true).catch(() => null);
           if (!float || !float.ok) { json(res, 503, { ok: false, error: 'float', message: 'We could not check the payout account just now. Nothing was taken from your balance. Try again in a minute.' }); return; }
-          if (float.balanceKobo < preAmount) { json(res, 409, { ok: false, error: 'float', message: 'Payouts are paused for a short top-up. Nothing was taken from your balance. Try again soon.' }); return; }
+          if (float.balanceKobo < preAmount + transferFeeKobo(preAmount)) {
+            const current = balanceView(acct.accountId);
+            json(res, 409, withdrawalLimitResponse(current.withdrawableKobo, float.balanceKobo));
+            return;
+          }
         }
       }
       const out = await withBalanceLock(() => {
@@ -3454,7 +3459,7 @@ const server = http.createServer((req, res) => {
         if (!Number.isFinite(amountKobo) || amountKobo <= 0) {
           return { status: 400, body: { ok: false, error: 'amount', message: 'Enter an amount to withdraw.' } };
         }
-        if (!full && amountKobo < 10000) {
+        if (!full && amountKobo < MIN_WITHDRAWAL_KOBO) {
           return { status: 400, body: { ok: false, error: 'amount', message: 'The smallest withdrawal is ₦100, or withdraw your full balance.' } };
         }
         if (amountKobo > view.withdrawableKobo) {
